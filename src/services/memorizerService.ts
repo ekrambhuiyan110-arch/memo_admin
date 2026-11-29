@@ -100,15 +100,28 @@ export async function bumpCatalogVersion(adminUid?: string): Promise<number | nu
   const path = 'appConfig/sources';
   const uid = adminUid || getCurrentUser()?.uid || '';
   try {
-    await setDoc(
-      doc(firestore, 'appConfig', 'sources'),
-      {
-        catalogVersion: increment(1),
-        updatedBy: uid,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+    const existingSnap = await getDoc(doc(firestore, 'appConfig', 'sources'));
+    const existingData = existingSnap.exists() ? existingSnap.data() : {};
+    const patch: Record<string, unknown> = {
+      catalogVersion: increment(1),
+      updatedBy: uid,
+      updatedAt: serverTimestamp(),
+    };
+
+    if (typeof existingData.coursesDriveUrl !== 'string') {
+      patch.coursesDriveUrl = DEFAULT_CONTENT_SOURCES.coursesDriveUrl;
+    }
+    if (typeof existingData.questionBankDriveUrl !== 'string') {
+      patch.questionBankDriveUrl = DEFAULT_CONTENT_SOURCES.questionBankDriveUrl;
+    }
+    if (typeof existingData.booksDriveUrl !== 'string') {
+      patch.booksDriveUrl = DEFAULT_CONTENT_SOURCES.booksDriveUrl;
+    }
+    if (typeof existingData.apkUploadDriveUrl !== 'string') {
+      patch.apkUploadDriveUrl = DEFAULT_CONTENT_SOURCES.apkUploadDriveUrl;
+    }
+
+    await setDoc(doc(firestore, 'appConfig', 'sources'), patch, { merge: true });
     const snap = await getDoc(doc(firestore, 'appConfig', 'sources'));
     const ver = snap.data()?.catalogVersion;
     return typeof ver === 'number' ? ver : null;
@@ -364,7 +377,9 @@ export async function saveContentCatalogItem(
     (cleanUrl && !cleanUrl.includes('/drive/folders/') ? (extractDriveFileId(cleanUrl) ?? '') : '');
   const inferredFileName =
     input.fileName?.trim() ||
-    (/\.(xlsx|xls|csv|docx|doc|rtf|txt|html?|pdf)$/i.test(input.subtitle.trim())
+    (/\.(xlsx|xls|csv|tsv|docx|doc|rtf|txt|html?|md|markdown|epub|mobi|odt|pdf)$/i.test(
+      input.subtitle.trim()
+    )
       ? input.subtitle.trim()
       : '');
   const courseKey = input.courseKey?.trim() || normalizeCourseKey(input.title || docId);
@@ -548,7 +563,11 @@ export async function syncDriveFilesToCatalog(
     }
   });
 
-  const batch = writeBatch(firestore);
+  const pendingWrites: Array<{
+    docId: string;
+    payload: Record<string, unknown>;
+    merge: boolean;
+  }> = [];
   let addedCount = 0;
   let updatedUrlCount = 0;
   let skippedDeletedCount = 0;
@@ -563,7 +582,7 @@ export async function syncDriveFilesToCatalog(
       return;
     }
 
-    const cleanTitle = stripFileExtension(file.name);
+    const cleanTitle = stripFileExtension(file.name) || file.name.trim();
     const driveUrl =
       file.webViewLink || `https://drive.google.com/file/d/${file.id}/view`;
 
@@ -585,21 +604,24 @@ export async function syncDriveFilesToCatalog(
         existing.sourceUrl !== driveUrl ||
         !existing.driveFileId ||
         !existing.fileName ||
-        existing.fileName !== file.name;
+        existing.fileName !== file.name ||
+        !existing.title;
 
       if (needsUpdate) {
         const updatedItem: ContentCatalogItem = {
           ...existing,
+          title: existing.title || cleanTitle,
           subtitle: existing.subtitle || file.name,
           sourceUrl: driveUrl,
           driveFileId: file.id,
           fileName: file.name,
-          courseKey: existing.courseKey || normalizeCourseKey(existing.title),
+          courseKey: existing.courseKey || normalizeCourseKey(existing.title || cleanTitle),
           updatedBy: adminActor,
         };
-        batch.set(
-          doc(firestore, 'contentCatalog', existing.id),
-          {
+        pendingWrites.push({
+          docId: existing.id,
+          payload: {
+            title: updatedItem.title,
             subtitle: updatedItem.subtitle,
             sourceUrl: driveUrl,
             driveFileId: file.id,
@@ -608,8 +630,8 @@ export async function syncDriveFilesToCatalog(
             updatedBy: adminActor,
             updatedAt: serverTimestamp(),
           },
-          { merge: true }
-        );
+          merge: true,
+        });
         nextById.set(existing.id, updatedItem);
         updatedUrlCount += 1;
       }
@@ -632,9 +654,13 @@ export async function syncDriveFilesToCatalog(
         sortOrder: maxSortOrder,
         updatedBy: adminActor,
       };
-      batch.set(doc(firestore, 'contentCatalog', docId), {
-        ...newItem,
-        updatedAt: serverTimestamp(),
+      pendingWrites.push({
+        docId,
+        payload: {
+          ...newItem,
+          updatedAt: serverTimestamp(),
+        },
+        merge: false,
       });
       nextById.set(docId, newItem);
       addedCount += 1;
@@ -643,7 +669,20 @@ export async function syncDriveFilesToCatalog(
 
   try {
     if (addedCount > 0 || updatedUrlCount > 0) {
-      await batch.commit();
+      const BATCH_LIMIT = 400;
+      for (let i = 0; i < pendingWrites.length; i += BATCH_LIMIT) {
+        const batch = writeBatch(firestore);
+        const chunk = pendingWrites.slice(i, i + BATCH_LIMIT);
+        chunk.forEach((op) => {
+          const ref = doc(firestore, 'contentCatalog', op.docId);
+          if (op.merge) {
+            batch.set(ref, op.payload, { merge: true });
+          } else {
+            batch.set(ref, op.payload);
+          }
+        });
+        await batch.commit();
+      }
       const nextVersion = await bumpCatalogVersion(adminUid);
       return {
         mergedItems: Array.from(nextById.values()).sort(

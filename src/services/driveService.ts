@@ -70,15 +70,10 @@ async function fetchPublicDriveFileViaProxy(
   return await res.arrayBuffer();
 }
 
-export async function listDriveFolderFiles(
-  folderUrlOrId: string,
+async function listSingleDriveFolderFiles(
+  folderId: string,
   accessToken?: string | null
 ): Promise<DriveFileItem[]> {
-  const folderId = extractDriveFolderId(folderUrlOrId);
-  if (!folderId) {
-    throw new Error('Could not extract a valid Google Drive folder ID from the URL.');
-  }
-
   // If no OAuth token is active, automatically scan shared ("Anyone with the link") folder via backend proxy
   if (!accessToken) {
     return await fetchPublicDriveFolderViaProxy(folderId);
@@ -122,6 +117,49 @@ export async function listDriveFolderFiles(
   } while (pageToken);
 
   return allFiles.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export async function listDriveFolderFiles(
+  folderUrlOrId: string,
+  accessToken?: string | null,
+  options?: { includeSubfolders?: boolean }
+): Promise<DriveFileItem[]> {
+  const folderId = extractDriveFolderId(folderUrlOrId);
+  if (!folderId) {
+    throw new Error('Could not extract a valid Google Drive folder ID from the URL.');
+  }
+
+  const rootEntries = await listSingleDriveFolderFiles(folderId, accessToken);
+  if (!options?.includeSubfolders) {
+    return rootEntries;
+  }
+
+  const filesById = new Map<string, DriveFileItem>();
+  const subfolderIds: string[] = [];
+
+  rootEntries.forEach((entry) => {
+    if (entry.mimeType === 'application/vnd.google-apps.folder') {
+      subfolderIds.push(entry.id);
+    } else if (!filesById.has(entry.id)) {
+      filesById.set(entry.id, entry);
+    }
+  });
+
+  // Scan up to 15 immediate subfolders so books organized inside subject folders are discovered too
+  for (const subId of subfolderIds.slice(0, 15)) {
+    try {
+      const childEntries = await listSingleDriveFolderFiles(subId, accessToken);
+      childEntries.forEach((child) => {
+        if (child.mimeType !== 'application/vnd.google-apps.folder' && !filesById.has(child.id)) {
+          filesById.set(child.id, child);
+        }
+      });
+    } catch {
+      // Skip inaccessible individual subfolder without failing the parent scan
+    }
+  }
+
+  return Array.from(filesById.values()).sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export async function downloadDriveWorkbookBuffer(
@@ -198,18 +236,61 @@ export function isCourseOrQbSpreadsheet(file: DriveFileItem): boolean {
 }
 
 export function isBookDocument(file: DriveFileItem): boolean {
+  if (file.mimeType === 'application/vnd.google-apps.folder') return false;
   const lower = file.name.toLowerCase();
-  return (
-    file.mimeType === 'application/vnd.google-apps.document' ||
-    file.mimeType === 'application/pdf' ||
+  const mime = (file.mimeType || '').toLowerCase();
+  if (
+    mime === 'application/vnd.google-apps.document' ||
+    mime === 'application/pdf' ||
+    mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+    mime === 'application/msword' ||
+    mime === 'application/rtf' ||
+    mime === 'text/rtf' ||
+    mime === 'text/plain' ||
+    mime === 'text/html' ||
+    mime === 'text/markdown' ||
+    mime === 'application/epub+zip' ||
+    mime === 'application/x-mobipocket-ebook' ||
+    mime === 'application/vnd.oasis.opendocument.text' ||
     lower.endsWith('.pdf') ||
     lower.endsWith('.docx') ||
     lower.endsWith('.doc') ||
     lower.endsWith('.rtf') ||
     lower.endsWith('.txt') ||
     lower.endsWith('.html') ||
-    lower.endsWith('.htm')
-  );
+    lower.endsWith('.htm') ||
+    lower.endsWith('.md') ||
+    lower.endsWith('.markdown') ||
+    lower.endsWith('.epub') ||
+    lower.endsWith('.mobi') ||
+    lower.endsWith('.odt')
+  ) {
+    return true;
+  }
+
+  // Google Docs in embeddedfolderview can appear without a file extension and with generic mimeType
+  const isNonBookAsset =
+    mime === 'application/vnd.google-apps.spreadsheet' ||
+    mime.startsWith('image/') ||
+    mime.startsWith('video/') ||
+    mime.startsWith('audio/') ||
+    lower.endsWith('.xlsx') ||
+    lower.endsWith('.xls') ||
+    lower.endsWith('.csv') ||
+    lower.endsWith('.tsv') ||
+    lower.endsWith('.apk') ||
+    lower.endsWith('.zip') ||
+    lower.endsWith('.rar') ||
+    lower.endsWith('.7z') ||
+    lower.endsWith('.png') ||
+    lower.endsWith('.jpg') ||
+    lower.endsWith('.jpeg') ||
+    lower.endsWith('.gif') ||
+    lower.endsWith('.webp') ||
+    lower.endsWith('.mp3') ||
+    lower.endsWith('.mp4');
+
+  return !isNonBookAsset && !lower.includes('.');
 }
 
 export function inferCategoryFromFilename(filename: string): string {
@@ -227,14 +308,16 @@ export function inferCategoryFromFilename(filename: string): string {
 }
 
 export function stripFileExtension(filename: string): string {
-  return filename.replace(/\.(xlsx|xls|csv|tsv|pdf|docx|doc|rtf|txt|html|htm)$/i, '').trim();
+  return filename
+    .replace(/\.(xlsx|xls|csv|tsv|pdf|docx|doc|rtf|txt|html|htm|md|markdown|epub|mobi|odt)$/i, '')
+    .trim();
 }
 
 export function normalizeCourseKey(value: string): string {
   return value
     .trim()
     .toLowerCase()
-    .replace(/\.(xlsx|xls|csv|tsv|pdf|docx|doc|rtf|txt|html|htm)$/i, '')
+    .replace(/\.(xlsx|xls|csv|tsv|pdf|docx|doc|rtf|txt|html|htm|md|markdown|epub|mobi|odt)$/i, '')
     .replace(/[\s/\\_-]+/g, '_')
     .replace(/^_+|_+$/g, '');
 }

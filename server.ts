@@ -43,6 +43,9 @@ function inferMimeTypeFromEntry(name: string, chunk: string): string {
   if (lowerName.endsWith('.csv')) {
     return 'text/csv';
   }
+  if (lowerName.endsWith('.tsv')) {
+    return 'text/tab-separated-values';
+  }
   if (lowerName.endsWith('.pdf')) {
     return 'application/pdf';
   }
@@ -52,20 +55,52 @@ function inferMimeTypeFromEntry(name: string, chunk: string): string {
   if (lowerName.endsWith('.doc')) {
     return 'application/msword';
   }
+  if (lowerName.endsWith('.rtf')) {
+    return 'application/rtf';
+  }
   if (lowerName.endsWith('.txt')) {
     return 'text/plain';
   }
   if (lowerName.endsWith('.html') || lowerName.endsWith('.htm')) {
     return 'text/html';
   }
+  if (lowerName.endsWith('.md') || lowerName.endsWith('.markdown')) {
+    return 'text/markdown';
+  }
+  if (lowerName.endsWith('.epub')) {
+    return 'application/epub+zip';
+  }
+  if (lowerName.endsWith('.mobi')) {
+    return 'application/x-mobipocket-ebook';
+  }
+  if (lowerName.endsWith('.odt')) {
+    return 'application/vnd.oasis.opendocument.text';
+  }
+  if (lowerName.endsWith('.pptx')) {
+    return 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+  }
+  if (lowerName.endsWith('.ppt')) {
+    return 'application/vnd.ms-powerpoint';
+  }
+  if (
+    lowerChunk.includes('/folders/') ||
+    lowerChunk.includes('folderview') ||
+    lowerChunk.includes('alt="folder"') ||
+    lowerChunk.includes('alt="google drive folder"')
+  ) {
+    return 'application/vnd.google-apps.folder';
+  }
   if (lowerChunk.includes('/spreadsheets/') || lowerChunk.includes('spreadsheet')) {
     return 'application/vnd.google-apps.spreadsheet';
   }
-  if (lowerChunk.includes('/document/') || lowerChunk.includes('kix')) {
+  if (
+    lowerChunk.includes('/document/') ||
+    lowerChunk.includes('docs.google.com/document') ||
+    lowerChunk.includes('kix') ||
+    lowerChunk.includes('google docs') ||
+    lowerChunk.includes('google document')
+  ) {
     return 'application/vnd.google-apps.document';
-  }
-  if (lowerChunk.includes('/folders/')) {
-    return 'application/vnd.google-apps.folder';
   }
   return 'application/octet-stream';
 }
@@ -86,19 +121,24 @@ function parseEmbeddedFolderHtml(html: string, folderId: string): PublicDriveFil
     const endIdx = i + 1 < matches.length ? (matches[i + 1].index ?? html.length) : Math.min(html.length, startIdx + 3500);
     const chunk = html.slice(startIdx, endIdx);
 
-    const titleMatch = chunk.match(/class=["'][^"']*flip-entry-title[^"']*["'][^>]*>([^<]+)</i);
-    const rawTitle = titleMatch?.[1]?.trim() || '';
+    const titleMatch = chunk.match(/class=["'][^"']*flip-entry-title[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+    const strippedTagTitle = titleMatch?.[1]?.replace(/<[^>]+>/g, '').trim() || '';
+    const fallbackMatch = chunk.match(/class=["'][^"']*flip-entry-title[^"']*["'][^>]*>([^<]+)</i);
+    const rawTitle = strippedTagTitle || fallbackMatch?.[1]?.trim() || '';
     const cleanTitle = decodeHtmlEntities(rawTitle).trim();
     if (!cleanTitle) continue;
 
     const mimeType = inferMimeTypeFromEntry(cleanTitle, chunk);
     const isGoogleSheet = mimeType === 'application/vnd.google-apps.spreadsheet';
     const isGoogleDoc = mimeType === 'application/vnd.google-apps.document';
-    const webViewLink = isGoogleSheet
-      ? `https://docs.google.com/spreadsheets/d/${fileId}/edit`
-      : isGoogleDoc
-        ? `https://docs.google.com/document/d/${fileId}/edit`
-        : `https://drive.google.com/file/d/${fileId}/view`;
+    const isFolder = mimeType === 'application/vnd.google-apps.folder';
+    const webViewLink = isFolder
+      ? `https://drive.google.com/drive/folders/${fileId}`
+      : isGoogleSheet
+        ? `https://docs.google.com/spreadsheets/d/${fileId}/edit`
+        : isGoogleDoc
+          ? `https://docs.google.com/document/d/${fileId}/edit`
+          : `https://drive.google.com/file/d/${fileId}/view`;
 
     seenIds.add(fileId);
     entries.push({

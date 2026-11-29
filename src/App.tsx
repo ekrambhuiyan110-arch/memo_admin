@@ -142,6 +142,13 @@ function DashboardShell() {
     setActiveSection('templates');
   };
 
+  const coursePrimaryUrl =
+    sources.coursesDriveUrl.trim() || DEFAULT_CONTENT_SOURCES.coursesDriveUrl;
+  const bookPrimaryUrl =
+    sources.booksDriveUrl.trim() || DEFAULT_CONTENT_SOURCES.booksDriveUrl;
+  const qbPrimaryUrl =
+    sources.questionBankDriveUrl.trim() || DEFAULT_CONTENT_SOURCES.questionBankDriveUrl;
+
   const courseSourceUrls = getCategorySourceUrls(sources, 'course');
   const bookSourceUrls = getCategorySourceUrls(sources, 'book');
   const qbSourceUrls = getCategorySourceUrls(sources, 'qb');
@@ -172,9 +179,10 @@ function DashboardShell() {
 
       {activeSection === 'courses_catalog' && (
         <DriveCatalogView
+          key="course"
           type="course"
-          folderUrl={sources.coursesDriveUrl || DEFAULT_CONTENT_SOURCES.coursesDriveUrl}
-          extraFolderUrls={courseSourceUrls.slice(1)}
+          folderUrl={coursePrimaryUrl}
+          extraFolderUrls={courseSourceUrls.filter((u) => u !== coursePrimaryUrl)}
           loading={loading}
           items={contentCatalog}
           users={users}
@@ -208,9 +216,10 @@ function DashboardShell() {
 
       {activeSection === 'books_catalog' && (
         <DriveCatalogView
+          key="book"
           type="book"
-          folderUrl={sources.booksDriveUrl || DEFAULT_CONTENT_SOURCES.booksDriveUrl}
-          extraFolderUrls={bookSourceUrls.slice(1)}
+          folderUrl={bookPrimaryUrl}
+          extraFolderUrls={bookSourceUrls.filter((u) => u !== bookPrimaryUrl)}
           loading={loading}
           items={contentCatalog}
           users={users}
@@ -224,9 +233,10 @@ function DashboardShell() {
 
       {activeSection === 'qb_catalog' && (
         <DriveCatalogView
+          key="qb"
           type="qb"
-          folderUrl={sources.questionBankDriveUrl || DEFAULT_CONTENT_SOURCES.questionBankDriveUrl}
-          extraFolderUrls={qbSourceUrls.slice(1)}
+          folderUrl={qbPrimaryUrl}
+          extraFolderUrls={qbSourceUrls.filter((u) => u !== qbPrimaryUrl)}
           loading={loading}
           items={contentCatalog}
           users={users}
@@ -240,9 +250,10 @@ function DashboardShell() {
 
       {activeSection === 'articles_catalog' && (
         <DriveCatalogView
+          key="article"
           type="article"
           folderUrl={sources.articlesSourceUrl}
-          extraFolderUrls={articleSourceUrls.slice(1)}
+          extraFolderUrls={articleSourceUrls.filter((u) => u !== sources.articlesSourceUrl.trim())}
           loading={loading}
           items={contentCatalog}
           users={users}

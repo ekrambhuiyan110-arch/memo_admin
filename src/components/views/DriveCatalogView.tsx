@@ -287,7 +287,9 @@ export function DriveCatalogView({
 
         for (const sourceUrl of boundSourceUrls) {
           if (extractDriveFolderId(sourceUrl)) {
-            const folderFiles = await listDriveFolderFiles(sourceUrl, token);
+            const folderFiles = await listDriveFolderFiles(sourceUrl, token, {
+              includeSubfolders: type === 'book' || type === 'article',
+            });
             folderFiles.forEach((f) => {
               if (!filesById.has(f.id)) filesById.set(f.id, f);
             });
@@ -295,12 +297,17 @@ export function DriveCatalogView({
             const fileId = extractDriveFileId(sourceUrl);
             if (fileId && !filesById.has(fileId)) {
               const isSheet = sourceUrl.includes('docs.google.com/spreadsheets');
+              const isDoc = sourceUrl.includes('docs.google.com/document');
               filesById.set(fileId, {
                 id: fileId,
                 name: `${meta.singular}_${fileId.slice(0, 6)}`,
                 mimeType: isSheet
                   ? 'application/vnd.google-apps.spreadsheet'
-                  : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                  : isDoc
+                    ? 'application/vnd.google-apps.document'
+                    : type === 'book'
+                      ? 'application/pdf'
+                      : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                 webViewLink: sourceUrl,
               });
             }
@@ -315,6 +322,30 @@ export function DriveCatalogView({
               ? rawFiles.filter(isBookDocument)
               : rawFiles.filter((f) => f.mimeType !== 'application/vnd.google-apps.folder');
 
+        if (rawFiles.length > 0 && filteredFiles.length === 0) {
+          const sampleNames = rawFiles
+            .slice(0, 3)
+            .map((f) => f.name)
+            .join(', ');
+          const msg = `Found ${rawFiles.length} item(s) in Drive folder (${sampleNames}), but none matched supported ${meta.singular.toLowerCase()} formats.`;
+          setDriveScanError(msg);
+          if (!silentIfMissingFolder) {
+            showToast('No matching files found', 'error', msg);
+          }
+          return;
+        }
+
+        if (rawFiles.length === 0) {
+          if (!silentIfMissingFolder) {
+            showToast(
+              'No files found in Drive folder',
+              'info',
+              'Make sure files are uploaded inside the folder and shared as "Anyone with the link can view".'
+            );
+          }
+          return;
+        }
+
         const { mergedItems, addedCount, updatedUrlCount, skippedDeletedCount, nextVersion } =
           await syncDriveFilesToCatalog(type, filteredFiles, items, user.email, user.uid);
 
@@ -323,13 +354,21 @@ export function DriveCatalogView({
           onCatalogVersionBumped(nextVersion);
         }
 
-        showToast(
-          `Synced ${filteredFiles.length} file(s)`,
-          'success',
-          `${addedCount} added · ${updatedUrlCount} updated${
-            skippedDeletedCount > 0 ? ` · ${skippedDeletedCount} skipped` : ''
-          }`
-        );
+        if (addedCount === 0 && updatedUrlCount === 0 && skippedDeletedCount > 0) {
+          showToast(
+            `${skippedDeletedCount} file(s) skipped (soft-deleted)`,
+            'info',
+            'Open the Deleted tab and click Restore to publish them to the website and app.'
+          );
+        } else {
+          showToast(
+            `Synced ${filteredFiles.length} file(s)`,
+            'success',
+            `${addedCount} added · ${updatedUrlCount} updated${
+              skippedDeletedCount > 0 ? ` · ${skippedDeletedCount} skipped` : ''
+            }`
+          );
+        }
       } catch (err) {
         if (err instanceof DriveAuthError) {
           clearDriveToken();
@@ -1138,7 +1177,7 @@ export function DriveCatalogView({
                             </button>
                           )}
 
-                          {type !== 'article' && validUrl && (
+                          {(type === 'course' || type === 'qb') && validUrl && (
                             <button
                               type="button"
                               onClick={() => setPreviewItem(item)}
