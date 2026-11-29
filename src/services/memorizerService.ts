@@ -513,6 +513,21 @@ export async function restoreContentCatalogItem(
   }
 }
 
+export async function permanentlyDeleteContentCatalogItem(
+  itemId: string,
+  adminUid: string
+): Promise<number | null> {
+  const firestore = requireDb();
+  const docId = sanitizeDocId(itemId);
+  const path = `contentCatalog/${docId}`;
+  try {
+    await deleteDoc(doc(firestore, 'contentCatalog', docId));
+    return await bumpCatalogVersion(adminUid);
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.DELETE, path, getCurrentUser());
+  }
+}
+
 function buildCatalogDocIdFromFilename(type: ContentCatalogType, filename: string): string {
   const base = stripFileExtension(filename)
     .replace(/\s+/g, '_')
@@ -583,20 +598,114 @@ export async function syncDriveFilesToCatalog(
     }
 
     const cleanTitle = stripFileExtension(file.name) || file.name.trim();
+    const incomingNormKey = normalizeCourseKey(cleanTitle);
+    const canonicalDocId = sanitizeDocId(`${type}_drive_${file.id}`);
     const driveUrl =
       file.webViewLink || `https://drive.google.com/file/d/${file.id}/view`;
 
     const existing =
       byDriveFileIdWhole.get(file.id) ||
-      byNormalizedTitle.get(normalizeCourseKey(cleanTitle)) ||
-      existingOfType.find((it) => it.id === sanitizeDocId(`${type}_drive_${file.id}`));
+      byNormalizedTitle.get(incomingNormKey) ||
+      existingOfType.find((it) => it.id === canonicalDocId);
 
     if (existing) {
-      // Never resurrect soft-deleted items during Drive rescan
-      if (existing.isDeleted) {
+      const existingNormKey = normalizeCourseKey(
+        existing.title || stripFileExtension(existing.fileName || '')
+      );
+      const isSameBookTitle = existingNormKey === incomingNormKey;
+
+      // Never resurrect soft-deleted items when it is still the same deleted book,
+      // but if the Drive file was renamed/replaced with a different book, import the new one.
+      if (existing.isDeleted && isSameBookTitle) {
         skippedDeletedCount += 1;
         return;
       }
+
+      if (existing.isDeleted && !isSameBookTitle) {
+        if (existing.id === canonicalDocId) {
+          const replacedItem: ContentCatalogItem = {
+            ...existing,
+            title: cleanTitle,
+            subtitle: file.name,
+            category: inferCategoryFromFilename(file.name),
+            sourceUrl: driveUrl,
+            isPublished: true,
+            isDeleted: false,
+            driveFileId: file.id,
+            fileName: file.name,
+            courseKey: incomingNormKey,
+            updatedBy: adminActor,
+          };
+          pendingWrites.push({
+            docId: existing.id,
+            payload: {
+              title: replacedItem.title,
+              subtitle: replacedItem.subtitle,
+              category: replacedItem.category,
+              sourceUrl: driveUrl,
+              isPublished: true,
+              isDeleted: false,
+              deletedAt: null,
+              driveFileId: file.id,
+              fileName: file.name,
+              courseKey: incomingNormKey,
+              updatedBy: adminActor,
+              updatedAt: serverTimestamp(),
+            },
+            merge: true,
+          });
+          nextById.set(existing.id, replacedItem);
+          addedCount += 1;
+          return;
+        }
+
+        // Legacy deleted doc with a different ID: detach its driveFileId and create a clean Drive-keyed item
+        pendingWrites.push({
+          docId: existing.id,
+          payload: {
+            driveFileId: null,
+            updatedBy: adminActor,
+            updatedAt: serverTimestamp(),
+          },
+          merge: true,
+        });
+        nextById.set(existing.id, { ...existing, driveFileId: undefined });
+
+        maxSortOrder += 1;
+        const newItem: ContentCatalogItem = {
+          id: canonicalDocId,
+          type,
+          title: cleanTitle,
+          subtitle: file.name,
+          category: inferCategoryFromFilename(file.name),
+          sourceUrl: driveUrl,
+          isPublished: true,
+          isDeleted: false,
+          driveFileId: file.id,
+          fileName: file.name,
+          courseKey: incomingNormKey,
+          splitBySheet: false,
+          sortOrder: maxSortOrder,
+          updatedBy: adminActor,
+        };
+        pendingWrites.push({
+          docId: canonicalDocId,
+          payload: {
+            ...newItem,
+            updatedAt: serverTimestamp(),
+          },
+          merge: false,
+        });
+        nextById.set(canonicalDocId, newItem);
+        addedCount += 1;
+        return;
+      }
+
+      const wasRenamedInDrive =
+        Boolean(existing.fileName) &&
+        existing.fileName !== file.name &&
+        normalizeCourseKey(existing.title) ===
+          normalizeCourseKey(stripFileExtension(existing.fileName || ''));
 
       const needsUpdate =
         !existing.sourceUrl ||
@@ -608,14 +717,18 @@ export async function syncDriveFilesToCatalog(
         !existing.title;
 
       if (needsUpdate) {
+        const nextTitle = wasRenamedInDrive ? cleanTitle : existing.title || cleanTitle;
         const updatedItem: ContentCatalogItem = {
           ...existing,
-          title: existing.title || cleanTitle,
-          subtitle: existing.subtitle || file.name,
+          title: nextTitle,
+          subtitle: wasRenamedInDrive ? file.name : existing.subtitle || file.name,
+          category: wasRenamedInDrive ? inferCategoryFromFilename(file.name) : existing.category,
           sourceUrl: driveUrl,
           driveFileId: file.id,
           fileName: file.name,
-          courseKey: existing.courseKey || normalizeCourseKey(existing.title || cleanTitle),
+          courseKey: wasRenamedInDrive
+            ? incomingNormKey
+            : existing.courseKey || normalizeCourseKey(nextTitle),
           updatedBy: adminActor,
         };
         pendingWrites.push({
@@ -623,6 +736,7 @@ export async function syncDriveFilesToCatalog(
           payload: {
             title: updatedItem.title,
             subtitle: updatedItem.subtitle,
+            category: updatedItem.category,
             sourceUrl: driveUrl,
             driveFileId: file.id,
             fileName: file.name,
@@ -637,7 +751,7 @@ export async function syncDriveFilesToCatalog(
       }
     } else {
       maxSortOrder += 1;
-      const docId = sanitizeDocId(`${type}_drive_${file.id}`);
+      const docId = canonicalDocId;
       const newItem: ContentCatalogItem = {
         id: docId,
         type,
@@ -649,7 +763,7 @@ export async function syncDriveFilesToCatalog(
         isDeleted: false,
         driveFileId: file.id,
         fileName: file.name,
-        courseKey: normalizeCourseKey(cleanTitle),
+        courseKey: incomingNormKey,
         splitBySheet: false,
         sortOrder: maxSortOrder,
         updatedBy: adminActor,

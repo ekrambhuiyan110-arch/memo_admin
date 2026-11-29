@@ -37,6 +37,7 @@ import {
   deleteContentCatalogItem,
   getCatalogDuplicateIds,
   mergeCourseSheetsIntoWholeFile,
+  permanentlyDeleteContentCatalogItem,
   removeBrokenFolderCatalogItems,
   restoreContentCatalogItem,
   saveContentCatalogItem,
@@ -166,7 +167,10 @@ export function DriveCatalogView({
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [savingModal, setSavingModal] = useState(false);
-  const [deletingItem, setDeletingItem] = useState<ContentCatalogItem | null>(null);
+  const [deletingTarget, setDeletingTarget] = useState<{
+    item: ContentCatalogItem;
+    permanent: boolean;
+  } | null>(null);
 
   const [form, setForm] = useState<Omit<ContentCatalogItem, 'updatedAt' | 'updatedBy'>>({
     id: '',
@@ -759,33 +763,37 @@ export function DriveCatalogView({
   };
 
   const handleConfirmDelete = async () => {
-    if (!deletingItem || !user?.email || !user?.uid) return;
-    setBusyId(deletingItem.id);
+    if (!deletingTarget || !user?.email || !user?.uid) return;
+    const { item, permanent } = deletingTarget;
+    setBusyId(item.id);
     try {
-      const nextVersion = await deleteContentCatalogItem(
-        deletingItem.id,
-        user.email,
-        user.uid
-      );
-      onItemsChange(
-        items.map((it) =>
-          it.id === deletingItem.id
-            ? { ...it, isDeleted: true, isPublished: false }
-            : it
-        )
-      );
+      const nextVersion = permanent
+        ? await permanentlyDeleteContentCatalogItem(item.id, user.uid)
+        : await deleteContentCatalogItem(item.id, user.email, user.uid);
+
+      if (permanent) {
+        onItemsChange(items.filter((it) => it.id !== item.id));
+      } else {
+        onItemsChange(
+          items.map((it) =>
+            it.id === item.id ? { ...it, isDeleted: true, isPublished: false } : it
+          )
+        );
+      }
       onCatalogVersionBumped(nextVersion);
       setSelectedIds((prev) => {
         const next = new Set(prev);
-        next.delete(deletingItem.id);
+        next.delete(item.id);
         return next;
       });
       showToast(
-        `${meta.singular} soft-deleted`,
+        permanent ? `${meta.singular} permanently deleted` : `${meta.singular} soft-deleted`,
         'success',
-        'Blocked from future Drive rescans and hidden in Android app.'
+        permanent
+          ? 'Removed from Firestore. Click Sync Drive if the file is still in Google Drive.'
+          : 'Blocked from future Drive rescans and hidden in Android app.'
       );
-      setDeletingItem(null);
+      setDeletingTarget(null);
     } catch (err) {
       showToast('Delete failed', 'error', err instanceof Error ? err.message : undefined);
     } finally {
@@ -1049,8 +1057,25 @@ export function DriveCatalogView({
             ))}
           </div>
         ) : filteredItems.length === 0 ? (
-          <div className="p-8 text-center text-xs text-zinc-500 dark:text-zinc-400">
-            {meta.emptyDescription}
+          <div className="flex flex-col items-center justify-center gap-2.5 p-8 text-center text-xs text-zinc-500 dark:text-zinc-400">
+            <p>{meta.emptyDescription}</p>
+            {statusFilter !== 'deleted' && counts.deleted > 0 && (
+              <div className="flex flex-col items-center gap-2 pt-1">
+                <p className="text-amber-700 dark:text-amber-300">
+                  {counts.deleted} {meta.singular.toLowerCase()} entry is currently in the{' '}
+                  <span className="font-semibold">Deleted</span> tab and skipped during Drive
+                  sync. Restore it to publish on the website and Android app.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter('deleted')}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-3 text-xs font-medium text-emerald-700 hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  View Deleted ({counts.deleted})
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -1248,18 +1273,22 @@ export function DriveCatalogView({
                             <Pencil className="h-3.5 w-3.5" />
                           </button>
 
-                          {!item.isDeleted && (
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => setDeletingItem(item)}
-                              className="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:text-zinc-500 dark:hover:bg-red-950/40 dark:hover:text-red-400"
-                              title="Soft-delete item (blocks Drive rescan)"
-                              aria-label={`Delete ${item.title}`}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() =>
+                              setDeletingTarget({ item, permanent: Boolean(item.isDeleted) })
+                            }
+                            className="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:text-zinc-500 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+                            title={
+                              item.isDeleted
+                                ? 'Delete permanently from Firestore'
+                                : 'Soft-delete item (blocks Drive rescan)'
+                            }
+                            aria-label={`Delete ${item.title}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -1454,13 +1483,21 @@ export function DriveCatalogView({
       />
 
       <ConfirmDialog
-        open={Boolean(deletingItem)}
-        title={`Delete ${meta.singular}?`}
-        description={`Soft-delete "${deletingItem?.title}" (${deletingItem?.id})? It will be marked isDeleted: true and isPublished: false so Drive rescans won't bring it back and the Android app hides it.`}
-        confirmLabel="Soft Delete"
-        loading={Boolean(deletingItem && busyId === deletingItem.id)}
+        open={Boolean(deletingTarget)}
+        title={
+          deletingTarget?.permanent
+            ? `Permanently Delete ${meta.singular}?`
+            : `Delete ${meta.singular}?`
+        }
+        description={
+          deletingTarget?.permanent
+            ? `Permanently delete "${deletingTarget.item.title}" (${deletingTarget.item.id}) from Firestore? If the file still exists in Google Drive, Sync Drive will re-import it.`
+            : `Soft-delete "${deletingTarget?.item.title}" (${deletingTarget?.item.id})? It will be marked isDeleted: true and isPublished: false so Drive rescans won't bring it back and the Android app hides it.`
+        }
+        confirmLabel={deletingTarget?.permanent ? 'Delete Forever' : 'Soft Delete'}
+        loading={Boolean(deletingTarget && busyId === deletingTarget.item.id)}
         onConfirm={handleConfirmDelete}
-        onCancel={() => setDeletingItem(null)}
+        onCancel={() => setDeletingTarget(null)}
       />
     </div>
   );

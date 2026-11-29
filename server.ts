@@ -172,6 +172,7 @@ async function createServer() {
           Accept: 'text/html,application/xhtml+xml',
         },
         redirect: 'follow',
+        signal: AbortSignal.timeout(15000),
       });
 
       if (!upstream.ok) {

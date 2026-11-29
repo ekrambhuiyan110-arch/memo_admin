@@ -39,7 +39,9 @@ export function extractDriveFileId(urlOrId: string): string | null {
 }
 
 async function fetchPublicDriveFolderViaProxy(folderId: string): Promise<DriveFileItem[]> {
-  const res = await fetch(`/api/drive/public-folder?folderId=${encodeURIComponent(folderId)}`);
+  const res = await fetch(`/api/drive/public-folder?folderId=${encodeURIComponent(folderId)}`, {
+    signal: AbortSignal.timeout(15000),
+  });
   if (!res.ok) {
     const payload = (await res.json().catch(() => ({}))) as { error?: string };
     const msg = payload.error || `Drive folder scan failed (${res.status}).`;
@@ -94,6 +96,7 @@ async function listSingleDriveFolderFiles(
       headers: {
         Authorization: `Bearer ${accessToken}`,
       },
+      signal: AbortSignal.timeout(15000),
     });
 
     if (response.status === 401 || response.status === 403) {
