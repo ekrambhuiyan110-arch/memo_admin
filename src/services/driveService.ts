@@ -1,0 +1,649 @@
+import * as XLSX from 'xlsx';
+import type {
+  DriveFileItem,
+  ExamControlItem,
+  ExamCourseCatalogItem,
+  ExamStatus,
+  ParsedExamQuestion,
+} from '../types/memorizer';
+import { normalizeIsoDate, resolveExamStatusByDate } from '../utils/examDate';
+import { sanitizeDocId } from '../utils/firestore';
+
+export class DriveAuthError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DriveAuthError';
+  }
+}
+
+export function extractDriveFolderId(urlOrId: string): string | null {
+  const trimmed = urlOrId.trim();
+  if (!trimmed) return null;
+  const folderMatch = trimmed.match(/\/folders\/([a-zA-Z0-9_-]+)/);
+  if (folderMatch?.[1]) return folderMatch[1];
+  const idParamMatch = trimmed.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  if (idParamMatch?.[1] && trimmed.toLowerCase().includes('folder')) return idParamMatch[1];
+  if (/^[a-zA-Z0-9_-]{10,}$/.test(trimmed)) return trimmed;
+  return null;
+}
+
+export function extractDriveFileId(urlOrId: string): string | null {
+  const trimmed = urlOrId.trim();
+  if (!trimmed) return null;
+  const fileMatch = trimmed.match(/\/(?:file|spreadsheets|document|presentation)\/d\/([a-zA-Z0-9_-]+)/);
+  if (fileMatch?.[1]) return fileMatch[1];
+  const idParamMatch = trimmed.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  if (idParamMatch?.[1] && !trimmed.toLowerCase().includes('folder')) return idParamMatch[1];
+  if (/^[a-zA-Z0-9_-]{10,}$/.test(trimmed)) return trimmed;
+  return null;
+}
+
+async function fetchPublicDriveFolderViaProxy(folderId: string): Promise<DriveFileItem[]> {
+  const res = await fetch(`/api/drive/public-folder?folderId=${encodeURIComponent(folderId)}`);
+  if (!res.ok) {
+    const payload = (await res.json().catch(() => ({}))) as { error?: string };
+    const msg = payload.error || `Drive folder scan failed (${res.status}).`;
+    if (res.status === 401 || res.status === 403) {
+      throw new DriveAuthError(msg);
+    }
+    throw new Error(msg);
+  }
+  const payload = (await res.json()) as { files?: DriveFileItem[] };
+  return Array.isArray(payload.files) ? payload.files : [];
+}
+
+async function fetchPublicDriveFileViaProxy(
+  fileId: string,
+  mimeType?: string
+): Promise<ArrayBuffer> {
+  const params = new URLSearchParams({ fileId });
+  if (mimeType) params.set('mimeType', mimeType);
+  const res = await fetch(`/api/drive/public-file?${params.toString()}`);
+  if (!res.ok) {
+    const payload = (await res.json().catch(() => ({}))) as { error?: string };
+    const msg = payload.error || `Failed to download Drive file (${res.status}).`;
+    if (res.status === 401 || res.status === 403) {
+      throw new DriveAuthError(msg);
+    }
+    throw new Error(msg);
+  }
+  return await res.arrayBuffer();
+}
+
+export async function listDriveFolderFiles(
+  folderUrlOrId: string,
+  accessToken?: string | null
+): Promise<DriveFileItem[]> {
+  const folderId = extractDriveFolderId(folderUrlOrId);
+  if (!folderId) {
+    throw new Error('Could not extract a valid Google Drive folder ID from the URL.');
+  }
+
+  // If no OAuth token is active, automatically scan shared ("Anyone with the link") folder via backend proxy
+  if (!accessToken) {
+    return await fetchPublicDriveFolderViaProxy(folderId);
+  }
+
+  const allFiles: DriveFileItem[] = [];
+  let pageToken: string | undefined = undefined;
+
+  do {
+    const query = encodeURIComponent(`'${folderId}' in parents and trashed=false`);
+    const fields = encodeURIComponent(
+      'nextPageToken,files(id,name,mimeType,modifiedTime,webViewLink,size)'
+    );
+    const pageParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+    const url = `https://www.googleapis.com/drive/v3/files?q=${query}&fields=${fields}&pageSize=200${pageParam}`;
+
+    const response = await fetch(url, {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    });
+
+    if (response.status === 401 || response.status === 403) {
+      // OAuth token expired/insufficient -> fall back to public shared folder scan before failing
+      return await fetchPublicDriveFolderViaProxy(folderId);
+    }
+
+    if (!response.ok) {
+      const errorText = await response.text().catch(() => response.statusText);
+      throw new Error(`Google Drive API error (${response.status}): ${errorText}`);
+    }
+
+    const payload = (await response.json()) as {
+      files?: DriveFileItem[];
+      nextPageToken?: string;
+    };
+    if (Array.isArray(payload.files)) {
+      allFiles.push(...payload.files);
+    }
+    pageToken = payload.nextPageToken;
+  } while (pageToken);
+
+  return allFiles.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export async function downloadDriveWorkbookBuffer(
+  fileIdOrUrl: string,
+  mimeType: string | undefined,
+  accessToken?: string | null
+): Promise<ArrayBuffer> {
+  const fileId = extractDriveFileId(fileIdOrUrl);
+  if (!fileId) {
+    throw new Error('Could not extract a valid Google Drive or Google Sheet file ID.');
+  }
+
+  const isGoogleSheet =
+    mimeType === 'application/vnd.google-apps.spreadsheet' ||
+    fileIdOrUrl.includes('docs.google.com/spreadsheets');
+
+  if (!accessToken) {
+    return await fetchPublicDriveFileViaProxy(
+      fileId,
+      isGoogleSheet ? 'application/vnd.google-apps.spreadsheet' : mimeType
+    );
+  }
+
+  const url = isGoogleSheet
+    ? `https://www.googleapis.com/drive/v3/files/${fileId}/export?mimeType=${encodeURIComponent(
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      )}`
+    : `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`;
+
+  const response = await fetch(url, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+
+  if (response.status === 401 || response.status === 403) {
+    return await fetchPublicDriveFileViaProxy(
+      fileId,
+      isGoogleSheet ? 'application/vnd.google-apps.spreadsheet' : mimeType
+    );
+  }
+  if (!response.ok) {
+    const errText = await response.text().catch(() => response.statusText);
+    throw new Error(`Failed to download workbook (${response.status}): ${errText}`);
+  }
+
+  return await response.arrayBuffer();
+}
+
+export function isCourseOrQbSpreadsheet(file: DriveFileItem): boolean {
+  const lower = file.name.toLowerCase();
+  if (file.mimeType === 'application/vnd.google-apps.folder') return false;
+  if (
+    file.mimeType === 'application/vnd.google-apps.spreadsheet' ||
+    lower.endsWith('.xlsx') ||
+    lower.endsWith('.xls') ||
+    lower.endsWith('.csv') ||
+    lower.endsWith('.tsv')
+  ) {
+    return true;
+  }
+  // Google Sheets in embeddedfolderview sometimes appear without an extension and generic mimeType
+  const isOtherDoc =
+    lower.endsWith('.pdf') ||
+    lower.endsWith('.docx') ||
+    lower.endsWith('.doc') ||
+    lower.endsWith('.rtf') ||
+    lower.endsWith('.apk') ||
+    lower.endsWith('.zip') ||
+    lower.endsWith('.png') ||
+    lower.endsWith('.jpg') ||
+    lower.endsWith('.jpeg');
+  return !isOtherDoc && !lower.includes('.');
+}
+
+export function isBookDocument(file: DriveFileItem): boolean {
+  const lower = file.name.toLowerCase();
+  return (
+    file.mimeType === 'application/vnd.google-apps.document' ||
+    file.mimeType === 'application/pdf' ||
+    lower.endsWith('.pdf') ||
+    lower.endsWith('.docx') ||
+    lower.endsWith('.doc') ||
+    lower.endsWith('.rtf') ||
+    lower.endsWith('.txt') ||
+    lower.endsWith('.html') ||
+    lower.endsWith('.htm')
+  );
+}
+
+export function inferCategoryFromFilename(filename: string): string {
+  const lower = filename.toLowerCase();
+  if (lower.includes('bcs') && lower.includes('gre')) return 'BCS · Bank · GRE';
+  if (lower.includes('bcs')) return 'BCS';
+  if (lower.includes('gre')) return 'GRE';
+  if (lower.includes('ielts')) return 'IELTS';
+  if (lower.includes('toefl')) return 'TOEFL';
+  if (lower.includes('iba')) return 'IBA';
+  if (lower.includes('ssc')) return 'SSC';
+  if (lower.includes('barron') || lower.includes('word smart')) return 'Vocabulary';
+  if (/[অ-হ]/.test(filename)) return 'Bangla';
+  return 'General';
+}
+
+export function stripFileExtension(filename: string): string {
+  return filename.replace(/\.(xlsx|xls|csv|tsv|pdf|docx|doc|rtf|txt|html|htm)$/i, '').trim();
+}
+
+export function normalizeCourseKey(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/\.(xlsx|xls|csv|tsv|pdf|docx|doc|rtf|txt|html|htm)$/i, '')
+    .replace(/[\s/\\_-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+export async function getDriveWorkbookSheetNames(
+  fileIdOrUrl: string,
+  mimeType: string | undefined,
+  accessToken?: string | null
+): Promise<string[]> {
+  const buffer = await downloadDriveWorkbookBuffer(fileIdOrUrl, mimeType, accessToken);
+  const workbook = XLSX.read(buffer, { type: 'array', bookSheets: true });
+  return Array.isArray(workbook.SheetNames) ? workbook.SheetNames : [];
+}
+
+export interface ParsedExamWorkbookResult {
+  courses: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'>[];
+  exams: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'>[];
+  questionCountsByExamId: Record<string, number>;
+  questionsByExamId: Record<string, ParsedExamQuestion[]>;
+  sheetNames: string[];
+}
+
+function androidSlugId(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0980-\u09FF]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return cleaned ? cleaned.slice(0, 64) : sanitizeDocId(raw) || 'item';
+}
+
+function toAndroidExamCourseId(rawIdOrTitle: string): string {
+  const clean = rawIdOrTitle.trim();
+  if (!clean) return 'exam_course_general_exams';
+  if (clean.startsWith('exam_course_')) return sanitizeDocId(clean);
+  return sanitizeDocId(`exam_course_${androidSlugId(clean)}`);
+}
+
+function toAndroidExamId(rawIdOrTitle: string): string {
+  const clean = rawIdOrTitle.trim();
+  if (!clean) return 'exam_untitled';
+  if (clean.startsWith('exam_')) return sanitizeDocId(clean);
+  return sanitizeDocId(`exam_${androidSlugId(clean)}`);
+}
+
+function normalizeRowKeys(row: Record<string, unknown>): Record<string, unknown> {
+  const normalized: Record<string, unknown> = {};
+  Object.entries(row).forEach(([k, v]) => {
+    const cleanKey = k
+      .trim()
+      .toLowerCase()
+      .replace(/[\s_-]+/g, '');
+    normalized[cleanKey] = v;
+  });
+  return normalized;
+}
+
+function pickStr(norm: Record<string, unknown>, ...keys: string[]): string {
+  for (const key of keys) {
+    const val = norm[key];
+    if (val !== undefined && val !== null && String(val).trim() !== '') {
+      return String(val).trim();
+    }
+  }
+  return '';
+}
+
+function pickBool(norm: Record<string, unknown>, defaultVal: boolean, ...keys: string[]): boolean {
+  for (const key of keys) {
+    const val = norm[key];
+    if (val === undefined || val === null || val === '') continue;
+    if (typeof val === 'boolean') return val;
+    const str = String(val).trim().toLowerCase();
+    if (['true', '1', 'yes', 'active', 'published'].includes(str)) return true;
+    if (['false', '0', 'no', 'inactive', 'hidden', 'draft'].includes(str)) return false;
+  }
+  return defaultVal;
+}
+
+function pickNum(norm: Record<string, unknown>, defaultVal: number, ...keys: string[]): number {
+  for (const key of keys) {
+    const val = norm[key];
+    if (val !== undefined && val !== null && val !== '') {
+      const parsed = Number(val);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  return defaultVal;
+}
+
+function pickRaw(norm: Record<string, unknown>, ...keys: string[]): unknown {
+  for (const key of keys) {
+    const val = norm[key];
+    if (val !== undefined && val !== null && String(val).trim() !== '') {
+      return val;
+    }
+  }
+  return '';
+}
+
+function normalizeExamStatus(raw: string): ExamStatus | undefined {
+  const lower = raw.trim().toLowerCase();
+  if (!lower) return undefined;
+  if (lower === 'running' || lower === 'live' || lower === 'active') return 'Running';
+  if (lower === 'archive' || lower === 'archived' || lower === 'past' || lower === 'completed')
+    return 'Archive';
+  if (lower === 'upcoming' || lower === 'scheduled' || lower === 'routine') return 'Upcoming';
+  return undefined;
+}
+
+function sheetHasAnyHeader(ws: XLSX.WorkSheet | undefined, candidates: string[]): boolean {
+  if (!ws) return false;
+  const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: '', range: 0 });
+  if (rows.length === 0) return false;
+  const keys = Object.keys(normalizeRowKeys(rows[0]));
+  return candidates.some((c) => keys.includes(c));
+}
+
+export function parseExamQuestionsFromRows(
+  rawRows: Record<string, unknown>[]
+): ParsedExamQuestion[] {
+  const stemDefinitions = new Map<string, string>();
+  const seenIds = new Set<string>();
+  const parsed: ParsedExamQuestion[] = [];
+
+  // Pass 1: collect named Stem definitions (e.g. "Passage1: full text...")
+  rawRows.forEach((raw) => {
+    const n = normalizeRowKeys(raw);
+    const stemRaw = pickStr(n, 'stem', 'passage', 'context');
+    if (!stemRaw) return;
+    const colonIdx = stemRaw.indexOf(':');
+    if (colonIdx > 0) {
+      const key = stemRaw.slice(0, colonIdx).trim();
+      const body = stemRaw.slice(colonIdx + 1).trim();
+      if (key && body) {
+        stemDefinitions.set(key.toLowerCase(), body);
+      }
+    }
+  });
+
+  // Pass 2: parse rows uniquely keyed by Id and resolve Opt5 conditionally (4 vs 5 options)
+  rawRows.forEach((raw) => {
+    const n = normalizeRowKeys(raw);
+    const id = pickStr(n, 'id', 'qid', 'questionid', 'sl', 'no');
+    const question = pickStr(n, 'question', 'ques', 'prompt', 'questiontext');
+    if (!id || !question) return;
+    if (seenIds.has(id)) return;
+    seenIds.add(id);
+
+    const opt1 = pickStr(n, 'opt1', 'option1', 'a');
+    const opt2 = pickStr(n, 'opt2', 'option2', 'b');
+    const opt3 = pickStr(n, 'opt3', 'option3', 'c');
+    const opt4 = pickStr(n, 'opt4', 'option4', 'd');
+    const opt5 = pickStr(n, 'opt5', 'option5', 'e');
+
+    const options = [opt1, opt2, opt3, opt4];
+    if (opt5 !== '') {
+      options.push(opt5);
+    }
+
+    const stemRaw = pickStr(n, 'stem', 'passage', 'context');
+    let resolvedStem = stemRaw;
+    if (stemRaw) {
+      const colonIdx = stemRaw.indexOf(':');
+      if (colonIdx > 0) {
+        resolvedStem = stemRaw.slice(colonIdx + 1).trim() || stemRaw;
+      } else {
+        const mapped = stemDefinitions.get(stemRaw.trim().toLowerCase());
+        if (mapped) resolvedStem = mapped;
+      }
+    }
+
+    parsed.push({
+      id,
+      question,
+      options,
+      ans: pickStr(n, 'ans', 'answer', 'correct', 'correctans'),
+      explanation: pickStr(n, 'explanation', 'explain', 'solution', 'note'),
+      stem: resolvedStem,
+    });
+  });
+
+  return parsed;
+}
+
+export function parseExamWorkbookBuffer(
+  buffer: ArrayBuffer,
+  fallbackSourceUrl = '',
+  driveFileId = '',
+  fileName = ''
+): ParsedExamWorkbookResult {
+  const workbook = XLSX.read(buffer, { type: 'array' });
+  const sheetNames = workbook.SheetNames;
+
+  const resolvedDriveId =
+    driveFileId || (fallbackSourceUrl ? extractDriveFileId(fallbackSourceUrl) || '' : '');
+
+  const courses: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'>[] = [];
+  const exams: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'>[] = [];
+  const questionCountsByExamId: Record<string, number> = {};
+  const questionsByExamId: Record<string, ParsedExamQuestion[]> = {};
+
+  const findSheet = (candidates: string[]) =>
+    sheetNames.find((name) =>
+      candidates.some((c) => name.trim().toLowerCase().includes(c))
+    );
+
+  // Sheet 1 detection: explicit name OR first sheet having CourseId / CourseTitle headers
+  let coursesSheetName = findSheet(['course']);
+  if (!coursesSheetName && sheetNames.length >= 2) {
+    if (sheetHasAnyHeader(workbook.Sheets[sheetNames[0]], ['courseid', 'coursetitle'])) {
+      coursesSheetName = sheetNames[0];
+    }
+  }
+
+  // Sheet 2 detection: explicit name OR second sheet having ExamTitle / SheetName / RunningDate headers
+  let examsSheetName = findSheet(['exam', 'routine', 'schedule']);
+  if (!examsSheetName && sheetNames.length >= 2) {
+    const candidateIdx = coursesSheetName === sheetNames[0] ? 1 : 0;
+    const candidateName = sheetNames[candidateIdx];
+    if (
+      candidateName &&
+      sheetHasAnyHeader(workbook.Sheets[candidateName], ['examtitle', 'sheetname', 'runningdate'])
+    ) {
+      examsSheetName = candidateName;
+    }
+  }
+
+  const questionsSheetName = findSheet(['question']);
+
+  if (coursesSheetName) {
+    const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
+      workbook.Sheets[coursesSheetName],
+      { defval: '' }
+    );
+    rawRows.forEach((raw, idx) => {
+      const n = normalizeRowKeys(raw);
+      const title = pickStr(n, 'coursetitle', 'title', 'name', 'coursename');
+      const rawId = pickStr(n, 'courseid', 'id', 'code') || title;
+      if (!rawId && !title) return;
+      const courseId = toAndroidExamCourseId(rawId || `course_${idx + 1}`);
+
+      courses.push({
+        courseId,
+        title: title || rawId,
+        subtitle: pickStr(n, 'subtitle', 'tagline', 'summary'),
+        description: pickStr(n, 'description', 'details', 'desc'),
+        sourceUrl: pickStr(n, 'sourceurl', 'url', 'sheeturl', 'link') || fallbackSourceUrl,
+        driveFileId: resolvedDriveId || undefined,
+        fileName: fileName || undefined,
+        isPublished: pickBool(n, true, 'ispublished', 'published', 'active', 'isactive'),
+        defaultEnrolled: pickBool(n, false, 'defaultenrolled', 'autoenroll', 'enrolled'),
+        sortOrder: pickNum(n, idx + 1, 'sortorder', 'order', 'serial', 'sl'),
+      });
+    });
+  }
+
+  const targetExamSheet =
+    examsSheetName ||
+    (!coursesSheetName && !questionsSheetName ? sheetNames[0] : undefined);
+
+  const sheetToExamId = new Map<string, string>();
+
+  if (targetExamSheet) {
+    const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
+      workbook.Sheets[targetExamSheet],
+      { defval: '' }
+    );
+    const seenExamIds = new Set<string>();
+    const singleSheetQuestionsByExam = new Map<string, Record<string, unknown>[]>();
+
+    rawRows.forEach((raw, idx) => {
+      const n = normalizeRowKeys(raw);
+      const title = pickStr(n, 'examtitle', 'title', 'name', 'examname');
+      const hasQuestionCol = pickStr(n, 'question', 'ques', 'prompt', 'questiontext') !== '';
+      const rawCourseId = pickStr(n, 'courseid', 'course', 'group', 'examcourseid');
+      const matchedCourseByTitle = courses.find(
+        (c) => c.title.trim().toLowerCase() === rawCourseId.toLowerCase()
+      );
+      const courseId = rawCourseId
+        ? matchedCourseByTitle?.courseId || toAndroidExamCourseId(rawCourseId)
+        : courses[0]?.courseId || 'exam_course_general_exams';
+
+      const explicitExamId = pickStr(n, 'examid', 'code');
+      const sheetTabName = pickStr(n, 'sheetname', 'sheet', 'tab', 'questionsheet');
+      const rawExamRef = explicitExamId || title || sheetTabName || `${idx + 1}`;
+      if (!title && !explicitExamId && !sheetTabName) return;
+      const examId = toAndroidExamId(rawExamRef);
+
+      if (sheetTabName) {
+        sheetToExamId.set(sheetTabName.trim().toLowerCase(), examId);
+      }
+
+      if (hasQuestionCol) {
+        const list = singleSheetQuestionsByExam.get(examId) ?? [];
+        list.push(raw);
+        singleSheetQuestionsByExam.set(examId, list);
+      }
+
+      if (seenExamIds.has(examId)) return;
+      seenExamIds.add(examId);
+
+      const subject =
+        pickStr(n, 'subject', 'subgroup', 'topic', 'section', 'category') || 'General';
+      const runningDate = normalizeIsoDate(
+        pickRaw(n, 'runningdate', 'examdate', 'date')
+      );
+      const explicitStatus = normalizeExamStatus(pickStr(n, 'status', 'state'));
+      const status = resolveExamStatusByDate(explicitStatus, runningDate);
+      const durationMinutes = pickNum(n, 30, 'duration', 'durationminutes', 'time', 'minutes');
+      const marksPerQuestion = pickNum(n, 1, 'marksperquestion', 'marks', 'mark', 'positive');
+      const negativeMark = pickNum(n, 0, 'negativemark', 'negative', 'negativemarks', 'penalty');
+
+      exams.push({
+        examId,
+        courseId,
+        title: title || sheetTabName || examId,
+        subject,
+        serialNumber: pickNum(n, idx + 1, 'serialnumber', 'serial', 'sl', 'no', 'order'),
+        status,
+        runningDate,
+        examDate: runningDate,
+        startTime: pickStr(n, 'starttime', 'start') || '10:00',
+        endTime: pickStr(n, 'endtime', 'end') || '11:00',
+        durationMinutes,
+        marksPerQuestion,
+        negativeMark,
+        sheetName: sheetTabName || undefined,
+        syllabus: pickStr(n, 'syllabus', 'topics', 'description'),
+        isPublished: pickBool(n, true, 'ispublished', 'published', 'active', 'isactive'),
+      });
+    });
+
+    singleSheetQuestionsByExam.forEach((rows, eid) => {
+      const parsedQs = parseExamQuestionsFromRows(rows);
+      questionsByExamId[eid] = parsedQs;
+      questionCountsByExamId[eid] = parsedQs.length;
+    });
+  }
+
+  // Parse questions from SheetName-matched question tabs (Sheet 3+)
+  sheetNames.forEach((tabName) => {
+    const mappedExamId = sheetToExamId.get(tabName.trim().toLowerCase());
+    if (!mappedExamId) return;
+    const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
+      workbook.Sheets[tabName],
+      { defval: '' }
+    );
+    const parsedQs = parseExamQuestionsFromRows(rawRows);
+    if (parsedQs.length > 0) {
+      questionsByExamId[mappedExamId] = parsedQs;
+      questionCountsByExamId[mappedExamId] = parsedQs.length;
+    }
+  });
+
+  // Fallback for combined "Questions" sheet with ExamId column
+  if (questionsSheetName) {
+    const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
+      workbook.Sheets[questionsSheetName],
+      { defval: '' }
+    );
+    const grouped = new Map<string, Record<string, unknown>[]>();
+    rawRows.forEach((raw) => {
+      const n = normalizeRowKeys(raw);
+      const rawExamId = pickStr(n, 'examid', 'exam', 'examtitle', 'testid');
+      if (rawExamId) {
+        const examId = toAndroidExamId(rawExamId);
+        const list = grouped.get(examId) ?? [];
+        list.push(raw);
+        grouped.set(examId, list);
+      }
+    });
+    grouped.forEach((rows, eid) => {
+      const parsedQs = parseExamQuestionsFromRows(rows);
+      if (parsedQs.length > 0) {
+        questionsByExamId[eid] = parsedQs;
+        questionCountsByExamId[eid] = parsedQs.length;
+      }
+    });
+  }
+
+  // Attach parsed questionCount back onto each ExamControlItem
+  exams.forEach((ex) => {
+    if (questionCountsByExamId[ex.examId] !== undefined) {
+      ex.questionCount = questionCountsByExamId[ex.examId];
+    }
+  });
+
+  // Ensure any courseId referenced in exams has a corresponding course entry if Courses sheet wasn't present
+  if (courses.length === 0 && exams.length > 0) {
+    const uniqueCourseIds = Array.from(new Set(exams.map((e) => e.courseId).filter(Boolean)));
+    uniqueCourseIds.forEach((cid, idx) => {
+      const fallbackTitle = fileName
+        ? stripFileExtension(fileName).replace(/[_-]+/g, ' ')
+        : cid.replace(/^exam_course_/, '').replace(/[_-]+/g, ' ');
+      courses.push({
+        courseId: cid,
+        title: fallbackTitle,
+        subtitle: `${exams.filter((e) => e.courseId === cid).length} exams imported`,
+        description: '',
+        sourceUrl: fallbackSourceUrl,
+        driveFileId: resolvedDriveId || undefined,
+        fileName: fileName || undefined,
+        isPublished: true,
+        defaultEnrolled: false,
+        sortOrder: idx + 1,
+      });
+    });
+  }
+
+  return { courses, exams, questionCountsByExamId, questionsByExamId, sheetNames };
+}

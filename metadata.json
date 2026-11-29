@@ -1,0 +1,6 @@
+{
+  "name": "Memorizer Admin",
+  "description": "Remote administration and content control dashboard for the Memorizer Android learning and exam app.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

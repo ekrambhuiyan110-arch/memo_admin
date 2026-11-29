@@ -1,0 +1,2538 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  BarChart3,
+  BookOpen,
+  Calendar,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Download,
+  ExternalLink,
+  FileSpreadsheet,
+  HardDrive,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Smartphone,
+  Trash2,
+  Trophy,
+  Upload,
+  UserCheck,
+  X,
+} from 'lucide-react';
+import { useAuth } from '../../contexts/AuthContext';
+import { useToast } from '../../contexts/ToastContext';
+import {
+  downloadDriveWorkbookBuffer,
+  DriveAuthError,
+  extractDriveFileId,
+  extractDriveFolderId,
+  isCourseOrQbSpreadsheet,
+  listDriveFolderFiles,
+  parseExamWorkbookBuffer,
+  type ParsedExamWorkbookResult,
+} from '../../services/driveService';
+import {
+  deleteExamControl,
+  deleteExamCourse,
+  importParsedExamWorkbook,
+  saveExamControl,
+  saveExamCourse,
+  syncDailyExamStatuses,
+  toggleCourseDefaultEnrolled,
+  toggleCoursePublished,
+  toggleExamControlPublished,
+  updateExamStatus,
+} from '../../services/memorizerService';
+import {
+  downloadExamMultiSheetTemplate,
+  downloadExamSingleSheetCsvTemplate,
+} from '../../services/templateGenerator';
+import type {
+  DriveFileItem,
+  ExamControlItem,
+  ExamCourseCatalogItem,
+  ExamStatus,
+  UserProfile,
+} from '../../types/memorizer';
+import {
+  getTodayDateString,
+  normalizeIsoDate,
+  resolveExamStatusByDate,
+} from '../../utils/examDate';
+import {
+  EXCEL_TABLE,
+  EXCEL_TABLE_WRAPPER,
+  EXCEL_TBODY,
+  EXCEL_TD,
+  EXCEL_TD_INDEX,
+  EXCEL_TH,
+  EXCEL_TH_INDEX,
+  EXCEL_THEAD_ROW,
+  EXCEL_TR,
+} from '../../utils/excelStyles';
+import { isSafeHttpUrl, sanitizeDocId } from '../../utils/firestore';
+import { ConfirmDialog } from '../ConfirmDialog';
+import { ExcelSheetPreviewModal } from '../ExcelSheetPreviewModal';
+import { MobileExamViewModal } from '../MobileExamViewModal';
+import { StatusBadge, examStatusToTone } from '../StatusBadge';
+import { ExamAnalyticsDrawer } from './AnalyticsDrawers';
+
+interface ExamsHierarchyViewProps {
+  loading: boolean;
+  examsSourceUrl: string;
+  extraExamUrls?: string[];
+  courses: ExamCourseCatalogItem[];
+  examControls: ExamControlItem[];
+  users: UserProfile[];
+  onCoursesChange: (next: ExamCourseCatalogItem[]) => void;
+  onExamControlsChange: (next: ExamControlItem[]) => void;
+  onCatalogVersionBumped: (nextVersion: number | null) => void;
+  onOpenExamLeaderboard: (examId: string) => void;
+  onOpenTemplatesGuide?: (tab: 'exam') => void;
+}
+
+const EMPTY_COURSE_FORM: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'> = {
+  courseId: '',
+  title: '',
+  subtitle: '',
+  description: '',
+  sourceUrl: '',
+  isPublished: true,
+  defaultEnrolled: false,
+  sortOrder: 1,
+};
+
+const EMPTY_CONTROL_FORM: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
+  examId: '',
+  courseId: '',
+  title: '',
+  subject: 'General',
+  serialNumber: 1,
+  status: 'Running',
+  runningDate: getTodayDateString(),
+  examDate: getTodayDateString(),
+  startTime: '10:00',
+  endTime: '11:00',
+  durationMinutes: 30,
+  marksPerQuestion: 1,
+  negativeMark: 0,
+  sheetName: '',
+  questionCount: 0,
+  syllabus: '',
+  isPublished: true,
+};
+
+const SUGGESTED_SUBJECTS = ['English', 'Bangla', 'Math', 'GK', 'Model Test', 'General'];
+
+export function ExamsHierarchyView({
+  loading,
+  examsSourceUrl,
+  extraExamUrls,
+  courses,
+  examControls,
+  users,
+  onCoursesChange,
+  onExamControlsChange,
+  onCatalogVersionBumped,
+  onOpenExamLeaderboard,
+  onOpenTemplatesGuide,
+}: ExamsHierarchyViewProps) {
+  const { user, driveAccessToken, reconnectGoogleDrive, clearDriveToken, reconnectingDrive } =
+    useAuth();
+  const { showToast } = useToast();
+
+  const [analyticsTarget, setAnalyticsTarget] = useState<
+    | { kind: 'course'; course: ExamCourseCatalogItem }
+    | { kind: 'exam'; exam: ExamControlItem }
+    | null
+  >(null);
+  const [mobileViewCourse, setMobileViewCourse] = useState<ExamCourseCatalogItem | null>(null);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<ExamStatus | 'all'>('all');
+  const [collapsedCourses, setCollapsedCourses] = useState<Set<string>>(new Set());
+  const [collapsedSubgroups, setCollapsedSubgroups] = useState<Set<string>>(new Set());
+  const [subgroupFilterByCourse, setSubgroupFilterByCourse] = useState<Record<string, string>>({});
+
+  // Course modal
+  const [courseModalOpen, setCourseModalOpen] = useState(false);
+  const [courseForm, setCourseForm] = useState(EMPTY_COURSE_FORM);
+  const [editingCourseId, setEditingCourseId] = useState<string | null>(null);
+  const [savingCourse, setSavingCourse] = useState(false);
+  const [deletingCourse, setDeletingCourse] = useState<ExamCourseCatalogItem | null>(null);
+
+  // Exam modal
+  const [controlModalOpen, setControlModalOpen] = useState(false);
+  const [controlForm, setControlForm] = useState(EMPTY_CONTROL_FORM);
+  const [editingExamId, setEditingExamId] = useState<string | null>(null);
+  const [savingControl, setSavingControl] = useState(false);
+  const [deletingControl, setDeletingControl] = useState<ExamControlItem | null>(null);
+
+  // Inline routine editor
+  const [inlineEditId, setInlineEditId] = useState<string | null>(null);
+  const [inlineDraft, setInlineDraft] = useState({
+    serialNumber: 1,
+    subject: 'General',
+    runningDate: '',
+    startTime: '',
+    endTime: '',
+    durationMinutes: 30,
+    marksPerQuestion: 1,
+    negativeMark: 0,
+    sheetName: '',
+    syllabus: '',
+    markArchive: false,
+  });
+
+  // Import from Drive / Excel modal
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importSourceUrl, setImportSourceUrl] = useState(examsSourceUrl);
+  const [driveFolderFiles, setDriveFolderFiles] = useState<DriveFileItem[]>([]);
+  const [scanningImport, setScanningImport] = useState(false);
+  const [parsedResult, setParsedResult] = useState<ParsedExamWorkbookResult | null>(null);
+  const [importingToFirestore, setImportingToFirestore] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [syncingDaily, setSyncingDaily] = useState(false);
+  const [syncingFolderAll, setSyncingFolderAll] = useState(false);
+  const [previewCourse, setPreviewCourse] = useState<ExamCourseCatalogItem | null>(null);
+  const autoScannedFolderRef = useRef<string>('');
+
+  const boundExamUrls = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          [examsSourceUrl, ...(extraExamUrls ?? [])].map((u) => u.trim()).filter(Boolean)
+        )
+      ),
+    [examsSourceUrl, extraExamUrls]
+  );
+
+  useEffect(() => {
+    if (examsSourceUrl.trim()) {
+      setImportSourceUrl((prev) => prev || examsSourceUrl);
+    }
+  }, [examsSourceUrl]);
+
+  const courseIdsSet = useMemo(() => new Set(courses.map((c) => c.courseId)), [courses]);
+  const coursesMissingSourceUrl = useMemo(
+    () => courses.filter((c) => !c.sourceUrl.trim()),
+    [courses]
+  );
+  const staleStatusCount = useMemo(
+    () => examControls.filter((ex) => ex.storedStatus && ex.storedStatus !== ex.status).length,
+    [examControls]
+  );
+
+  const filteredExams = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return examControls.filter((exam) => {
+      if (statusFilter !== 'all' && exam.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        exam.title.toLowerCase().includes(q) ||
+        exam.subject.toLowerCase().includes(q) ||
+        exam.courseId.toLowerCase().includes(q) ||
+        exam.examId.toLowerCase().includes(q)
+      );
+    });
+  }, [examControls, statusFilter, searchQuery]);
+
+  // Orphaned exams whose courseId is not in examCourseCatalog
+  const orphanExams = useMemo(
+    () => filteredExams.filter((e) => !courseIdsSet.has(e.courseId)),
+    [filteredExams, courseIdsSet]
+  );
+
+  const toggleCourseCollapse = (courseId: string) => {
+    setCollapsedCourses((prev) => {
+      const next = new Set(prev);
+      if (next.has(courseId)) next.delete(courseId);
+      else next.add(courseId);
+      return next;
+    });
+  };
+
+  const toggleSubgroupCollapse = (key: string) => {
+    setCollapsedSubgroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  /* ---- Course Handlers ---- */
+  const openAddCourse = () => {
+    setEditingCourseId(null);
+    setCourseForm({ ...EMPTY_COURSE_FORM, sortOrder: courses.length + 1 });
+    setCourseModalOpen(true);
+  };
+
+  const openEditCourse = (c: ExamCourseCatalogItem) => {
+    setEditingCourseId(c.courseId);
+    setCourseForm({
+      courseId: c.courseId,
+      title: c.title,
+      subtitle: c.subtitle,
+      description: c.description,
+      sourceUrl: c.sourceUrl,
+      driveFileId: c.driveFileId,
+      fileName: c.fileName,
+      isPublished: c.isPublished,
+      defaultEnrolled: c.defaultEnrolled,
+      sortOrder: c.sortOrder,
+    });
+    setCourseModalOpen(true);
+  };
+
+  const handleSaveCourse = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user?.email || !user?.uid) return;
+    const sanitized = sanitizeDocId(courseForm.courseId);
+    if (!sanitized || !courseForm.title.trim()) {
+      showToast('Course ID and Title are required', 'error');
+      return;
+    }
+    if (courseForm.sourceUrl.trim() && !isSafeHttpUrl(courseForm.sourceUrl)) {
+      showToast('Invalid Source URL', 'error', 'Only http:// and https:// URLs are allowed.');
+      return;
+    }
+
+    setSavingCourse(true);
+    try {
+      const { courseId: savedId, nextVersion } = await saveExamCourse(
+        courseForm,
+        user.email,
+        user.uid
+      );
+      const nextItem: ExamCourseCatalogItem = {
+        ...courseForm,
+        courseId: savedId,
+        title: courseForm.title.trim(),
+        subtitle: courseForm.subtitle.trim(),
+        description: courseForm.description.trim(),
+        sourceUrl: courseForm.sourceUrl.trim(),
+        updatedBy: user.email,
+      };
+      const exists = courses.some((c) => c.courseId === savedId);
+      const updated = exists
+        ? courses.map((c) => (c.courseId === savedId ? nextItem : c))
+        : [...courses, nextItem];
+      onCoursesChange(
+        updated.sort((a, b) => a.sortOrder - b.sortOrder || a.title.localeCompare(b.title))
+      );
+      onCatalogVersionBumped(nextVersion);
+      showToast(exists ? 'Exam course updated' : 'Exam course created', 'success');
+      setCourseModalOpen(false);
+    } catch (err) {
+      showToast('Save failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSavingCourse(false);
+    }
+  };
+
+  const handleToggleCoursePublished = async (course: ExamCourseCatalogItem) => {
+    if (!user?.email || !user?.uid) return;
+    const nextPublished = !course.isPublished;
+    setBusyId(course.courseId);
+    try {
+      const nextVersion = await toggleCoursePublished(
+        course.courseId,
+        nextPublished,
+        user.email,
+        user.uid
+      );
+      onCoursesChange(
+        courses.map((c) =>
+          c.courseId === course.courseId ? { ...c, isPublished: nextPublished } : c
+        )
+      );
+      onCatalogVersionBumped(nextVersion);
+      showToast(
+        nextPublished ? 'Exam course activated' : 'Exam course deactivated',
+        'success',
+        course.title
+      );
+    } catch (err) {
+      showToast('Toggle failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleToggleDefaultEnrolled = async (course: ExamCourseCatalogItem) => {
+    if (!user?.email || !user?.uid) return;
+    const nextEnrolled = !course.defaultEnrolled;
+    setBusyId(course.courseId);
+    try {
+      const nextVersion = await toggleCourseDefaultEnrolled(
+        course.courseId,
+        nextEnrolled,
+        user.email,
+        user.uid
+      );
+      onCoursesChange(
+        courses.map((c) =>
+          c.courseId === course.courseId ? { ...c, defaultEnrolled: nextEnrolled } : c
+        )
+      );
+      onCatalogVersionBumped(nextVersion);
+      showToast(
+        nextEnrolled ? 'Auto-enroll enabled' : 'Auto-enroll disabled',
+        'success',
+        course.title
+      );
+    } catch (err) {
+      showToast('Toggle failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleConfirmDeleteCourse = async () => {
+    if (!deletingCourse || !user?.uid) return;
+    setBusyId(deletingCourse.courseId);
+    try {
+      const nextVersion = await deleteExamCourse(deletingCourse.courseId, user.uid);
+      onCoursesChange(courses.filter((c) => c.courseId !== deletingCourse.courseId));
+      onCatalogVersionBumped(nextVersion);
+      showToast('Exam course deleted', 'success', deletingCourse.title);
+      setDeletingCourse(null);
+    } catch (err) {
+      showToast('Delete failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  /* ---- Exam Handlers ---- */
+  const openAddControl = (defaultCourseId = '') => {
+    setEditingExamId(null);
+    const targetCourse = defaultCourseId || courses[0]?.courseId || '';
+    const countInCourse = examControls.filter((e) => e.courseId === targetCourse).length;
+    const today = getTodayDateString();
+    setControlForm({
+      ...EMPTY_CONTROL_FORM,
+      courseId: targetCourse,
+      serialNumber: countInCourse + 1,
+      runningDate: today,
+      examDate: today,
+      status: 'Running',
+    });
+    setControlModalOpen(true);
+  };
+
+  const openEditControl = (item: ExamControlItem) => {
+    setEditingExamId(item.examId);
+    const dateVal = normalizeIsoDate(item.runningDate || item.examDate);
+    setControlForm({
+      examId: item.examId,
+      courseId: item.courseId,
+      title: item.title,
+      subject: item.subject || 'General',
+      serialNumber: item.serialNumber,
+      status: item.status,
+      runningDate: dateVal,
+      examDate: dateVal,
+      startTime: item.startTime,
+      endTime: item.endTime,
+      durationMinutes: item.durationMinutes ?? 30,
+      marksPerQuestion: item.marksPerQuestion ?? 1,
+      negativeMark: item.negativeMark ?? 0,
+      sheetName: item.sheetName ?? '',
+      questionCount: item.questionCount ?? 0,
+      syllabus: item.syllabus,
+      isPublished: item.isPublished,
+    });
+    setControlModalOpen(true);
+  };
+
+  const handleSaveControl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user?.email || !user?.uid) return;
+    const sanitizedExam = sanitizeDocId(controlForm.examId);
+    const sanitizedCourse = sanitizeDocId(controlForm.courseId);
+    if (!sanitizedExam || !controlForm.title.trim()) {
+      showToast('Exam ID and title are required', 'error');
+      return;
+    }
+
+    setSavingControl(true);
+    try {
+      const cleanDate = normalizeIsoDate(controlForm.runningDate || controlForm.examDate);
+      const { examId: savedId, status: savedStatus, runningDate: savedDate, nextVersion } =
+        await saveExamControl(
+          {
+            ...controlForm,
+            runningDate: cleanDate,
+            examDate: cleanDate,
+          },
+          user.email,
+          user.uid
+        );
+      const nextItem: ExamControlItem = {
+        ...controlForm,
+        examId: savedId,
+        courseId: sanitizedCourse,
+        title: controlForm.title.trim(),
+        subject: controlForm.subject.trim() || 'General',
+        status: savedStatus,
+        storedStatus: savedStatus,
+        runningDate: savedDate,
+        examDate: savedDate,
+        syllabus: controlForm.syllabus.trim(),
+        updatedBy: user.email,
+      };
+      const exists = examControls.some((c) => c.examId === savedId);
+      const updated = exists
+        ? examControls.map((c) => (c.examId === savedId ? nextItem : c))
+        : [...examControls, nextItem];
+      onExamControlsChange(
+        updated.sort(
+          (a, b) => a.courseId.localeCompare(b.courseId) || a.serialNumber - b.serialNumber
+        )
+      );
+      onCatalogVersionBumped(nextVersion);
+      showToast(exists ? 'Exam updated' : 'Exam added', 'success', `Status: ${savedStatus}`);
+      setControlModalOpen(false);
+    } catch (err) {
+      showToast('Save failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSavingControl(false);
+    }
+  };
+
+  const handleQuickStatus = async (item: ExamControlItem, nextStatus: ExamStatus) => {
+    if (!user?.email || !user?.uid) return;
+    const today = getTodayDateString();
+
+    if (nextStatus === 'Archive') {
+      if (item.status === 'Archive' && item.storedStatus === 'Archive') return;
+      setBusyId(item.examId);
+      try {
+        const nextVersion = await updateExamStatus(item.examId, 'Archive', user.email, user.uid);
+        onExamControlsChange(
+          examControls.map((c) =>
+            c.examId === item.examId ? { ...c, status: 'Archive', storedStatus: 'Archive' } : c
+          )
+        );
+        onCatalogVersionBumped(nextVersion);
+        showToast('Exam archived', 'success', item.title);
+      } catch (err) {
+        showToast('Archive failed', 'error', err instanceof Error ? err.message : undefined);
+      } finally {
+        setBusyId(null);
+      }
+      return;
+    }
+
+    if (nextStatus === 'Running') {
+      setBusyId(item.examId);
+      try {
+        const payload: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
+          examId: item.examId,
+          courseId: item.courseId,
+          title: item.title,
+          subject: item.subject,
+          serialNumber: item.serialNumber,
+          status: 'Running',
+          runningDate: today,
+          examDate: today,
+          startTime: item.startTime,
+          endTime: item.endTime,
+          durationMinutes: item.durationMinutes,
+          marksPerQuestion: item.marksPerQuestion,
+          negativeMark: item.negativeMark,
+          sheetName: item.sheetName,
+          questionCount: item.questionCount,
+          syllabus: item.syllabus,
+          isPublished: item.isPublished,
+        };
+        const { nextVersion } = await saveExamControl(payload, user.email, user.uid);
+        onExamControlsChange(
+          examControls.map((c) =>
+            c.examId === item.examId
+              ? {
+                  ...c,
+                  status: 'Running',
+                  storedStatus: 'Running',
+                  runningDate: today,
+                  examDate: today,
+                }
+              : c
+          )
+        );
+        onCatalogVersionBumped(nextVersion);
+        showToast('Exam set to Running', 'success', `RunningDate: ${today}`);
+      } catch (err) {
+        showToast('Update failed', 'error', err instanceof Error ? err.message : undefined);
+      } finally {
+        setBusyId(null);
+      }
+      return;
+    }
+
+    // Upcoming: only valid when RunningDate is in the future (today < runningDate)
+    const currentDate = normalizeIsoDate(item.runningDate || item.examDate);
+    if (!currentDate || today >= currentDate) {
+      openInlineRoutine(item);
+      showToast(
+        'Set a future RunningDate',
+        'info',
+        `Choose a date after ${today} for Upcoming status.`
+      );
+      return;
+    }
+
+    setBusyId(item.examId);
+    try {
+      const payload: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
+        examId: item.examId,
+        courseId: item.courseId,
+        title: item.title,
+        subject: item.subject,
+        serialNumber: item.serialNumber,
+        status: 'Upcoming',
+        runningDate: currentDate,
+        examDate: currentDate,
+        startTime: item.startTime,
+        endTime: item.endTime,
+        durationMinutes: item.durationMinutes,
+        marksPerQuestion: item.marksPerQuestion,
+        negativeMark: item.negativeMark,
+        sheetName: item.sheetName,
+        questionCount: item.questionCount,
+        syllabus: item.syllabus,
+        isPublished: item.isPublished,
+      };
+      const { nextVersion } = await saveExamControl(payload, user.email, user.uid);
+      onExamControlsChange(
+        examControls.map((c) =>
+          c.examId === item.examId
+            ? { ...c, status: 'Upcoming', storedStatus: 'Upcoming' }
+            : c
+        )
+      );
+      onCatalogVersionBumped(nextVersion);
+      showToast('Exam set to Upcoming', 'success', `RunningDate: ${currentDate}`);
+    } catch (err) {
+      showToast('Update failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSyncDailyStatuses = async () => {
+    if (!user?.email || !user?.uid || staleStatusCount === 0) return;
+    setSyncingDaily(true);
+    try {
+      const { updatedCount, nextVersion } = await syncDailyExamStatuses(
+        examControls,
+        user.email,
+        user.uid
+      );
+      onExamControlsChange(
+        examControls.map((ex) => ({
+          ...ex,
+          storedStatus: ex.status,
+        }))
+      );
+      if (nextVersion !== null) onCatalogVersionBumped(nextVersion);
+      showToast(
+        `Synced ${updatedCount} exam status(es) to Firestore`,
+        'success',
+        `Updated for today (${getTodayDateString()})`
+      );
+    } catch (err) {
+      showToast('Daily sync failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSyncingDaily(false);
+    }
+  };
+
+  const handleToggleExamPublished = async (item: ExamControlItem) => {
+    if (!user?.email || !user?.uid) return;
+    const nextPublished = !item.isPublished;
+    setBusyId(item.examId);
+    try {
+      const nextVersion = await toggleExamControlPublished(
+        item.examId,
+        nextPublished,
+        user.email,
+        user.uid
+      );
+      onExamControlsChange(
+        examControls.map((c) =>
+          c.examId === item.examId ? { ...c, isPublished: nextPublished } : c
+        )
+      );
+      onCatalogVersionBumped(nextVersion);
+      showToast(
+        nextPublished ? 'Exam activated' : 'Exam deactivated',
+        'success',
+        item.title
+      );
+    } catch (err) {
+      showToast('Toggle failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const openInlineRoutine = (item: ExamControlItem) => {
+    const cleanDate = normalizeIsoDate(item.runningDate || item.examDate);
+    setInlineEditId(item.examId);
+    setInlineDraft({
+      serialNumber: item.serialNumber,
+      subject: item.subject || 'General',
+      runningDate: cleanDate,
+      startTime: item.startTime,
+      endTime: item.endTime,
+      durationMinutes: item.durationMinutes ?? 30,
+      marksPerQuestion: item.marksPerQuestion ?? 1,
+      negativeMark: item.negativeMark ?? 0,
+      sheetName: item.sheetName ?? '',
+      syllabus: item.syllabus,
+      markArchive: item.status === 'Archive' && (!cleanDate || getTodayDateString() <= cleanDate),
+    });
+  };
+
+  const handleSaveInlineRoutine = async (item: ExamControlItem) => {
+    if (!user?.email || !user?.uid) return;
+    setBusyId(item.examId);
+    try {
+      const cleanDate = normalizeIsoDate(inlineDraft.runningDate);
+      const nextStatus = resolveExamStatusByDate(
+        inlineDraft.markArchive ? 'Archive' : 'Upcoming',
+        cleanDate
+      );
+      const updatedInput: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
+        examId: item.examId,
+        courseId: item.courseId,
+        title: item.title,
+        status: nextStatus,
+        runningDate: cleanDate,
+        examDate: cleanDate,
+        isPublished: item.isPublished,
+        serialNumber: inlineDraft.serialNumber,
+        subject: inlineDraft.subject.trim() || 'General',
+        startTime: inlineDraft.startTime,
+        endTime: inlineDraft.endTime,
+        durationMinutes: Number(inlineDraft.durationMinutes) || 30,
+        marksPerQuestion: Number(inlineDraft.marksPerQuestion) || 1,
+        negativeMark: Number(inlineDraft.negativeMark) || 0,
+        sheetName: inlineDraft.sheetName.trim() || undefined,
+        questionCount: item.questionCount,
+        syllabus: inlineDraft.syllabus,
+      };
+      const { status: savedStatus, runningDate: savedDate, nextVersion } = await saveExamControl(
+        updatedInput,
+        user.email,
+        user.uid
+      );
+      onExamControlsChange(
+        examControls
+          .map((c) =>
+            c.examId === item.examId
+              ? {
+                  ...c,
+                  ...updatedInput,
+                  status: savedStatus,
+                  storedStatus: savedStatus,
+                  runningDate: savedDate,
+                  examDate: savedDate,
+                }
+              : c
+          )
+          .sort((a, b) => a.courseId.localeCompare(b.courseId) || a.serialNumber - b.serialNumber)
+      );
+      onCatalogVersionBumped(nextVersion);
+      setInlineEditId(null);
+      showToast('Routine saved', 'success', `${item.title} (${savedStatus})`);
+    } catch (err) {
+      showToast('Save failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleConfirmDeleteControl = async () => {
+    if (!deletingControl || !user?.uid) return;
+    setBusyId(deletingControl.examId);
+    try {
+      const nextVersion = await deleteExamControl(deletingControl.examId, user.uid);
+      onExamControlsChange(examControls.filter((c) => c.examId !== deletingControl.examId));
+      onCatalogVersionBumped(nextVersion);
+      showToast('Exam deleted', 'success', deletingControl.title);
+      setDeletingControl(null);
+    } catch (err) {
+      showToast('Delete failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  /* ---- Import / Sync Exams from Drive or Excel ---- */
+  const handleSyncAllFromExamFolder = async (
+    silentIfEmpty = false,
+    onlyNewWorkbooks = false
+  ) => {
+    if (boundExamUrls.length === 0 || !user?.email || !user?.uid) {
+      if (!silentIfEmpty) {
+        showToast('Exam Drive URL not set', 'info', 'Set examsSourceUrl under Drive Sources.');
+      }
+      return;
+    }
+
+    setSyncingFolderAll(true);
+    try {
+      const workbooksMap = new Map<string, { url: string; fileId?: string; fileName?: string }>();
+
+      for (const sourceUrl of boundExamUrls) {
+        if (extractDriveFolderId(sourceUrl)) {
+          const files = await listDriveFolderFiles(sourceUrl, driveAccessToken);
+          const sheets = files.filter(isCourseOrQbSpreadsheet);
+          sheets.forEach((f) => {
+            if (!workbooksMap.has(f.id)) {
+              workbooksMap.set(f.id, {
+                url: f.webViewLink || `https://drive.google.com/file/d/${f.id}/view`,
+                fileId: f.id,
+                fileName: f.name,
+              });
+            }
+          });
+        } else {
+          const fid = extractDriveFileId(sourceUrl) ?? undefined;
+          const key = fid || sourceUrl;
+          if (!workbooksMap.has(key)) {
+            workbooksMap.set(key, { url: sourceUrl, fileId: fid });
+          }
+        }
+      }
+
+      let workbooksToParse = Array.from(workbooksMap.values());
+      if (onlyNewWorkbooks) {
+        workbooksToParse = workbooksToParse.filter(
+          (wb) =>
+            !courses.some(
+              (c) => (wb.fileId && c.driveFileId === wb.fileId) || c.sourceUrl === wb.url
+            )
+        );
+        if (workbooksToParse.length === 0) return;
+      }
+
+      if (workbooksToParse.length === 0) {
+        if (!silentIfEmpty) {
+          showToast('No exam spreadsheets found', 'info');
+        }
+        return;
+      }
+
+      const mergedCoursesMap = new Map(courses.map((c) => [c.courseId, c]));
+      const mergedExamsMap = new Map(examControls.map((ex) => [ex.examId, ex]));
+      const parsedCoursesBatch: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'>[] = [];
+      const parsedExamsBatch: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'>[] = [];
+      let lastNextVersion: number | null = null;
+
+      for (const wb of workbooksToParse) {
+        const buffer = await downloadDriveWorkbookBuffer(
+          wb.fileId || wb.url,
+          undefined,
+          driveAccessToken
+        );
+        const parsed = parseExamWorkbookBuffer(buffer, wb.url, wb.fileId, wb.fileName);
+        parsed.courses.forEach((c) => {
+          parsedCoursesBatch.push(c);
+          mergedCoursesMap.set(c.courseId, { ...c, updatedBy: user.email! });
+        });
+        parsed.exams.forEach((ex) => {
+          parsedExamsBatch.push(ex);
+          mergedExamsMap.set(ex.examId, { ...ex, updatedBy: user.email! });
+        });
+      }
+
+      if (parsedCoursesBatch.length > 0 || parsedExamsBatch.length > 0) {
+        lastNextVersion = await importParsedExamWorkbook(
+          parsedCoursesBatch,
+          parsedExamsBatch,
+          user.email,
+          user.uid
+        );
+        onCoursesChange(
+          Array.from(mergedCoursesMap.values()).sort(
+            (a, b) => a.sortOrder - b.sortOrder || a.title.localeCompare(b.title)
+          )
+        );
+        onExamControlsChange(
+          Array.from(mergedExamsMap.values()).sort(
+            (a, b) => a.courseId.localeCompare(b.courseId) || a.serialNumber - b.serialNumber
+          )
+        );
+        onCatalogVersionBumped(lastNextVersion);
+        showToast(
+          `Synced ${workbooksToParse.length} Exam workbook(s)`,
+          'success',
+          `${parsedCoursesBatch.length} course(s) · ${parsedExamsBatch.length} exam(s)`
+        );
+      }
+    } catch (err) {
+      if (err instanceof DriveAuthError) {
+        clearDriveToken();
+      }
+      if (!silentIfEmpty) {
+        showToast('Exam sync failed', 'error', err instanceof Error ? err.message : undefined);
+      }
+    } finally {
+      setSyncingFolderAll(false);
+    }
+  };
+
+  // Auto-sync configured Exam Drive sources for newly added workbooks without overwriting existing overrides
+  useEffect(() => {
+    if (loading || !user?.email || !user?.uid) return;
+    if (boundExamUrls.length === 0) return;
+    const scanKey = boundExamUrls.join('|');
+    if (autoScannedFolderRef.current === scanKey) return;
+    autoScannedFolderRef.current = scanKey;
+    void handleSyncAllFromExamFolder(true, courses.length > 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, boundExamUrls, user?.email, user?.uid, courses.length]);
+
+  const openImportModal = () => {
+    setImportSourceUrl(examsSourceUrl);
+    setDriveFolderFiles([]);
+    setParsedResult(null);
+    setImportError(null);
+    setImportModalOpen(true);
+  };
+
+  const handleScanImportSource = async (explicitToken?: string) => {
+    const url = importSourceUrl.trim();
+    if (!url) {
+      setImportError('Enter a Google Drive Folder URL, Google Sheet URL, or upload a local .xlsx file.');
+      return;
+    }
+    const token = explicitToken ?? driveAccessToken;
+
+    setScanningImport(true);
+    setImportError(null);
+    setDriveFolderFiles([]);
+    setParsedResult(null);
+
+    try {
+      if (extractDriveFolderId(url)) {
+        const files = await listDriveFolderFiles(url, token);
+        const workbooks = files.filter(isCourseOrQbSpreadsheet);
+        if (workbooks.length === 0) {
+          setImportError('No .xlsx, .csv, or Google Sheet files found inside this Drive folder.');
+        } else {
+          setDriveFolderFiles(workbooks);
+        }
+      } else {
+        const fileId = extractDriveFileId(url) ?? undefined;
+        const buffer = await downloadDriveWorkbookBuffer(url, undefined, token);
+        const parsed = parseExamWorkbookBuffer(buffer, url, fileId);
+        setParsedResult(parsed);
+      }
+    } catch (err) {
+      if (err instanceof DriveAuthError) {
+        clearDriveToken();
+      }
+      setImportError(err instanceof Error ? err.message : 'Unable to scan Drive source.');
+    } finally {
+      setScanningImport(false);
+    }
+  };
+
+  const handleSelectDriveWorkbook = async (file: DriveFileItem) => {
+    setScanningImport(true);
+    setImportError(null);
+    try {
+      const buffer = await downloadDriveWorkbookBuffer(file.id, file.mimeType, driveAccessToken);
+      const parsed = parseExamWorkbookBuffer(
+        buffer,
+        file.webViewLink || `https://drive.google.com/file/d/${file.id}/view`,
+        file.id,
+        file.name
+      );
+      setParsedResult(parsed);
+    } catch (err) {
+      if (err instanceof DriveAuthError) {
+        clearDriveToken();
+      }
+      setImportError(err instanceof Error ? err.message : 'Unable to parse selected workbook.');
+    } finally {
+      setScanningImport(false);
+    }
+  };
+
+  const handleLocalExcelUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportError(null);
+    try {
+      const buffer = await file.arrayBuffer();
+      const fallbackUrl =
+        importSourceUrl.trim() && !extractDriveFolderId(importSourceUrl.trim())
+          ? importSourceUrl.trim()
+          : '';
+      const parsed = parseExamWorkbookBuffer(
+        buffer,
+        fallbackUrl,
+        fallbackUrl ? (extractDriveFileId(fallbackUrl) ?? undefined) : undefined,
+        file.name
+      );
+      setParsedResult(parsed);
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Could not parse Excel/CSV file.');
+    }
+  };
+
+  const handleCommitImportedWorkbook = async () => {
+    if (!parsedResult || !user?.email || !user?.uid) return;
+    setImportingToFirestore(true);
+    try {
+      const nextVersion = await importParsedExamWorkbook(
+        parsedResult.courses,
+        parsedResult.exams,
+        user.email,
+        user.uid
+      );
+
+      // Merge locally
+      const courseMap = new Map(courses.map((c) => [c.courseId, c]));
+      parsedResult.courses.forEach((c) => {
+        courseMap.set(c.courseId, { ...c, updatedBy: user.email! });
+      });
+      onCoursesChange(
+        Array.from(courseMap.values()).sort(
+          (a, b) => a.sortOrder - b.sortOrder || a.title.localeCompare(b.title)
+        )
+      );
+
+      const examMap = new Map(examControls.map((ex) => [ex.examId, ex]));
+      parsedResult.exams.forEach((ex) => {
+        examMap.set(ex.examId, { ...ex, updatedBy: user.email! });
+      });
+      onExamControlsChange(
+        Array.from(examMap.values()).sort(
+          (a, b) => a.courseId.localeCompare(b.courseId) || a.serialNumber - b.serialNumber
+        )
+      );
+
+      onCatalogVersionBumped(nextVersion);
+      showToast(
+        'Exam workbook imported to Firestore',
+        'success',
+        `${parsedResult.courses.length} course(s), ${parsedResult.exams.length} exam(s)`
+      );
+      setImportModalOpen(false);
+    } catch (err) {
+      showToast('Import failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setImportingToFirestore(false);
+    }
+  };
+
+  const renderExamTable = (list: ExamControlItem[]) => {
+    if (list.length === 0) return null;
+
+    return (
+      <div className="overflow-x-auto">
+        <table className={EXCEL_TABLE}>
+          <thead>
+            <tr className={EXCEL_THEAD_ROW}>
+              <th className={EXCEL_TH_INDEX}>#</th>
+              <th className={EXCEL_TH}>Exam</th>
+              <th className={EXCEL_TH}>RunningDate</th>
+              <th className={EXCEL_TH}>Dur</th>
+              <th className={EXCEL_TH}>Marks / Neg</th>
+              <th className={EXCEL_TH}>Sheet</th>
+              <th className={EXCEL_TH}>Status</th>
+              <th className={EXCEL_TH}>App</th>
+              <th className={`${EXCEL_TH} text-right`}>Actions</th>
+            </tr>
+          </thead>
+          <tbody className={EXCEL_TBODY}>
+            {list.map((item) => {
+              const isBusy = busyId === item.examId;
+              const isEditingInline = inlineEditId === item.examId;
+
+              return [
+                <tr key={item.examId} className={EXCEL_TR}>
+                  <td className={EXCEL_TD_INDEX}>{item.serialNumber}</td>
+                  <td className={EXCEL_TD}>
+                    <button
+                      type="button"
+                      onClick={() => setAnalyticsTarget({ kind: 'exam', exam: item })}
+                      className="min-w-0 text-left font-medium text-zinc-900 hover:text-indigo-600 dark:text-zinc-100 dark:hover:text-indigo-400"
+                    >
+                      <span className="block truncate">{item.title}</span>
+                      <span className="block truncate font-mono text-[10px] font-normal text-zinc-500 dark:text-zinc-400">
+                        {item.examId}
+                        {item.syllabus ? ` · ${item.syllabus}` : ''}
+                      </span>
+                    </button>
+                  </td>
+                  <td
+                    className={`${EXCEL_TD} font-mono text-[11px] text-zinc-700 tabular-nums whitespace-nowrap dark:text-zinc-300`}
+                  >
+                    {item.runningDate || item.examDate || '—'}
+                    {item.startTime && item.endTime ? (
+                      <span className="ml-1 text-zinc-400 dark:text-zinc-500">
+                        ({item.startTime}–{item.endTime})
+                      </span>
+                    ) : null}
+                  </td>
+                  <td
+                    className={`${EXCEL_TD} font-mono text-[11px] text-zinc-700 tabular-nums whitespace-nowrap dark:text-zinc-300`}
+                  >
+                    {item.durationMinutes ?? 30}m
+                  </td>
+                  <td
+                    className={`${EXCEL_TD} font-mono text-[11px] text-zinc-700 tabular-nums whitespace-nowrap dark:text-zinc-300`}
+                  >
+                    +{item.marksPerQuestion ?? 1} / -{item.negativeMark ?? 0}
+                  </td>
+                  <td
+                    className={`${EXCEL_TD} font-mono text-[11px] text-zinc-600 whitespace-nowrap dark:text-zinc-400`}
+                  >
+                    {item.sheetName || '—'}
+                    {item.questionCount ? ` (${item.questionCount}Q)` : ''}
+                  </td>
+                  <td className={`${EXCEL_TD} whitespace-nowrap`}>
+                    <div className="flex items-center gap-1.5">
+                      <StatusBadge tone={examStatusToTone(item.status)} label={item.status} />
+                      <div className="inline-flex items-center rounded border border-zinc-200 bg-zinc-50 p-0.5 dark:border-zinc-700 dark:bg-zinc-950">
+                        {(['Running', 'Upcoming', 'Archive'] as const).map((statusOption) => {
+                          const selected = item.status === statusOption;
+                          return (
+                            <button
+                              key={statusOption}
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleQuickStatus(item, statusOption)}
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap ${
+                                selected
+                                  ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
+                                  : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
+                              }`}
+                            >
+                              {statusOption === 'Upcoming'
+                                ? 'Up'
+                                : statusOption === 'Running'
+                                  ? 'Run'
+                                  : 'Arch'}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </td>
+                  <td className={`${EXCEL_TD} whitespace-nowrap`}>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleToggleExamPublished(item)}
+                      className={`rounded border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${
+                        item.isPublished
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300'
+                          : 'border-zinc-200 bg-white text-zinc-500 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400'
+                      }`}
+                    >
+                      {item.isPublished ? 'Active' : 'Inactive'}
+                    </button>
+                  </td>
+                  <td className={`${EXCEL_TD} text-right whitespace-nowrap`}>
+                    <div className="inline-flex items-center justify-end gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          isEditingInline ? setInlineEditId(null) : openInlineRoutine(item)
+                        }
+                        className={`inline-flex h-7 items-center gap-1 rounded border px-2 text-[11px] font-medium ${
+                          isEditingInline
+                            ? 'border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                            : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800'
+                        }`}
+                        title="Schedule / Routine"
+                      >
+                        <Calendar className="h-3 w-3" />
+                        Date
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAnalyticsTarget({ kind: 'exam', exam: item })}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
+                        title="Analytics"
+                      >
+                        <BarChart3 className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenExamLeaderboard(item.examId)}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
+                        title="Leaderboard"
+                      >
+                        <Trophy className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEditControl(item)}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                        aria-label={`Edit ${item.title}`}
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => setDeletingControl(item)}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-500 dark:hover:border-red-900/60 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+                        aria-label={`Delete ${item.title}`}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </td>
+                </tr>,
+                isEditingInline ? (
+                  <tr
+                    key={`${item.examId}-inline`}
+                    className="bg-zinc-50/90 dark:bg-zinc-950/60"
+                  >
+                    <td colSpan={9} className="px-3.5 py-2.5">
+                      <div className="space-y-2.5 rounded-md border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900">
+                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8">
+                          <div>
+                            <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                              Serial #
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              value={inlineDraft.serialNumber}
+                              onChange={(e) =>
+                                setInlineDraft((d) => ({
+                                  ...d,
+                                  serialNumber: Number(e.target.value),
+                                }))
+                              }
+                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 font-mono text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                              Subject
+                            </label>
+                            <input
+                              type="text"
+                              list="subject-suggestions"
+                              value={inlineDraft.subject}
+                              onChange={(e) =>
+                                setInlineDraft((d) => ({ ...d, subject: e.target.value }))
+                              }
+                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                              RunningDate
+                            </label>
+                            <input
+                              type="date"
+                              value={inlineDraft.runningDate}
+                              onChange={(e) =>
+                                setInlineDraft((d) => ({
+                                  ...d,
+                                  runningDate: e.target.value,
+                                  markArchive: false,
+                                }))
+                              }
+                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                              Dur (min)
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              value={inlineDraft.durationMinutes}
+                              onChange={(e) =>
+                                setInlineDraft((d) => ({
+                                  ...d,
+                                  durationMinutes: Number(e.target.value),
+                                }))
+                              }
+                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 font-mono text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                              Marks / Q
+                            </label>
+                            <input
+                              type="number"
+                              step="0.25"
+                              min={0}
+                              value={inlineDraft.marksPerQuestion}
+                              onChange={(e) =>
+                                setInlineDraft((d) => ({
+                                  ...d,
+                                  marksPerQuestion: Number(e.target.value),
+                                }))
+                              }
+                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 font-mono text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                              Neg Mark
+                            </label>
+                            <input
+                              type="number"
+                              step="0.25"
+                              min={0}
+                              value={inlineDraft.negativeMark}
+                              onChange={(e) =>
+                                setInlineDraft((d) => ({
+                                  ...d,
+                                  negativeMark: Number(e.target.value),
+                                }))
+                              }
+                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 font-mono text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                              Start
+                            </label>
+                            <input
+                              type="time"
+                              value={inlineDraft.startTime}
+                              onChange={(e) =>
+                                setInlineDraft((d) => ({ ...d, startTime: e.target.value }))
+                              }
+                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                              End
+                            </label>
+                            <input
+                              type="time"
+                              value={inlineDraft.endTime}
+                              onChange={(e) =>
+                                setInlineDraft((d) => ({ ...d, endTime: e.target.value }))
+                              }
+                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                          <div>
+                            <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                              SheetName
+                            </label>
+                            <input
+                              type="text"
+                              value={inlineDraft.sheetName}
+                              onChange={(e) =>
+                                setInlineDraft((d) => ({ ...d, sheetName: e.target.value }))
+                              }
+                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                              Syllabus
+                            </label>
+                            <input
+                              type="text"
+                              value={inlineDraft.syllabus}
+                              onChange={(e) =>
+                                setInlineDraft((d) => ({ ...d, syllabus: e.target.value }))
+                              }
+                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-3 text-xs text-zinc-600 dark:text-zinc-400">
+                            <span>
+                              Auto:{' '}
+                              <strong className="text-zinc-900 dark:text-zinc-100">
+                                {resolveExamStatusByDate(
+                                  inlineDraft.markArchive ? 'Archive' : 'Upcoming',
+                                  inlineDraft.runningDate
+                                )}
+                              </strong>
+                            </span>
+                            <label className="inline-flex cursor-pointer items-center gap-1.5">
+                              <input
+                                type="checkbox"
+                                checked={inlineDraft.markArchive}
+                                onChange={(e) =>
+                                  setInlineDraft((d) => ({
+                                    ...d,
+                                    markArchive: e.target.checked,
+                                  }))
+                                }
+                                className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 dark:border-zinc-700 dark:bg-zinc-950"
+                              />
+                              Manual Archive
+                            </label>
+                          </div>
+                          <div className="flex gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setInlineEditId(null)}
+                              className="h-7 rounded border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleSaveInlineRoutine(item)}
+                              className="inline-flex h-7 items-center gap-1 rounded bg-indigo-600 px-2.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                              Save
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </td>
+                  </tr>
+                ) : null,
+              ];
+            })}
+          </tbody>
+        </table>
+      </div>
+    );
+  };
+
+  return (
+    <div className="space-y-3.5">
+      {/* Top Toolbar */}
+      <div className="flex flex-col gap-2.5 rounded-lg border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900">
+        <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:flex-1">
+            <div className="relative flex-1 sm:max-w-xs">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search exams, subjects, courses..."
+                className="h-8 w-full rounded-md border border-zinc-200 bg-zinc-50 pl-8 pr-3 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-950"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-0.5 rounded-md bg-zinc-100 p-0.5 dark:bg-zinc-950">
+              {(['all', 'Running', 'Upcoming', 'Archive'] as const).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setStatusFilter(st)}
+                  className={`h-7 rounded px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                    statusFilter === st
+                      ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
+                      : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  {st === 'all' ? 'All' : st}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {courses.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setMobileViewCourse(courses[0])}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-800 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
+              >
+                <Smartphone className="h-3.5 w-3.5" />
+                Mobile View
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                downloadExamMultiSheetTemplate();
+                showToast('Exam workbook template downloaded', 'success');
+              }}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
+            >
+              <Download className="h-3.5 w-3.5" />
+              .xlsx
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                downloadExamSingleSheetCsvTemplate();
+                showToast('Exam CSV template downloaded', 'success');
+              }}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
+            >
+              <Download className="h-3.5 w-3.5" />
+              .csv
+            </button>
+            {onOpenTemplatesGuide && (
+              <button
+                type="button"
+                onClick={() => onOpenTemplatesGuide('exam')}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                Guide
+              </button>
+            )}
+            {boundExamUrls.length > 0 && (
+              <button
+                type="button"
+                disabled={syncingFolderAll}
+                onClick={() => handleSyncAllFromExamFolder(false, false)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100 disabled:opacity-60 whitespace-nowrap dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncingFolderAll ? 'animate-spin' : ''}`} />
+                {syncingFolderAll ? 'Syncing...' : 'Sync Drive'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={openImportModal}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100 whitespace-nowrap dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              Import Sheet
+            </button>
+            <button
+              type="button"
+              onClick={openAddCourse}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Course
+            </button>
+            <button
+              type="button"
+              onClick={() => openAddControl()}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700 whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Exam
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Concise Status Alerts */}
+      {boundExamUrls.length === 0 && (
+        <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/35 dark:text-amber-200">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-400" />
+          <span>
+            <span className="font-mono">examsSourceUrl</span> not configured in Drive Sources.
+          </span>
+        </div>
+      )}
+
+      {coursesMissingSourceUrl.length > 0 && (
+        <div className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs text-red-900 dark:border-red-900/50 dark:bg-red-950/35 dark:text-red-200">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-red-700 dark:text-red-400" />
+          <span>{coursesMissingSourceUrl.length} exam course(s) missing source URL.</span>
+        </div>
+      )}
+
+      {staleStatusCount > 0 && (
+        <div className="flex flex-col gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 sm:flex-row sm:items-center sm:justify-between dark:border-amber-900/50 dark:bg-amber-950/35">
+          <p className="text-xs font-medium text-amber-950 dark:text-amber-200">
+            {staleStatusCount} exam status update(s) ready for {getTodayDateString()}
+          </p>
+          <button
+            type="button"
+            disabled={syncingDaily}
+            onClick={handleSyncDailyStatuses}
+            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded border border-amber-300 bg-white px-2.5 text-xs font-medium text-amber-950 hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap dark:border-amber-800 dark:bg-zinc-900 dark:text-amber-200 dark:hover:bg-amber-950"
+          >
+            <Check className="h-3.5 w-3.5" />
+            {syncingDaily ? 'Syncing...' : `Sync Rollover (${staleStatusCount})`}
+          </button>
+        </div>
+      )}
+
+      {/* Grouped Hierarchy: Course -> Subject -> Excel Exam Table */}
+      {loading ? (
+        <div className="space-y-3">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <div
+              key={i}
+              className="h-28 animate-pulse rounded-lg border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900"
+            />
+          ))}
+        </div>
+      ) : courses.length === 0 && filteredExams.length === 0 ? (
+        <div className="rounded-lg border border-zinc-200 bg-white p-8 text-center dark:border-zinc-800 dark:bg-zinc-900">
+          <p className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+            No exam courses or exams found.
+          </p>
+          <div className="mt-3 flex flex-wrap justify-center gap-2">
+            <button
+              type="button"
+              onClick={openImportModal}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              Import Workbook
+            </button>
+            <button
+              type="button"
+              onClick={openAddCourse}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add Course
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-3.5">
+          {courses.map((course) => {
+            const courseExams = filteredExams.filter((e) => e.courseId === course.courseId);
+            const isCollapsed = collapsedCourses.has(course.courseId);
+            const isBusy = busyId === course.courseId;
+            const safeSource = course.sourceUrl.trim() && isSafeHttpUrl(course.sourceUrl);
+
+            const subgroups = Array.from(
+              new Set(courseExams.map((e) => e.subject || 'General'))
+            ).sort();
+            const activeSubgroupFilter = subgroupFilterByCourse[course.courseId] || 'all';
+            const visibleSubgroups =
+              activeSubgroupFilter === 'all'
+                ? subgroups
+                : subgroups.filter((s) => s === activeSubgroupFilter);
+
+            return (
+              <section key={course.courseId} className={EXCEL_TABLE_WRAPPER}>
+                {/* Course Group Header */}
+                <div className="flex flex-col justify-between gap-2 bg-zinc-100/80 px-3.5 py-2.5 lg:flex-row lg:items-center dark:bg-zinc-950/70">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => toggleCourseCollapse(course.courseId)}
+                      className="rounded p-1 text-zinc-500 hover:bg-zinc-200 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                      aria-label={isCollapsed ? 'Expand course' : 'Collapse course'}
+                    >
+                      {isCollapsed ? (
+                        <ChevronRight className="h-4 w-4" />
+                      ) : (
+                        <ChevronDown className="h-4 w-4" />
+                      )}
+                    </button>
+
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setAnalyticsTarget({ kind: 'course', course })}
+                          className="truncate text-left font-display text-sm font-semibold text-zinc-900 hover:text-indigo-600 dark:text-zinc-100 dark:hover:text-indigo-400"
+                        >
+                          {course.title}
+                        </button>
+                        <StatusBadge
+                          tone={course.isPublished ? 'published' : 'archive'}
+                          label={course.isPublished ? 'Active' : 'Inactive'}
+                        />
+                        <span className="font-mono text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
+                          {courseExams.length} exam(s) · {course.courseId}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setMobileViewCourse(course)}
+                      className="inline-flex h-7 items-center gap-1 rounded border border-indigo-200 bg-white px-2 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50 whitespace-nowrap dark:border-indigo-900/60 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/50"
+                    >
+                      <Smartphone className="h-3 w-3" />
+                      Mobile View
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setAnalyticsTarget({ kind: 'course', course })}
+                      className="inline-flex h-7 items-center gap-1 rounded border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
+                    >
+                      <BarChart3 className="h-3 w-3" />
+                      Analytics
+                    </button>
+
+                    {safeSource && (
+                      <button
+                        type="button"
+                        onClick={() => setPreviewCourse(course)}
+                        className="inline-flex h-7 items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-2 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100 whitespace-nowrap dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
+                      >
+                        <FileSpreadsheet className="h-3 w-3" />
+                        Preview
+                      </button>
+                    )}
+
+                    {safeSource && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(course.sourceUrl);
+                              showToast('Sheet URL copied', 'success');
+                            } catch {
+                              showToast('Copy failed', 'error');
+                            }
+                          }}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-500 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
+                          title="Copy Sheet URL"
+                          aria-label={`Copy URL for ${course.title}`}
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                        </button>
+                        <a
+                          href={course.sourceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex h-7 items-center gap-1 rounded border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                        >
+                          Sheet
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      </>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleToggleDefaultEnrolled(course)}
+                      className={`inline-flex h-7 items-center gap-1 rounded border px-2 text-[11px] font-medium whitespace-nowrap ${
+                        course.defaultEnrolled
+                          ? 'border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300'
+                          : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'
+                      }`}
+                    >
+                      <UserCheck className="h-3 w-3" />
+                      {course.defaultEnrolled ? 'Auto-Enroll' : 'Manual'}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleToggleCoursePublished(course)}
+                      className="h-7 rounded border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                    >
+                      {course.isPublished ? 'Deactivate' : 'Activate'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => openAddControl(course.courseId)}
+                      className="inline-flex h-7 items-center gap-1 rounded border border-indigo-200 bg-white px-2 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50 whitespace-nowrap dark:border-indigo-900/60 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/50"
+                    >
+                      <Plus className="h-3 w-3" />
+                      Exam
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => openEditCourse(course)}
+                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                      aria-label={`Edit ${course.title}`}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => setDeletingCourse(course)}
+                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-500 dark:hover:border-red-900/60 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+                      aria-label={`Delete ${course.title}`}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Expanded Course Body */}
+                {!isCollapsed && (
+                  <div className="border-t border-zinc-200 dark:border-zinc-800">
+                    {subgroups.length > 1 && (
+                      <div className="flex flex-wrap items-center gap-1 border-b border-zinc-200 bg-white px-3.5 py-1.5 dark:border-zinc-800 dark:bg-zinc-900">
+                        <span className="mr-1 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                          Subject:
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSubgroupFilterByCourse((prev) => ({
+                              ...prev,
+                              [course.courseId]: 'all',
+                            }))
+                          }
+                          className={`rounded px-2 py-0.5 text-xs font-medium ${
+                            activeSubgroupFilter === 'all'
+                              ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                              : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800'
+                          }`}
+                        >
+                          All ({courseExams.length})
+                        </button>
+                        {subgroups.map((sg) => {
+                          const count = courseExams.filter(
+                            (e) => (e.subject || 'General') === sg
+                          ).length;
+                          const active = activeSubgroupFilter === sg;
+                          return (
+                            <button
+                              key={sg}
+                              type="button"
+                              onClick={() =>
+                                setSubgroupFilterByCourse((prev) => ({
+                                  ...prev,
+                                  [course.courseId]: sg,
+                                }))
+                              }
+                              className={`rounded px-2 py-0.5 text-xs font-medium ${
+                                active
+                                  ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                                  : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800'
+                              }`}
+                            >
+                              {sg} ({count})
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {courseExams.length === 0 ? (
+                      <div className="px-4 py-5 text-center text-xs text-zinc-500 dark:text-zinc-400">
+                        No exams match current filter.
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
+                        {visibleSubgroups.map((sg) => {
+                          const sgKey = `${course.courseId}::${sg}`;
+                          const sgCollapsed = collapsedSubgroups.has(sgKey);
+                          const sgExams = courseExams
+                            .filter((e) => (e.subject || 'General') === sg)
+                            .sort((a, b) => a.serialNumber - b.serialNumber);
+
+                          return (
+                            <div key={sgKey}>
+                              <button
+                                type="button"
+                                onClick={() => toggleSubgroupCollapse(sgKey)}
+                                className="flex w-full items-center justify-between border-b border-zinc-200 bg-zinc-50 px-3.5 py-1.5 text-left text-xs font-semibold text-zinc-700 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-950/50 dark:text-zinc-300 dark:hover:bg-zinc-800/70"
+                              >
+                                <span className="flex items-center gap-1.5">
+                                  {sgCollapsed ? (
+                                    <ChevronRight className="h-3.5 w-3.5 text-zinc-400" />
+                                  ) : (
+                                    <ChevronDown className="h-3.5 w-3.5 text-zinc-400" />
+                                  )}
+                                  {sg}
+                                </span>
+                                <span className="font-mono text-[11px] font-normal text-zinc-500 tabular-nums dark:text-zinc-400">
+                                  {sgExams.length}
+                                </span>
+                              </button>
+                              {!sgCollapsed && renderExamTable(sgExams)}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+            );
+          })}
+
+          {orphanExams.length > 0 && (
+            <section className={EXCEL_TABLE_WRAPPER}>
+              <div className="border-b border-zinc-200 bg-zinc-100/80 px-3.5 py-2 dark:border-zinc-800 dark:bg-zinc-950/70">
+                <h3 className="font-display text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                  Unlinked Exams ({orphanExams.length})
+                </h3>
+              </div>
+              {renderExamTable(orphanExams)}
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* Import / Sync Exams Modal */}
+      {importModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-lg border border-zinc-200 bg-white p-5 shadow-xl space-y-4 dark:border-zinc-800 dark:bg-zinc-900">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                Import / Sync Exam Workbook
+              </h3>
+              <button
+                type="button"
+                onClick={() => setImportModalOpen(false)}
+                className="rounded p-1 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Option A: Google Drive Folder or Sheet URL */}
+            <div className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3.5 space-y-2.5 dark:border-zinc-800 dark:bg-zinc-950/60">
+              <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                1. Scan Google Drive Folder or Google Sheet / Excel URL
+              </label>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <input
+                  type="url"
+                  value={importSourceUrl}
+                  onChange={(e) => setImportSourceUrl(e.target.value)}
+                  placeholder="https://drive.google.com/... or https://docs.google.com/spreadsheets/..."
+                  className="h-8 flex-1 rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                />
+                <button
+                  type="button"
+                  disabled={scanningImport}
+                  onClick={() => handleScanImportSource()}
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60 whitespace-nowrap"
+                >
+                  {scanningImport ? 'Scanning...' : 'Scan Drive'}
+                </button>
+                {!driveAccessToken && (
+                  <button
+                    type="button"
+                    disabled={reconnectingDrive}
+                    onClick={async () => {
+                      const token = await reconnectGoogleDrive();
+                      if (token && importSourceUrl.trim()) {
+                        await handleScanImportSource(token);
+                      }
+                    }}
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                    title="Optional: Connect Google OAuth if your Drive file/folder is private"
+                  >
+                    <HardDrive className="h-3.5 w-3.5" />
+                    OAuth Drive
+                  </button>
+                )}
+              </div>
+
+              {driveFolderFiles.length > 0 && (
+                <div className="pt-1.5">
+                  <p className="mb-1 text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                    Select a workbook to parse:
+                  </p>
+                  <div className="max-h-40 divide-y divide-zinc-100 overflow-y-auto rounded-md border border-zinc-200 bg-white dark:divide-zinc-800 dark:border-zinc-800 dark:bg-zinc-900">
+                    {driveFolderFiles.map((file) => (
+                      <button
+                        key={file.id}
+                        type="button"
+                        disabled={scanningImport}
+                        onClick={() => handleSelectDriveWorkbook(file)}
+                        className="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
+                      >
+                        <span className="truncate font-medium text-zinc-800 dark:text-zinc-200">
+                          {file.name}
+                        </span>
+                        <span className="shrink-0 text-indigo-600 dark:text-indigo-400">
+                          Parse →
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Option B: Local Excel Upload */}
+            <div className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60">
+              <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                2. Or Upload Local <span className="font-mono">.xlsx / .csv</span> File
+              </label>
+              <label className="mt-2 inline-flex h-8 cursor-pointer items-center gap-2 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800">
+                <Upload className="h-3.5 w-3.5" />
+                Choose Workbook File
+                <input
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  onChange={handleLocalExcelUpload}
+                  className="sr-only"
+                />
+              </label>
+            </div>
+
+            {importError && (
+              <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                {importError}
+              </div>
+            )}
+
+            {/* Preview Parsed Results */}
+            {parsedResult && (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-3.5 space-y-1.5 dark:border-emerald-900/50 dark:bg-emerald-950/30">
+                <p className="text-xs font-semibold text-emerald-900 dark:text-emerald-200">
+                  Workbook Parsed Successfully
+                </p>
+                <p className="text-xs text-emerald-800 dark:text-emerald-300">
+                  Sheets: <span className="font-mono">{parsedResult.sheetNames.join(', ')}</span>
+                </p>
+                <div className="flex flex-wrap gap-4 pt-0.5 font-mono text-xs text-emerald-950 tabular-nums dark:text-emerald-100">
+                  <span>{parsedResult.courses.length} Course Group(s)</span>
+                  <span>{parsedResult.exams.length} Exam(s)</span>
+                  <span>
+                    {Object.values(parsedResult.questionCountsByExamId).reduce(
+                      (acc, n) => acc + n,
+                      0
+                    )}{' '}
+                    Question row(s)
+                  </span>
+                </div>
+                {parsedResult.courses.some((c) => !c.sourceUrl.trim()) && (
+                  <p className="mt-1.5 rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-200">
+                    Warning: Local files have no Google Drive URL. Paste the Google Drive / Sheet URL in step 1 (or edit the course later) so Android users can download the exam questions.
+                  </p>
+                )}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 border-t border-zinc-200 pt-3.5 dark:border-zinc-800">
+              <button
+                type="button"
+                onClick={() => setImportModalOpen(false)}
+                className="h-8 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                disabled={!parsedResult || importingToFirestore}
+                onClick={handleCommitImportedWorkbook}
+                className="h-8 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {importingToFirestore ? 'Importing...' : 'Import & Sync to Firestore'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Course Modal */}
+      {courseModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleSaveCourse}
+            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-lg border border-zinc-200 bg-white p-5 shadow-xl dark:border-zinc-800 dark:bg-zinc-900"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                {editingCourseId ? 'Edit Exam Course Group' : 'Add Exam Course Group'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCourseModalOpen(false)}
+                className="rounded p-1 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-3.5 space-y-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                    Course ID
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    disabled={Boolean(editingCourseId)}
+                    value={courseForm.courseId}
+                    onChange={(e) => setCourseForm({ ...courseForm, courseId: e.target.value })}
+                    placeholder="e.g. bcs_47_preliminary"
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 disabled:bg-zinc-50 disabled:text-zinc-500 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:disabled:bg-zinc-900 dark:disabled:text-zinc-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                    Sort Order
+                  </label>
+                  <input
+                    type="number"
+                    value={courseForm.sortOrder}
+                    onChange={(e) =>
+                      setCourseForm({ ...courseForm, sortOrder: Number(e.target.value) })
+                    }
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                  Title
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={courseForm.title}
+                  onChange={(e) => setCourseForm({ ...courseForm, title: e.target.value })}
+                  className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                  Subtitle
+                </label>
+                <input
+                  type="text"
+                  value={courseForm.subtitle}
+                  onChange={(e) => setCourseForm({ ...courseForm, subtitle: e.target.value })}
+                  className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                  Excel / Google Sheet Source URL
+                </label>
+                <input
+                  type="url"
+                  value={courseForm.sourceUrl}
+                  onChange={(e) => setCourseForm({ ...courseForm, sourceUrl: e.target.value })}
+                  className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                  Description
+                </label>
+                <textarea
+                  rows={2}
+                  value={courseForm.description}
+                  onChange={(e) => setCourseForm({ ...courseForm, description: e.target.value })}
+                  className="mt-1 w-full rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                />
+              </div>
+
+              <div className="flex flex-wrap gap-4 pt-1">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={courseForm.isPublished}
+                    onChange={(e) =>
+                      setCourseForm({ ...courseForm, isPublished: e.target.checked })
+                    }
+                    className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 dark:border-zinc-700 dark:bg-zinc-950"
+                  />
+                  Active in App
+                </label>
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={courseForm.defaultEnrolled}
+                    onChange={(e) =>
+                      setCourseForm({ ...courseForm, defaultEnrolled: e.target.checked })
+                    }
+                    className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 dark:border-zinc-700 dark:bg-zinc-950"
+                  />
+                  Default Enrolled
+                </label>
+              </div>
+            </div>
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCourseModalOpen(false)}
+                className="h-8 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingCourse}
+                className="h-8 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
+              >
+                {savingCourse ? 'Saving...' : 'Save Course'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Exam Control Modal */}
+      {controlModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleSaveControl}
+            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-lg border border-zinc-200 bg-white p-5 shadow-xl dark:border-zinc-800 dark:bg-zinc-900"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                {editingExamId ? 'Edit Exam' : 'Add Exam'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setControlModalOpen(false)}
+                className="rounded p-1 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-3.5 space-y-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                    Exam ID
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    disabled={Boolean(editingExamId)}
+                    value={controlForm.examId}
+                    onChange={(e) => setControlForm({ ...controlForm, examId: e.target.value })}
+                    placeholder="e.g. bcs47_eng_01"
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 disabled:bg-zinc-50 disabled:text-zinc-500 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:disabled:bg-zinc-900 dark:disabled:text-zinc-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                    Serial #
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={controlForm.serialNumber}
+                    onChange={(e) =>
+                      setControlForm({ ...controlForm, serialNumber: Number(e.target.value) })
+                    }
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                    Course Group ID
+                  </label>
+                  <input
+                    type="text"
+                    list="exam-group-ids"
+                    value={controlForm.courseId}
+                    onChange={(e) => setControlForm({ ...controlForm, courseId: e.target.value })}
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                  <datalist id="exam-group-ids">
+                    {courses.map((c) => (
+                      <option key={c.courseId} value={c.courseId}>
+                        {c.title}
+                      </option>
+                    ))}
+                  </datalist>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                    Subject / Subgroup
+                  </label>
+                  <input
+                    type="text"
+                    list="subject-suggestions"
+                    value={controlForm.subject}
+                    onChange={(e) => setControlForm({ ...controlForm, subject: e.target.value })}
+                    placeholder="English, Bangla, Math, GK..."
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                  <datalist id="subject-suggestions">
+                    {SUGGESTED_SUBJECTS.map((s) => (
+                      <option key={s} value={s} />
+                    ))}
+                  </datalist>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                    Exam Title
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={controlForm.title}
+                    onChange={(e) => setControlForm({ ...controlForm, title: e.target.value })}
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                    Status
+                  </label>
+                  <select
+                    value={controlForm.status}
+                    onChange={(e) => {
+                      const chosen = e.target.value as ExamStatus;
+                      if (chosen === 'Archive') {
+                        setControlForm({ ...controlForm, status: 'Archive' });
+                      } else {
+                        const autoFromDate = resolveExamStatusByDate(chosen, controlForm.runningDate);
+                        setControlForm({ ...controlForm, status: autoFromDate });
+                      }
+                    }}
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  >
+                    <option value="Running">Running (by date)</option>
+                    <option value="Upcoming">Upcoming (by date)</option>
+                    <option value="Archive">Archive (manual / past)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                    RunningDate (YYYY-MM-DD)
+                  </label>
+                  <input
+                    type="date"
+                    value={controlForm.runningDate}
+                    onChange={(e) => {
+                      const nextDate = e.target.value;
+                      const nextStatus = resolveExamStatusByDate(
+                        controlForm.status === 'Archive' ? undefined : controlForm.status,
+                        nextDate
+                      );
+                      setControlForm({
+                        ...controlForm,
+                        runningDate: nextDate,
+                        examDate: nextDate,
+                        status: nextStatus,
+                      });
+                    }}
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                    Start Time
+                  </label>
+                  <input
+                    type="time"
+                    value={controlForm.startTime}
+                    onChange={(e) => setControlForm({ ...controlForm, startTime: e.target.value })}
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                    End Time
+                  </label>
+                  <input
+                    type="time"
+                    value={controlForm.endTime}
+                    onChange={(e) => setControlForm({ ...controlForm, endTime: e.target.value })}
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div>
+                  <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                    Duration (min)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={controlForm.durationMinutes ?? 30}
+                    onChange={(e) =>
+                      setControlForm({
+                        ...controlForm,
+                        durationMinutes: Number(e.target.value),
+                      })
+                    }
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                    Marks / Q
+                  </label>
+                  <input
+                    type="number"
+                    step="0.25"
+                    min={0}
+                    value={controlForm.marksPerQuestion ?? 1}
+                    onChange={(e) =>
+                      setControlForm({
+                        ...controlForm,
+                        marksPerQuestion: Number(e.target.value),
+                      })
+                    }
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                    Negative Mark
+                  </label>
+                  <input
+                    type="number"
+                    step="0.25"
+                    min={0}
+                    value={controlForm.negativeMark ?? 0}
+                    onChange={(e) =>
+                      setControlForm({
+                        ...controlForm,
+                        negativeMark: Number(e.target.value),
+                      })
+                    }
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                    SheetName
+                  </label>
+                  <input
+                    type="text"
+                    value={controlForm.sheetName || ''}
+                    onChange={(e) =>
+                      setControlForm({ ...controlForm, sheetName: e.target.value })
+                    }
+                    placeholder="e.g. Exam1"
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                  Syllabus
+                </label>
+                <textarea
+                  rows={2}
+                  value={controlForm.syllabus}
+                  onChange={(e) => setControlForm({ ...controlForm, syllabus: e.target.value })}
+                  className="mt-1 w-full rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                />
+              </div>
+
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
+                <input
+                  type="checkbox"
+                  checked={controlForm.isPublished}
+                  onChange={(e) =>
+                    setControlForm({ ...controlForm, isPublished: e.target.checked })
+                  }
+                  className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 dark:border-zinc-700 dark:bg-zinc-950"
+                />
+                Active in App
+              </label>
+            </div>
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setControlModalOpen(false)}
+                className="h-8 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingControl}
+                className="h-8 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
+              >
+                {savingControl ? 'Saving...' : 'Save Exam'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Delete Confirmations */}
+      <ConfirmDialog
+        open={Boolean(deletingCourse)}
+        title="Delete exam course group?"
+        description={`Remove "${deletingCourse?.title}" (${deletingCourse?.courseId}) from examCourseCatalog?`}
+        confirmLabel="Delete Course"
+        loading={Boolean(deletingCourse && busyId === deletingCourse.courseId)}
+        onConfirm={handleConfirmDeleteCourse}
+        onCancel={() => setDeletingCourse(null)}
+      />
+
+      <ExamAnalyticsDrawer
+        target={analyticsTarget}
+        users={users}
+        onClose={() => setAnalyticsTarget(null)}
+      />
+
+      <ExcelSheetPreviewModal
+        target={previewCourse}
+        onClose={() => setPreviewCourse(null)}
+      />
+
+      <MobileExamViewModal
+        course={mobileViewCourse}
+        exams={examControls}
+        users={users}
+        onClose={() => setMobileViewCourse(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deletingControl)}
+        title="Delete exam?"
+        description={`Remove "${deletingControl?.title}" (${deletingControl?.examId}) from examControls?`}
+        confirmLabel="Delete Exam"
+        loading={Boolean(deletingControl && busyId === deletingControl.examId)}
+        onConfirm={handleConfirmDeleteControl}
+        onCancel={() => setDeletingControl(null)}
+      />
+    </div>
+  );
+}
