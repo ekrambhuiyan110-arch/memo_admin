@@ -33,6 +33,7 @@ import {
   isCourseOrQbSpreadsheet,
   listDriveFolderFiles,
   parseExamWorkbookBuffer,
+  resolveCourseIdMatch,
   type ParsedExamWorkbookResult,
 } from '../../services/driveService';
 import {
@@ -219,6 +220,17 @@ export function ExamsHierarchyView({
     }
   }, [examsSourceUrl]);
 
+  const resolveExamCourseId = useMemo(() => {
+    const cache = new Map<string, string>();
+    return (rawCourseId: string): string => {
+      const cached = cache.get(rawCourseId);
+      if (cached !== undefined) return cached;
+      const matched = resolveCourseIdMatch(rawCourseId, courses) || rawCourseId;
+      cache.set(rawCourseId, matched);
+      return matched;
+    };
+  }, [courses]);
+
   const courseIdsSet = useMemo(() => new Set(courses.map((c) => c.courseId)), [courses]);
   const coursesMissingSourceUrl = useMemo(
     () => courses.filter((c) => !c.sourceUrl.trim()),
@@ -243,10 +255,10 @@ export function ExamsHierarchyView({
     });
   }, [examControls, statusFilter, searchQuery]);
 
-  // Orphaned exams whose courseId is not in examCourseCatalog
+  // Orphaned exams whose courseId does not match any course in examCourseCatalog
   const orphanExams = useMemo(
-    () => filteredExams.filter((e) => !courseIdsSet.has(e.courseId)),
-    [filteredExams, courseIdsSet]
+    () => filteredExams.filter((e) => !courseIdsSet.has(resolveExamCourseId(e.courseId))),
+    [filteredExams, courseIdsSet, resolveExamCourseId]
   );
 
   const toggleCourseCollapse = (courseId: string) => {
@@ -818,12 +830,16 @@ export function ExamsHierarchyView({
 
       let workbooksToParse = Array.from(workbooksMap.values());
       if (onlyNewWorkbooks) {
-        workbooksToParse = workbooksToParse.filter(
-          (wb) =>
-            !courses.some(
-              (c) => (wb.fileId && c.driveFileId === wb.fileId) || c.sourceUrl === wb.url
-            )
-        );
+        workbooksToParse = workbooksToParse.filter((wb) => {
+          const linkedCourses = courses.filter(
+            (c) => (wb.fileId && c.driveFileId === wb.fileId) || c.sourceUrl === wb.url
+          );
+          if (linkedCourses.length === 0) return true;
+          const hasAnyLinkedExam = linkedCourses.some((lc) =>
+            examControls.some((ex) => resolveExamCourseId(ex.courseId) === lc.courseId)
+          );
+          return !hasAnyLinkedExam;
+        });
         if (workbooksToParse.length === 0) return;
       }
 
@@ -851,9 +867,28 @@ export function ExamsHierarchyView({
           parsedCoursesBatch.push(c);
           mergedCoursesMap.set(c.courseId, { ...c, updatedBy: user.email! });
         });
-        parsed.exams.forEach((ex) => {
-          parsedExamsBatch.push(ex);
-          mergedExamsMap.set(ex.examId, { ...ex, updatedBy: user.email! });
+
+        const allKnownCourses = Array.from(mergedCoursesMap.values());
+        parsed.exams.forEach((rawEx) => {
+          const resolvedCid =
+            resolveCourseIdMatch(rawEx.courseId, allKnownCourses) || rawEx.courseId;
+          let resolvedEid = rawEx.examId;
+          const existingCollision = mergedExamsMap.get(resolvedEid);
+          if (
+            existingCollision &&
+            resolveCourseIdMatch(existingCollision.courseId, allKnownCourses) !== resolvedCid
+          ) {
+            const courseSlug = resolvedCid.replace(/^exam_course_/, '');
+            const strippedEid = resolvedEid.replace(/^exam_/, '');
+            resolvedEid = sanitizeDocId(`exam_${courseSlug}_${strippedEid}`);
+          }
+          const finalExam: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
+            ...rawEx,
+            examId: resolvedEid,
+            courseId: resolvedCid,
+          };
+          parsedExamsBatch.push(finalExam);
+          mergedExamsMap.set(resolvedEid, { ...finalExam, updatedBy: user.email! });
         });
       }
 
@@ -1613,7 +1648,12 @@ export function ExamsHierarchyView({
       ) : (
         <div className="space-y-3.5">
           {courses.map((course) => {
-            const courseExams = filteredExams.filter((e) => e.courseId === course.courseId);
+            const totalCourseExamsCount = examControls.filter(
+              (e) => resolveExamCourseId(e.courseId) === course.courseId
+            ).length;
+            const courseExams = filteredExams.filter(
+              (e) => resolveExamCourseId(e.courseId) === course.courseId
+            );
             const isCollapsed = collapsedCourses.has(course.courseId);
             const isBusy = busyId === course.courseId;
             const safeSource = course.sourceUrl.trim() && isSafeHttpUrl(course.sourceUrl);
@@ -1832,7 +1872,9 @@ export function ExamsHierarchyView({
 
                     {courseExams.length === 0 ? (
                       <div className="px-4 py-5 text-center text-xs text-zinc-500 dark:text-zinc-400">
-                        No exams match current filter.
+                        {totalCourseExamsCount === 0
+                          ? 'No exams found in this course yet.'
+                          : 'No exams match current filter.'}
                       </div>
                     ) : (
                       <div className="divide-y divide-zinc-200 dark:divide-zinc-800">

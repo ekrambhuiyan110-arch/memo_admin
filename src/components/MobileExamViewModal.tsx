@@ -17,6 +17,7 @@ import {
   DriveAuthError,
   parseExamQuestionsFromRows,
   parseExamWorkbookBuffer,
+  resolveCourseIdMatch,
 } from '../services/driveService';
 import { fetchCourseLeaderboard, fetchExamAnalytics } from '../services/memorizerService';
 import type {
@@ -74,7 +75,11 @@ export function MobileExamViewModal({
   const courseExams = useMemo(() => {
     if (!course) return [];
     return exams
-      .filter((e) => e.courseId === course.courseId)
+      .filter(
+        (e) =>
+          e.courseId === course.courseId ||
+          resolveCourseIdMatch(e.courseId, [course]) === course.courseId
+      )
       .sort((a, b) => a.serialNumber - b.serialNumber);
   }, [course, exams]);
 
@@ -152,6 +157,15 @@ export function MobileExamViewModal({
       );
 
       let resolved = parsed.questionsByExamId[exam.examId] ?? [];
+
+      if (resolved.length === 0) {
+        const matchedParsedExam = parsed.exams.find(
+          (pe) => pe.title.trim().toLowerCase() === exam.title.trim().toLowerCase()
+        );
+        if (matchedParsedExam) {
+          resolved = parsed.questionsByExamId[matchedParsedExam.examId] ?? [];
+        }
+      }
 
       if (resolved.length === 0 && exam.sheetName) {
         const wb = XLSX.read(buffer, { type: 'array' });

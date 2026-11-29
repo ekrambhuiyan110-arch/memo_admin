@@ -47,7 +47,7 @@ import {
 import { normalizeIsoDate, resolveExamStatusByDate } from '../utils/examDate';
 import {
   formatFirestoreError,
-  isPrimaryAdminEmail,
+  isAdminEmail,
   OperationType,
   sanitizeDocId,
 } from '../utils/firestore';
@@ -150,8 +150,8 @@ export async function fetchAllUsers(): Promise<UserProfile[]> {
 }
 
 export async function toggleUserSuspension(user: UserProfile, nextSuspended: boolean): Promise<void> {
-  if (isPrimaryAdminEmail(user.email)) {
-    throw new Error('The primary admin account cannot be suspended.');
+  if (isAdminEmail(user.email)) {
+    throw new Error('Protected admin accounts cannot be suspended.');
   }
   const firestore = requireDb();
   const path = `users/${user.uid}`;
@@ -166,8 +166,8 @@ export async function toggleUserSuspension(user: UserProfile, nextSuspended: boo
 }
 
 export async function toggleUserAdminRole(user: UserProfile, makeAdmin: boolean): Promise<void> {
-  if (isPrimaryAdminEmail(user.email) && !makeAdmin) {
-    throw new Error('The primary admin account cannot be demoted.');
+  if (isAdminEmail(user.email) && !makeAdmin) {
+    throw new Error('Protected admin accounts cannot be demoted.');
   }
   const firestore = requireDb();
   const path = `users/${user.uid}`;
@@ -202,8 +202,8 @@ export async function updateUserGoalAndExam(
 }
 
 export async function deleteUserRecord(user: UserProfile): Promise<void> {
-  if (isPrimaryAdminEmail(user.email)) {
-    throw new Error('The primary admin account cannot be deleted.');
+  if (isAdminEmail(user.email)) {
+    throw new Error('Protected admin accounts cannot be deleted.');
   }
   const firestore = requireDb();
   const path = `users/${user.uid}`;
@@ -1446,7 +1446,11 @@ export async function importParsedExamWorkbook(
   const firestore = requireDb();
   const path = 'examCourseCatalog & examControls';
   try {
-    const batch = writeBatch(firestore);
+    const writes: Array<{
+      ref: ReturnType<typeof doc>;
+      data: Record<string, unknown>;
+    }> = [];
+
     parsedCourses.forEach((course) => {
       const cid = sanitizeDocId(course.courseId);
       if (!cid) return;
@@ -1456,9 +1460,9 @@ export async function importParsedExamWorkbook(
         (cleanUrl && !cleanUrl.includes('/drive/folders/')
           ? (extractDriveFileId(cleanUrl) ?? '')
           : '');
-      batch.set(
-        doc(firestore, 'examCourseCatalog', cid),
-        {
+      writes.push({
+        ref: doc(firestore, 'examCourseCatalog', cid),
+        data: {
           courseId: cid,
           title: course.title.trim(),
           subtitle: course.subtitle.trim(),
@@ -1472,8 +1476,7 @@ export async function importParsedExamWorkbook(
           updatedBy: adminEmail,
           updatedAt: serverTimestamp(),
         },
-        { merge: true }
-      );
+      });
     });
 
     parsedExams.forEach((exam) => {
@@ -1483,9 +1486,9 @@ export async function importParsedExamWorkbook(
       const cleanSubject = exam.subject.trim() || 'General';
       const cleanRunningDate = normalizeIsoDate(exam.runningDate || exam.examDate);
       const computedStatus = resolveExamStatusByDate(exam.status, cleanRunningDate);
-      batch.set(
-        doc(firestore, 'examControls', eid),
-        {
+      writes.push({
+        ref: doc(firestore, 'examControls', eid),
+        data: {
           examId: eid,
           courseId: cid,
           title: exam.title.trim(),
@@ -1523,11 +1526,19 @@ export async function importParsedExamWorkbook(
           updatedBy: adminEmail,
           updatedAt: serverTimestamp(),
         },
-        { merge: true }
-      );
+      });
     });
 
-    await batch.commit();
+    const BATCH_LIMIT = 400;
+    for (let i = 0; i < writes.length; i += BATCH_LIMIT) {
+      const chunk = writes.slice(i, i + BATCH_LIMIT);
+      const batch = writeBatch(firestore);
+      chunk.forEach(({ ref, data }) => {
+        batch.set(ref, data, { merge: true });
+      });
+      await batch.commit();
+    }
+
     return await bumpCatalogVersion(adminUid);
   } catch (error) {
     throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());

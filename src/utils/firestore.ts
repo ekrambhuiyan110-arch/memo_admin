@@ -1,6 +1,6 @@
 import type { User } from 'firebase/auth';
 import { Timestamp } from 'firebase/firestore';
-import { PRIMARY_ADMIN_EMAIL, type FirestoreDateValue } from '../types/memorizer';
+import { ADMIN_EMAILS, PRIMARY_ADMIN_EMAIL, type FirestoreDateValue } from '../types/memorizer';
 
 export enum OperationType {
   CREATE = 'create',
@@ -58,12 +58,18 @@ export function sanitizeDocId(rawId: string): string {
 }
 
 export function isPrimaryAdminEmail(email?: string | null): boolean {
-  return (email ?? '').trim().toLowerCase() === PRIMARY_ADMIN_EMAIL;
+  return (email ?? '').trim().toLowerCase() === PRIMARY_ADMIN_EMAIL.toLowerCase();
+}
+
+export function isAdminEmail(email?: string | null): boolean {
+  const normalized = (email ?? '').trim().toLowerCase();
+  if (!normalized) return false;
+  return ADMIN_EMAILS.some((adminEmail) => adminEmail.toLowerCase() === normalized);
 }
 
 export function isAuthorizedAdminUser(user: User | null): boolean {
   if (!user) return false;
-  return isPrimaryAdminEmail(user.email) && user.emailVerified === true;
+  return isAdminEmail(user.email) && user.emailVerified === true;
 }
 
 export function isSafeHttpUrl(value: string): boolean {

@@ -1,6 +1,10 @@
 import type { Timestamp } from 'firebase/firestore';
 
 export const PRIMARY_ADMIN_EMAIL = 'mohammad.001ekram@gmail.com';
+export const ADMIN_EMAILS = [
+  'mohammad.001ekram@gmail.com',
+  'ekram.bhuiyan110@gmail.com',
+] as const;
 
 export type AuthMethod = 'google' | 'email' | 'phone' | 'guest';
 export type UserRole = 'user' | 'admin';

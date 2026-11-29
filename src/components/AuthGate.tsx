@@ -3,7 +3,7 @@ import { BookOpenCheck, LogOut, Moon, ShieldAlert, ShieldCheck, Sun, KeyRound } 
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { isFirebaseConfigured, missingFirebaseEnvKeys } from '../lib/firebase';
-import { PRIMARY_ADMIN_EMAIL } from '../types/memorizer';
+import { ADMIN_EMAILS } from '../types/memorizer';
 
 export function AuthGate({ children }: { children: React.ReactNode }) {
   const {
@@ -148,7 +148,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
             Access Denied — Admin Only
           </h1>
           <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-            Firestore access is restricted to the primary administrator ({PRIMARY_ADMIN_EMAIL}).
+            Firestore access is restricted to authorized administrators ({ADMIN_EMAILS.join(', ')}).
           </p>
 
           <div className="mt-3.5 rounded-md border border-zinc-200 bg-zinc-50 p-3 text-xs dark:border-zinc-800 dark:bg-zinc-950">

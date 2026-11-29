@@ -345,12 +345,131 @@ function normalizeExamStatus(raw: string): ExamStatus | undefined {
   return undefined;
 }
 
-function sheetHasAnyHeader(ws: XLSX.WorkSheet | undefined, candidates: string[]): boolean {
-  if (!ws) return false;
-  const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: '', range: 0 });
-  if (rows.length === 0) return false;
-  const keys = Object.keys(normalizeRowKeys(rows[0]));
-  return candidates.some((c) => keys.includes(c));
+const KNOWN_EXAM_HEADER_KEYS = new Set([
+  'courseid',
+  'cid',
+  'coursecode',
+  'coursetitle',
+  'coursename',
+  'coursetittle',
+  'examid',
+  'eid',
+  'examtitle',
+  'examname',
+  'examtittle',
+  'testtitle',
+  'testname',
+  'sheetname',
+  'runningdate',
+  'examdate',
+  'question',
+  'questiontext',
+  'ques',
+  'opt1',
+  'option1',
+  'subject',
+  'syllabus',
+  'duration',
+  'durationminutes',
+  'title',
+  'name',
+  'exam',
+  'id',
+]);
+
+function readWorksheetSmart(ws: XLSX.WorkSheet | undefined): {
+  rows: Record<string, unknown>[];
+  headers: string[];
+} {
+  if (!ws) return { rows: [], headers: [] };
+
+  const matrix = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: '' });
+  let headerRowIndex = 0;
+  let firstNonEmptyRowIndex = -1;
+
+  for (let i = 0; i < Math.min(matrix.length, 6); i += 1) {
+    const row = Array.isArray(matrix[i]) ? matrix[i] : [];
+    const normalizedCells = row
+      .map((cell) =>
+        String(cell ?? '')
+          .trim()
+          .toLowerCase()
+          .replace(/[\s_-]+/g, '')
+      )
+      .filter(Boolean);
+
+    if (normalizedCells.length === 0) continue;
+    if (firstNonEmptyRowIndex === -1) firstNonEmptyRowIndex = i;
+
+    const matchCount = normalizedCells.filter((c) => KNOWN_EXAM_HEADER_KEYS.has(c)).length;
+    if (matchCount >= 2 || (matchCount >= 1 && normalizedCells.length >= 2)) {
+      headerRowIndex = i;
+      break;
+    }
+  }
+
+  if (headerRowIndex === 0 && firstNonEmptyRowIndex > 0) {
+    headerRowIndex = firstNonEmptyRowIndex;
+  }
+
+  const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, {
+    defval: '',
+    range: headerRowIndex,
+  });
+  const headers = rows.length > 0 ? Object.keys(normalizeRowKeys(rows[0])) : [];
+  return { rows, headers };
+}
+
+export function resolveCourseIdMatch(
+  rawCourseRef: string,
+  courses: Array<{ courseId: string; title: string }>
+): string | undefined {
+  const trimmed = rawCourseRef.trim();
+  if (!trimmed || courses.length === 0) return undefined;
+
+  const exact = courses.find((c) => c.courseId === trimmed);
+  if (exact) return exact.courseId;
+
+  const lookup = new Map<string, string>();
+  const addTokens = (val: string, targetCourseId: string) => {
+    const t = val.trim();
+    if (!t) return;
+    const lower = t.toLowerCase();
+    const unprefixed = lower.replace(/^exam_course_/, '');
+    const norm = normalizeCourseKey(t);
+    const normUnprefixed = normalizeCourseKey(unprefixed);
+    const compact = lower.replace(/[^a-z0-9\u0980-\u09FF]+/g, '');
+    const compactUnprefixed = unprefixed.replace(/[^a-z0-9\u0980-\u09FF]+/g, '');
+    const androidId = toAndroidExamCourseId(t).toLowerCase();
+    [lower, unprefixed, norm, normUnprefixed, compact, compactUnprefixed, androidId].forEach(
+      (key) => {
+        if (key && !lookup.has(key)) {
+          lookup.set(key, targetCourseId);
+        }
+      }
+    );
+  };
+
+  courses.forEach((c) => addTokens(c.courseId, c.courseId));
+  courses.forEach((c) => addTokens(c.title, c.courseId));
+
+  const qLower = trimmed.toLowerCase();
+  const qUnprefixed = qLower.replace(/^exam_course_/, '');
+  const queryCandidates = [
+    qLower,
+    qUnprefixed,
+    normalizeCourseKey(trimmed),
+    normalizeCourseKey(qUnprefixed),
+    qLower.replace(/[^a-z0-9\u0980-\u09FF]+/g, ''),
+    qUnprefixed.replace(/[^a-z0-9\u0980-\u09FF]+/g, ''),
+    toAndroidExamCourseId(trimmed).toLowerCase(),
+  ];
+
+  for (const key of queryCandidates) {
+    const match = key ? lookup.get(key) : undefined;
+    if (match) return match;
+  }
+  return undefined;
 }
 
 export function parseExamQuestionsFromRows(
@@ -437,45 +556,156 @@ export function parseExamWorkbookBuffer(
   const questionCountsByExamId: Record<string, number> = {};
   const questionsByExamId: Record<string, ParsedExamQuestion[]> = {};
 
-  const findSheet = (candidates: string[]) =>
-    sheetNames.find((name) =>
-      candidates.some((c) => name.trim().toLowerCase().includes(c))
-    );
+  const parsedSheets = new Map<
+    string,
+    { rows: Record<string, unknown>[]; headers: string[] }
+  >();
+  sheetNames.forEach((name) => {
+    parsedSheets.set(name, readWorksheetSmart(workbook.Sheets[name]));
+  });
 
-  // Sheet 1 detection: explicit name OR first sheet having CourseId / CourseTitle headers
-  let coursesSheetName = findSheet(['course']);
-  if (!coursesSheetName && sheetNames.length >= 2) {
-    if (sheetHasAnyHeader(workbook.Sheets[sheetNames[0]], ['courseid', 'coursetitle'])) {
-      coursesSheetName = sheetNames[0];
-    }
-  }
+  const hasAnyHeader = (sheetName: string | undefined, candidates: string[]) => {
+    if (!sheetName) return false;
+    const headers = parsedSheets.get(sheetName)?.headers ?? [];
+    return candidates.some((c) => headers.includes(c));
+  };
 
-  // Sheet 2 detection: explicit name OR second sheet having ExamTitle / SheetName / RunningDate headers
-  let examsSheetName = findSheet(['exam', 'routine', 'schedule']);
-  if (!examsSheetName && sheetNames.length >= 2) {
-    const candidateIdx = coursesSheetName === sheetNames[0] ? 1 : 0;
-    const candidateName = sheetNames[candidateIdx];
+  const isQuestionSheet = (sheetName: string) =>
+    hasAnyHeader(sheetName, ['question', 'questiontext', 'ques', 'opt1', 'option1']) &&
+    !hasAnyHeader(sheetName, ['examtitle', 'examname', 'examtittle', 'coursetitle', 'coursename']);
+
+  const findSheet = (candidates: string[], exclude?: Set<string>) =>
+    sheetNames.find((name) => {
+      if (exclude?.has(name)) return false;
+      const lower = name.trim().toLowerCase();
+      return candidates.some((c) => lower.includes(c));
+    });
+
+  // Sheet 1 detection: explicit course sheet OR Sheet 1 with course headers (or non-question/non-exam-only Sheet 1 in multi-sheet workbook)
+  let coursesSheetName = sheetNames.find((name) => {
+    const lower = name.trim().toLowerCase();
+    if (!lower.includes('course')) return false;
     if (
-      candidateName &&
-      sheetHasAnyHeader(workbook.Sheets[candidateName], ['examtitle', 'sheetname', 'runningdate'])
+      (lower.includes('exam') || lower.includes('routine') || lower.includes('schedule')) &&
+      !hasAnyHeader(name, ['coursetitle', 'coursename', 'coursetittle'])
     ) {
-      examsSheetName = candidateName;
+      return false;
+    }
+    return true;
+  });
+
+  if (!coursesSheetName) {
+    coursesSheetName = sheetNames.find((name) =>
+      hasAnyHeader(name, ['coursetitle', 'coursename', 'coursetittle'])
+    );
+  }
+
+  if (!coursesSheetName && sheetNames.length >= 2) {
+    const first = sheetNames[0];
+    const firstRows = parsedSheets.get(first)?.rows ?? [];
+    const firstIsPureQuestions = isQuestionSheet(first);
+    const firstIsExamOnly =
+      hasAnyHeader(first, ['examtitle', 'examname', 'examtittle', 'examid', 'runningdate']) &&
+      !hasAnyHeader(first, ['coursetitle', 'coursename', 'coursetittle']);
+
+    if (
+      !firstIsPureQuestions &&
+      !firstIsExamOnly &&
+      (hasAnyHeader(first, ['courseid', 'cid', 'coursecode', 'title', 'name', 'id']) ||
+        firstRows.length > 0)
+    ) {
+      coursesSheetName = first;
     }
   }
 
-  const questionsSheetName = findSheet(['question']);
+  // Sheet 2 detection (never collide with coursesSheetName): explicit name OR exam headers OR Sheet 2 positional fallback
+  const excludeCourseSheet = new Set<string>(coursesSheetName ? [coursesSheetName] : []);
+
+  let examsSheetName = sheetNames.find((name) => {
+    if (excludeCourseSheet.has(name)) return false;
+    const lower = name.trim().toLowerCase();
+    const matchesKeyword = ['exam', 'routine', 'schedule', 'test'].some((k) => lower.includes(k));
+    if (!matchesKeyword) return false;
+    if (lower.includes('question') && !hasAnyHeader(name, ['examtitle', 'examname', 'runningdate'])) {
+      return false;
+    }
+    return true;
+  });
+
+  if (!examsSheetName) {
+    examsSheetName = sheetNames.find((name) => {
+      if (excludeCourseSheet.has(name) || isQuestionSheet(name)) return false;
+      return hasAnyHeader(name, [
+        'examtitle',
+        'examname',
+        'examtittle',
+        'testtitle',
+        'testname',
+        'examid',
+        'sheetname',
+        'runningdate',
+        'examdate',
+        'exam',
+        'title',
+        'name',
+      ]);
+    });
+  }
+
+  if (!examsSheetName && sheetNames.length >= 2) {
+    examsSheetName = sheetNames.find((name) => {
+      if (excludeCourseSheet.has(name) || isQuestionSheet(name)) return false;
+      return (parsedSheets.get(name)?.rows.length ?? 0) > 0;
+    });
+  }
+
+  const questionsSheetName = findSheet(['question'], excludeCourseSheet);
+
+  // Build normalized lookup map from Sheet 1 (courseID + course title -> canonical courseId)
+  const courseLookup = new Map<string, string>();
+  const rawCourseEntries: Array<{ courseId: string; rawId: string; title: string }> = [];
+
+  const registerLookupTokens = (token: string, resolvedCourseId: string) => {
+    const trimmed = token.trim();
+    if (!trimmed) return;
+    const lower = trimmed.toLowerCase();
+    const unprefixed = lower.replace(/^exam_course_/, '');
+    const norm = normalizeCourseKey(trimmed);
+    const normUnprefixed = normalizeCourseKey(unprefixed);
+    const compact = lower.replace(/[^a-z0-9\u0980-\u09FF]+/g, '');
+    const compactUnprefixed = unprefixed.replace(/[^a-z0-9\u0980-\u09FF]+/g, '');
+    const androidId = toAndroidExamCourseId(trimmed).toLowerCase();
+    [lower, unprefixed, norm, normUnprefixed, compact, compactUnprefixed, androidId].forEach(
+      (key) => {
+        if (key && !courseLookup.has(key)) {
+          courseLookup.set(key, resolvedCourseId);
+        }
+      }
+    );
+  };
 
   if (coursesSheetName) {
-    const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
-      workbook.Sheets[coursesSheetName],
-      { defval: '' }
-    );
+    const rawRows = parsedSheets.get(coursesSheetName)?.rows ?? [];
+    const seenCourseIds = new Set<string>();
+
     rawRows.forEach((raw, idx) => {
       const n = normalizeRowKeys(raw);
-      const title = pickStr(n, 'coursetitle', 'title', 'name', 'coursename');
-      const rawId = pickStr(n, 'courseid', 'id', 'code') || title;
+      const title = pickStr(
+        n,
+        'coursetitle',
+        'coursename',
+        'coursetittle',
+        'title',
+        'name',
+        'course'
+      );
+      const rawId = pickStr(n, 'courseid', 'cid', 'coursecode', 'id', 'code') || title;
       if (!rawId && !title) return;
       const courseId = toAndroidExamCourseId(rawId || `course_${idx + 1}`);
+
+      rawCourseEntries.push({ courseId, rawId, title });
+      if (seenCourseIds.has(courseId)) return;
+      seenCourseIds.add(courseId);
 
       courses.push({
         courseId,
@@ -490,7 +720,39 @@ export function parseExamWorkbookBuffer(
         sortOrder: pickNum(n, idx + 1, 'sortorder', 'order', 'serial', 'sl'),
       });
     });
+
+    // Prioritize matching Sheet 2 courseID against Sheet 1 courseIDs first, then course titles
+    rawCourseEntries.forEach((entry) => {
+      registerLookupTokens(entry.rawId, entry.courseId);
+      registerLookupTokens(entry.courseId, entry.courseId);
+    });
+    rawCourseEntries.forEach((entry) => {
+      if (entry.title) {
+        registerLookupTokens(entry.title, entry.courseId);
+      }
+    });
   }
+
+  const resolveSheet1CourseId = (rawVal: string): string | undefined => {
+    const trimmed = rawVal.trim();
+    if (!trimmed) return undefined;
+    const lower = trimmed.toLowerCase();
+    const unprefixed = lower.replace(/^exam_course_/, '');
+    const candidates = [
+      lower,
+      unprefixed,
+      normalizeCourseKey(trimmed),
+      normalizeCourseKey(unprefixed),
+      lower.replace(/[^a-z0-9\u0980-\u09FF]+/g, ''),
+      unprefixed.replace(/[^a-z0-9\u0980-\u09FF]+/g, ''),
+      toAndroidExamCourseId(trimmed).toLowerCase(),
+    ];
+    for (const key of candidates) {
+      const hit = key ? courseLookup.get(key) : undefined;
+      if (hit) return hit;
+    }
+    return undefined;
+  };
 
   const targetExamSheet =
     examsSheetName ||
@@ -499,30 +761,64 @@ export function parseExamWorkbookBuffer(
   const sheetToExamId = new Map<string, string>();
 
   if (targetExamSheet) {
-    const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
-      workbook.Sheets[targetExamSheet],
-      { defval: '' }
-    );
+    const rawRows = parsedSheets.get(targetExamSheet)?.rows ?? [];
     const seenExamIds = new Set<string>();
     const singleSheetQuestionsByExam = new Map<string, Record<string, unknown>[]>();
 
     rawRows.forEach((raw, idx) => {
       const n = normalizeRowKeys(raw);
-      const title = pickStr(n, 'examtitle', 'title', 'name', 'examname');
-      const hasQuestionCol = pickStr(n, 'question', 'ques', 'prompt', 'questiontext') !== '';
-      const rawCourseId = pickStr(n, 'courseid', 'course', 'group', 'examcourseid');
-      const matchedCourseByTitle = courses.find(
-        (c) => c.title.trim().toLowerCase() === rawCourseId.toLowerCase()
-      );
-      const courseId = rawCourseId
-        ? matchedCourseByTitle?.courseId || toAndroidExamCourseId(rawCourseId)
-        : courses[0]?.courseId || 'exam_course_general_exams';
-
-      const explicitExamId = pickStr(n, 'examid', 'code');
       const sheetTabName = pickStr(n, 'sheetname', 'sheet', 'tab', 'questionsheet');
+      const title = pickStr(
+        n,
+        'examtitle',
+        'examname',
+        'examtittle',
+        'testtitle',
+        'testname',
+        'title',
+        'name',
+        'exam'
+      );
+      const explicitExamId = pickStr(n, 'examid', 'eid', 'code', 'testid');
+      const hasQuestionCol = pickStr(n, 'question', 'ques', 'prompt', 'questiontext') !== '';
+      const rawCourseId = pickStr(
+        n,
+        'courseid',
+        'cid',
+        'coursecode',
+        'course',
+        'group',
+        'examcourseid',
+        'coursetitle',
+        'coursename'
+      );
+
+      const matchedSheet1CourseId = resolveSheet1CourseId(rawCourseId);
+      const courseId =
+        matchedSheet1CourseId ||
+        (rawCourseId
+          ? toAndroidExamCourseId(rawCourseId)
+          : courses[0]?.courseId || 'exam_course_general_exams');
+
       const rawExamRef = explicitExamId || title || sheetTabName || `${idx + 1}`;
       if (!title && !explicitExamId && !sheetTabName) return;
-      const examId = toAndroidExamId(rawExamRef);
+
+      let examId = toAndroidExamId(rawExamRef);
+
+      if (seenExamIds.has(examId)) {
+        if (hasQuestionCol) {
+          const list = singleSheetQuestionsByExam.get(examId) ?? [];
+          list.push(raw);
+          singleSheetQuestionsByExam.set(examId, list);
+          return;
+        }
+        const courseSlug = courseId.replace(/^exam_course_/, '');
+        const scopedId = toAndroidExamId(`${courseSlug}_${rawExamRef}`);
+        examId = seenExamIds.has(scopedId)
+          ? toAndroidExamId(`${courseSlug}_${rawExamRef}_${idx + 1}`)
+          : scopedId;
+      }
+      seenExamIds.add(examId);
 
       if (sheetTabName) {
         sheetToExamId.set(sheetTabName.trim().toLowerCase(), examId);
@@ -533,9 +829,6 @@ export function parseExamWorkbookBuffer(
         list.push(raw);
         singleSheetQuestionsByExam.set(examId, list);
       }
-
-      if (seenExamIds.has(examId)) return;
-      seenExamIds.add(examId);
 
       const subject =
         pickStr(n, 'subject', 'subgroup', 'topic', 'section', 'category') || 'General';
@@ -579,10 +872,7 @@ export function parseExamWorkbookBuffer(
   sheetNames.forEach((tabName) => {
     const mappedExamId = sheetToExamId.get(tabName.trim().toLowerCase());
     if (!mappedExamId) return;
-    const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
-      workbook.Sheets[tabName],
-      { defval: '' }
-    );
+    const rawRows = parsedSheets.get(tabName)?.rows ?? [];
     const parsedQs = parseExamQuestionsFromRows(rawRows);
     if (parsedQs.length > 0) {
       questionsByExamId[mappedExamId] = parsedQs;
@@ -591,11 +881,8 @@ export function parseExamWorkbookBuffer(
   });
 
   // Fallback for combined "Questions" sheet with ExamId column
-  if (questionsSheetName) {
-    const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
-      workbook.Sheets[questionsSheetName],
-      { defval: '' }
-    );
+  if (questionsSheetName && questionsSheetName !== targetExamSheet) {
+    const rawRows = parsedSheets.get(questionsSheetName)?.rows ?? [];
     const grouped = new Map<string, Record<string, unknown>[]>();
     rawRows.forEach((raw) => {
       const n = normalizeRowKeys(raw);

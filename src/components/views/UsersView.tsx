@@ -36,7 +36,12 @@ import {
   EXCEL_THEAD_ROW,
   EXCEL_TR,
 } from '../../utils/excelStyles';
-import { formatDateTime, formatRelativeTime, isPrimaryAdminEmail } from '../../utils/firestore';
+import {
+  formatDateTime,
+  formatRelativeTime,
+  isAdminEmail,
+  isPrimaryAdminEmail,
+} from '../../utils/firestore';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { StatusBadge } from '../StatusBadge';
 
@@ -96,8 +101,8 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
   }, [users, searchQuery, filter]);
 
   const handleToggleSuspend = async (target: UserProfile) => {
-    if (isPrimaryAdminEmail(target.email)) {
-      showToast('Protected account', 'error', 'Primary admin cannot be suspended.');
+    if (isAdminEmail(target.email)) {
+      showToast('Protected account', 'error', 'Authorized admin accounts cannot be suspended.');
       return;
     }
     const nextSuspended = !target.isSuspended;
@@ -121,8 +126,8 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
 
   const handleToggleAdmin = async (target: UserProfile) => {
     const currentlyAdmin = target.isAdmin || target.role === 'admin';
-    if (isPrimaryAdminEmail(target.email) && currentlyAdmin) {
-      showToast('Protected account', 'error', 'Primary admin cannot be demoted.');
+    if (isAdminEmail(target.email) && currentlyAdmin) {
+      showToast('Protected account', 'error', 'Authorized admin accounts cannot be demoted.');
       return;
     }
     const makeAdmin = !currentlyAdmin;
@@ -319,6 +324,7 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
               ) : (
                 filteredUsers.map((u, idx) => {
                   const isPrimary = isPrimaryAdminEmail(u.email);
+                  const isProtectedAdmin = isAdminEmail(u.email);
                   const isAdminUser = u.isAdmin || u.role === 'admin';
                   const busy = busyUid === u.uid;
 
@@ -371,7 +377,7 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
                         <div className="flex items-center justify-end gap-1">
                           <button
                             type="button"
-                            disabled={busy || isPrimary}
+                            disabled={busy || isProtectedAdmin}
                             onClick={() => handleToggleSuspend(u)}
                             className={`inline-flex h-6 items-center gap-1 rounded border px-2 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-35 whitespace-nowrap ${
                               u.isSuspended
@@ -394,7 +400,7 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
 
                           <button
                             type="button"
-                            disabled={busy || (isPrimary && isAdminUser)}
+                            disabled={busy || (isProtectedAdmin && isAdminUser)}
                             onClick={() => handleToggleAdmin(u)}
                             className="inline-flex h-6 items-center gap-1 rounded border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-700 hover:bg-indigo-50 hover:text-indigo-700 disabled:cursor-not-allowed disabled:opacity-35 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-indigo-950/60 dark:hover:text-indigo-300"
                           >
@@ -431,7 +437,7 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
 
                           <button
                             type="button"
-                            disabled={busy || isPrimary}
+                            disabled={busy || isProtectedAdmin}
                             onClick={() => setDeletingUser(u)}
                             className="inline-flex h-6 w-6 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-400 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-35 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-500 dark:hover:bg-red-950/50 dark:hover:text-red-400"
                             aria-label="Delete user"
