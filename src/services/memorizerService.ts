@@ -546,6 +546,7 @@ export async function syncDriveFilesToCatalog(
   mergedItems: ContentCatalogItem[];
   addedCount: number;
   updatedUrlCount: number;
+  removedCount: number;
   skippedDeletedCount: number;
   nextVersion: number | null;
 }> {
@@ -579,17 +580,20 @@ export async function syncDriveFilesToCatalog(
   });
 
   const pendingWrites: Array<{
+    op: 'set' | 'delete';
     docId: string;
-    payload: Record<string, unknown>;
-    merge: boolean;
+    payload?: Record<string, unknown>;
+    merge?: boolean;
   }> = [];
   let addedCount = 0;
   let updatedUrlCount = 0;
+  let removedCount = 0;
   let skippedDeletedCount = 0;
   let maxSortOrder = existingOfType.reduce((max, i) => Math.max(max, i.sortOrder), 0);
   const nextById = new Map<string, ContentCatalogItem>(
     existingItems.map((item) => [item.id, item])
   );
+  const scannedDriveIds = new Set(driveFiles.map((f) => f.id));
 
   driveFiles.forEach((file) => {
     // If this Drive file has already been switched to multi-sheet mode, skip whole-file import
@@ -637,6 +641,7 @@ export async function syncDriveFilesToCatalog(
             updatedBy: adminActor,
           };
           pendingWrites.push({
+            op: 'set',
             docId: existing.id,
             payload: {
               title: replacedItem.title,
@@ -661,6 +666,7 @@ export async function syncDriveFilesToCatalog(
 
         // Legacy deleted doc with a different ID: detach its driveFileId and create a clean Drive-keyed item
         pendingWrites.push({
+          op: 'set',
           docId: existing.id,
           payload: {
             driveFileId: null,
@@ -689,6 +695,7 @@ export async function syncDriveFilesToCatalog(
           updatedBy: adminActor,
         };
         pendingWrites.push({
+          op: 'set',
           docId: canonicalDocId,
           payload: {
             ...newItem,
@@ -702,10 +709,10 @@ export async function syncDriveFilesToCatalog(
       }
 
       const wasRenamedInDrive =
-        Boolean(existing.fileName) &&
-        existing.fileName !== file.name &&
-        normalizeCourseKey(existing.title) ===
-          normalizeCourseKey(stripFileExtension(existing.fileName || ''));
+        (Boolean(existing.fileName) && existing.fileName !== file.name) ||
+        (!existing.fileName &&
+          existing.id.startsWith(`${type}_drive_`) &&
+          normalizeCourseKey(existing.title) !== incomingNormKey);
 
       const needsUpdate =
         !existing.sourceUrl ||
@@ -714,6 +721,7 @@ export async function syncDriveFilesToCatalog(
         !existing.driveFileId ||
         !existing.fileName ||
         existing.fileName !== file.name ||
+        wasRenamedInDrive ||
         !existing.title;
 
       if (needsUpdate) {
@@ -732,6 +740,7 @@ export async function syncDriveFilesToCatalog(
           updatedBy: adminActor,
         };
         pendingWrites.push({
+          op: 'set',
           docId: existing.id,
           payload: {
             title: updatedItem.title,
@@ -769,6 +778,7 @@ export async function syncDriveFilesToCatalog(
         updatedBy: adminActor,
       };
       pendingWrites.push({
+        op: 'set',
         docId,
         payload: {
           ...newItem,
@@ -781,18 +791,36 @@ export async function syncDriveFilesToCatalog(
     }
   });
 
+  // Remove Drive-synced catalog entries whose source file was deleted or moved out of Google Drive
+  existingOfType.forEach((existing) => {
+    if (!existing.id.startsWith(`${type}_drive_`)) return;
+    if (splitDriveFileIds.has(existing.driveFileId || '')) return;
+    const itemDriveId =
+      existing.driveFileId ||
+      (!existing.sourceUrl.includes('/drive/folders/')
+        ? extractDriveFileId(existing.sourceUrl)
+        : null);
+    if (!itemDriveId || !scannedDriveIds.has(itemDriveId)) {
+      pendingWrites.push({ op: 'delete', docId: existing.id });
+      nextById.delete(existing.id);
+      removedCount += 1;
+    }
+  });
+
   try {
-    if (addedCount > 0 || updatedUrlCount > 0) {
+    if (addedCount > 0 || updatedUrlCount > 0 || removedCount > 0) {
       const BATCH_LIMIT = 400;
       for (let i = 0; i < pendingWrites.length; i += BATCH_LIMIT) {
         const batch = writeBatch(firestore);
         const chunk = pendingWrites.slice(i, i + BATCH_LIMIT);
         chunk.forEach((op) => {
           const ref = doc(firestore, 'contentCatalog', op.docId);
-          if (op.merge) {
-            batch.set(ref, op.payload, { merge: true });
+          if (op.op === 'delete') {
+            batch.delete(ref);
+          } else if (op.merge) {
+            batch.set(ref, op.payload ?? {}, { merge: true });
           } else {
-            batch.set(ref, op.payload);
+            batch.set(ref, op.payload ?? {});
           }
         });
         await batch.commit();
@@ -804,6 +832,7 @@ export async function syncDriveFilesToCatalog(
         ),
         addedCount,
         updatedUrlCount,
+        removedCount,
         skippedDeletedCount,
         nextVersion,
       };
@@ -812,6 +841,7 @@ export async function syncDriveFilesToCatalog(
       mergedItems: existingItems,
       addedCount: 0,
       updatedUrlCount: 0,
+      removedCount: 0,
       skippedDeletedCount,
       nextVersion: null,
     };

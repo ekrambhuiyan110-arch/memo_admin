@@ -120,37 +120,57 @@ export function OverviewView({
   const summaryCards = [
     {
       label: 'Courses',
-      value: `${courseItems.filter((c) => c.isPublished).length} / ${courseItems.length}`,
+      shortLabel: 'Courses',
+      value: `${courseItems.filter((c) => c.isPublished).length}/${courseItems.length}`,
+      desktopValue: `${courseItems.filter((c) => c.isPublished).length} / ${courseItems.length}`,
       subtext: 'Active / total',
       icon: BookOpen,
+      iconBadgeClass:
+        'bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400',
       onClick: () => onNavigate('courses_catalog'),
     },
     {
       label: 'Exams & Running',
-      value: `${publishedCoursesCount} / ${runningExamsCount}`,
+      shortLabel: 'Exams',
+      value: `${publishedCoursesCount}/${runningExamsCount}`,
+      desktopValue: `${publishedCoursesCount} / ${runningExamsCount}`,
       subtext: `${examControls.length} exams`,
       icon: CalendarCheck2,
+      iconBadgeClass:
+        'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400',
       onClick: () => onNavigate('exams'),
     },
     {
       label: 'Users',
-      value: totalUsers,
+      shortLabel: 'Users',
+      value: String(totalUsers),
+      desktopValue: String(totalUsers),
       subtext: `${activeAdmins} admins · ${suspendedUsers} suspended`,
       icon: Users,
+      iconBadgeClass:
+        'bg-sky-50 text-sky-600 dark:bg-sky-950/60 dark:text-sky-400',
       onClick: () => onNavigate('users'),
     },
     {
       label: 'Books',
-      value: `${bookItems.filter((b) => b.isPublished).length} / ${bookItems.length}`,
+      shortLabel: 'Books',
+      value: `${bookItems.filter((b) => b.isPublished).length}/${bookItems.length}`,
+      desktopValue: `${bookItems.filter((b) => b.isPublished).length} / ${bookItems.length}`,
       subtext: 'Active / total',
       icon: BookMarked,
+      iconBadgeClass:
+        'bg-amber-50 text-amber-600 dark:bg-amber-950/60 dark:text-amber-400',
       onClick: () => onNavigate('books_catalog'),
     },
     {
       label: 'Question Bank',
-      value: `${qbItems.filter((q) => q.isPublished).length} / ${qbItems.length}`,
+      shortLabel: 'QBank',
+      value: `${qbItems.filter((q) => q.isPublished).length}/${qbItems.length}`,
+      desktopValue: `${qbItems.filter((q) => q.isPublished).length} / ${qbItems.length}`,
       subtext: 'Active / total',
       icon: HelpCircle,
+      iconBadgeClass:
+        'bg-violet-50 text-violet-600 dark:bg-violet-950/60 dark:text-violet-400',
       onClick: () => onNavigate('qb_catalog'),
     },
   ];
@@ -159,15 +179,15 @@ export function OverviewView({
     <div className="space-y-4">
       {/* Compact Summary KPI Strip */}
       <section aria-label="Summary Metrics">
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+        <div className="grid grid-cols-5 gap-1.5 sm:gap-2.5">
           {loading
             ? Array.from({ length: 5 }).map((_, idx) => (
                 <div
                   key={idx}
-                  className="h-[82px] animate-pulse rounded-lg border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900"
+                  className="h-[68px] animate-pulse rounded-lg border border-zinc-200 bg-white p-2 sm:h-[82px] sm:p-3 dark:border-zinc-800 dark:bg-zinc-900"
                 >
-                  <div className="h-2.5 w-16 rounded bg-zinc-200 dark:bg-zinc-800" />
-                  <div className="mt-2.5 h-5 w-14 rounded bg-zinc-200 dark:bg-zinc-800" />
+                  <div className="h-2.5 w-10 rounded bg-zinc-200 sm:w-16 dark:bg-zinc-800" />
+                  <div className="mt-2.5 h-4 w-8 rounded bg-zinc-200 sm:h-5 sm:w-14 dark:bg-zinc-800" />
                 </div>
               ))
             : summaryCards.map((card) => {
@@ -177,18 +197,24 @@ export function OverviewView({
                     key={card.label}
                     type="button"
                     onClick={card.onClick}
-                    className="group flex flex-col justify-between rounded-lg border border-zinc-200 bg-white p-3 text-left transition-colors hover:border-indigo-400 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-indigo-500/70"
+                    className="group flex min-w-0 flex-col items-center justify-between rounded-lg border border-zinc-200 bg-white px-1.5 py-2 text-center transition-colors hover:border-indigo-400 sm:items-stretch sm:p-3 sm:text-left dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-indigo-500/70"
                   >
-                    <div className="flex w-full items-center justify-between gap-2">
-                      <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
-                        {card.label}
+                    <div className="flex w-full flex-col items-center gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-2">
+                      <span className="w-full truncate text-[10px] font-medium leading-tight text-zinc-500 sm:order-1 sm:w-auto sm:text-[11px] dark:text-zinc-400">
+                        <span className="sm:hidden">{card.shortLabel}</span>
+                        <span className="hidden sm:inline">{card.label}</span>
                       </span>
-                      <Icon className="h-3.5 w-3.5 shrink-0 text-zinc-400 transition-colors group-hover:text-indigo-600 dark:text-zinc-500 dark:group-hover:text-indigo-400" />
+                      <span
+                        className={`order-first inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md sm:order-2 sm:h-6 sm:w-6 ${card.iconBadgeClass}`}
+                      >
+                        <Icon className="h-3.5 w-3.5" />
+                      </span>
                     </div>
-                    <div className="mt-1.5 font-display text-xl font-semibold tracking-tight text-zinc-900 tabular-nums dark:text-zinc-100">
-                      {card.value}
+                    <div className="mt-1 font-display text-xs font-semibold tracking-tight text-zinc-900 tabular-nums sm:mt-1.5 sm:text-xl dark:text-zinc-100">
+                      <span className="sm:hidden">{card.value}</span>
+                      <span className="hidden sm:inline">{card.desktopValue}</span>
                     </div>
-                    <p className="mt-0.5 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                    <p className="mt-0.5 hidden truncate text-[11px] text-zinc-500 sm:block dark:text-zinc-400">
                       {card.subtext}
                     </p>
                   </button>

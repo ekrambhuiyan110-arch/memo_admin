@@ -170,6 +170,8 @@ async function createServer() {
         headers: {
           'User-Agent': BROWSER_USER_AGENT,
           Accept: 'text/html,application/xhtml+xml',
+          'Cache-Control': 'no-cache',
+          Pragma: 'no-cache',
         },
         redirect: 'follow',
         signal: AbortSignal.timeout(15000),
@@ -194,6 +196,7 @@ async function createServer() {
       }
 
       const files = parseEmbeddedFolderHtml(html, rawFolderId);
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.json({ files });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to scan public Google Drive folder.';
@@ -246,6 +249,7 @@ async function createServer() {
           }
         }
 
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
         res.setHeader(
           'Content-Type',
           contentType || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'

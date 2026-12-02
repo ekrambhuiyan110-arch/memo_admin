@@ -928,14 +928,31 @@ export function ExamsHierarchyView({
     }
   };
 
-  // Auto-sync configured Exam Drive sources for newly added workbooks without overwriting existing overrides
+  // Auto-sync configured Exam Drive sources on load, tab focus, and every 30s for new workbooks
   useEffect(() => {
     if (loading || !user?.email || !user?.uid) return;
     if (boundExamUrls.length === 0) return;
     const scanKey = boundExamUrls.join('|');
-    if (autoScannedFolderRef.current === scanKey) return;
-    autoScannedFolderRef.current = scanKey;
-    void handleSyncAllFromExamFolder(true, courses.length > 0);
+    if (autoScannedFolderRef.current !== scanKey) {
+      autoScannedFolderRef.current = scanKey;
+      void handleSyncAllFromExamFolder(true, courses.length > 0);
+    }
+
+    const triggerCheck = () => {
+      if (document.visibilityState === 'visible') {
+        void handleSyncAllFromExamFolder(true, true);
+      }
+    };
+
+    window.addEventListener('focus', triggerCheck);
+    document.addEventListener('visibilitychange', triggerCheck);
+    const intervalId = window.setInterval(triggerCheck, 30_000);
+
+    return () => {
+      window.removeEventListener('focus', triggerCheck);
+      document.removeEventListener('visibilitychange', triggerCheck);
+      window.clearInterval(intervalId);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, boundExamUrls, user?.email, user?.uid, courses.length]);
 

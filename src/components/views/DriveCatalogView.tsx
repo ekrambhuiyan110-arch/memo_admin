@@ -188,6 +188,11 @@ export function DriveCatalogView({
 
   const autoScannedKeysRef = useRef<Set<string>>(new Set());
   const scanningRef = useRef(false);
+  const itemsRef = useRef<ContentCatalogItem[]>(items);
+
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
 
   const itemsOfType = useMemo(
     () =>
@@ -339,7 +344,12 @@ export function DriveCatalogView({
           return;
         }
 
-        if (rawFiles.length === 0) {
+        const currentItems = itemsRef.current;
+        const hasDriveSyncedItems = currentItems.some(
+          (it) => it.type === type && it.id.startsWith(`${type}_drive_`)
+        );
+
+        if (rawFiles.length === 0 && !hasDriveSyncedItems) {
           if (!silentIfMissingFolder) {
             showToast(
               'No files found in Drive folder',
@@ -350,27 +360,46 @@ export function DriveCatalogView({
           return;
         }
 
-        const { mergedItems, addedCount, updatedUrlCount, skippedDeletedCount, nextVersion } =
-          await syncDriveFilesToCatalog(type, filteredFiles, items, user.email, user.uid);
+        const {
+          mergedItems,
+          addedCount,
+          updatedUrlCount,
+          removedCount,
+          skippedDeletedCount,
+          nextVersion,
+        } = await syncDriveFilesToCatalog(type, filteredFiles, currentItems, user.email, user.uid);
 
-        onItemsChange(mergedItems);
+        const hasChanges = addedCount > 0 || updatedUrlCount > 0 || removedCount > 0;
+        if (hasChanges) {
+          onItemsChange(mergedItems);
+        }
         if (nextVersion !== null) {
           onCatalogVersionBumped(nextVersion);
         }
 
-        if (addedCount === 0 && updatedUrlCount === 0 && skippedDeletedCount > 0) {
-          showToast(
-            `${skippedDeletedCount} file(s) skipped (soft-deleted)`,
-            'info',
-            'Open the Deleted tab and click Restore to publish them to the website and app.'
-          );
-        } else {
+        if (!hasChanges && skippedDeletedCount > 0) {
+          if (!silentIfMissingFolder) {
+            showToast(
+              `${skippedDeletedCount} file(s) skipped (soft-deleted)`,
+              'info',
+              'Open the Deleted tab and click Restore to publish them to the website and app.'
+            );
+          }
+        } else if (rawFiles.length === 0 && removedCount === 0) {
+          if (!silentIfMissingFolder) {
+            showToast(
+              'No files found in Drive folder',
+              'info',
+              'Make sure files are uploaded inside the folder and shared as "Anyone with the link can view".'
+            );
+          }
+        } else if (hasChanges || !silentIfMissingFolder) {
           showToast(
             `Synced ${filteredFiles.length} file(s)`,
             'success',
             `${addedCount} added · ${updatedUrlCount} updated${
-              skippedDeletedCount > 0 ? ` · ${skippedDeletedCount} skipped` : ''
-            }`
+              removedCount > 0 ? ` · ${removedCount} removed` : ''
+            }${skippedDeletedCount > 0 ? ` · ${skippedDeletedCount} skipped` : ''}`
           );
         }
       } catch (err) {
@@ -396,7 +425,6 @@ export function DriveCatalogView({
       driveAccessToken,
       meta.singular,
       type,
-      items,
       onItemsChange,
       onCatalogVersionBumped,
       clearDriveToken,
@@ -422,6 +450,43 @@ export function DriveCatalogView({
     driveAccessToken,
     boundSourceUrls,
     type,
+    handleScanAndSyncDrive,
+  ]);
+
+  // Auto-sync when returning to this browser tab or periodically every 25s while visible
+  useEffect(() => {
+    if (loading || catalogError) return;
+    if (!user?.email || !user?.uid) return;
+    if (boundSourceUrls.length === 0) return;
+
+    const triggerSilentSync = () => {
+      if (document.visibilityState === 'visible') {
+        void handleScanAndSyncDrive(driveAccessToken ?? undefined, true);
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        triggerSilentSync();
+      }
+    };
+
+    window.addEventListener('focus', triggerSilentSync);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    const intervalId = window.setInterval(triggerSilentSync, 25_000);
+
+    return () => {
+      window.removeEventListener('focus', triggerSilentSync);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.clearInterval(intervalId);
+    };
+  }, [
+    loading,
+    catalogError,
+    user?.email,
+    user?.uid,
+    boundSourceUrls,
+    driveAccessToken,
     handleScanAndSyncDrive,
   ]);
 

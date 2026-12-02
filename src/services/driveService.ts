@@ -39,9 +39,13 @@ export function extractDriveFileId(urlOrId: string): string | null {
 }
 
 async function fetchPublicDriveFolderViaProxy(folderId: string): Promise<DriveFileItem[]> {
-  const res = await fetch(`/api/drive/public-folder?folderId=${encodeURIComponent(folderId)}`, {
-    signal: AbortSignal.timeout(15000),
-  });
+  const res = await fetch(
+    `/api/drive/public-folder?folderId=${encodeURIComponent(folderId)}&_ts=${Date.now()}`,
+    {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(15000),
+    }
+  );
   if (!res.ok) {
     const payload = (await res.json().catch(() => ({}))) as { error?: string };
     const msg = payload.error || `Drive folder scan failed (${res.status}).`;
@@ -58,9 +62,11 @@ async function fetchPublicDriveFileViaProxy(
   fileId: string,
   mimeType?: string
 ): Promise<ArrayBuffer> {
-  const params = new URLSearchParams({ fileId });
+  const params = new URLSearchParams({ fileId, _ts: String(Date.now()) });
   if (mimeType) params.set('mimeType', mimeType);
-  const res = await fetch(`/api/drive/public-file?${params.toString()}`);
+  const res = await fetch(`/api/drive/public-file?${params.toString()}`, {
+    cache: 'no-store',
+  });
   if (!res.ok) {
     const payload = (await res.json().catch(() => ({}))) as { error?: string };
     const msg = payload.error || `Failed to download Drive file (${res.status}).`;
@@ -96,6 +102,7 @@ async function listSingleDriveFolderFiles(
       headers: {
         Authorization: `Bearer ${accessToken}`,
       },
+      cache: 'no-store',
       signal: AbortSignal.timeout(15000),
     });
 
