@@ -3323,6 +3323,7 @@ async function persistPackageEntitlements(params: {
   matchedFileName?: string;
   enrolledAt: number;
   alreadyClaimedByUser: boolean;
+  firestoreClaimPersisted?: boolean;
 }): Promise<VerifyAndEnrollResult> {
   const firestore = requireDb();
   const {
@@ -3338,7 +3339,34 @@ async function persistPackageEntitlements(params: {
     matchedFileName,
     enrolledAt,
     alreadyClaimedByUser,
+    firestoreClaimPersisted,
   } = params;
+
+  // Derive union of explicit IDs + bundleItems so nothing in the bundle is ever skipped
+  const includedCourseIds = Array.from(
+    new Set([
+      ...pkg.includedCourseIds,
+      ...pkg.bundleItems.filter((b) => b.type === 'course').map((b) => b.id),
+    ])
+  );
+  const includedQbIds = Array.from(
+    new Set([
+      ...pkg.includedQbIds,
+      ...pkg.bundleItems.filter((b) => b.type === 'qb').map((b) => b.id),
+    ])
+  );
+  const includedExamCourseIds = Array.from(
+    new Set([
+      ...pkg.includedExamCourseIds,
+      ...pkg.bundleItems.filter((b) => b.type === 'exam_course').map((b) => b.id),
+    ])
+  );
+  const includedExamIds = Array.from(
+    new Set([
+      ...pkg.includedExamIds,
+      ...pkg.bundleItems.filter((b) => b.type === 'exam').map((b) => b.id),
+    ])
+  );
 
   const enrollmentRecord: PackageEnrollmentRecord = {
     id: `${uid}_${pkg.id}`,
@@ -3354,33 +3382,60 @@ async function persistPackageEntitlements(params: {
     senderPhone,
     matchedAmount,
     matchedFileName,
-    includedCourseIds: pkg.includedCourseIds,
-    includedQbIds: pkg.includedQbIds,
-    includedExamCourseIds: pkg.includedExamCourseIds,
-    includedExamIds: pkg.includedExamIds,
+    includedCourseIds,
+    includedQbIds,
+    includedExamCourseIds,
+    includedExamIds,
     bundleItems: pkg.bundleItems,
     status: 'active',
     enrolledAt,
   };
 
+  // Ensure transactionClaims/{normalizedTransactionId} exists if server REST call couldn't create it
+  if (!firestoreClaimPersisted) {
+    try {
+      const claimRef = doc(firestore, 'transactionClaims', sanitizeDocId(normalizedTransactionId));
+      const existingClaim = await getDoc(claimRef);
+      if (!existingClaim.exists()) {
+        await setDoc(claimRef, {
+          normalizedTransactionId: sanitizeDocId(normalizedTransactionId),
+          transactionId,
+          claimedByUid: uid,
+          claimedByEmail: userEmail,
+          packageId: pkg.id,
+          packageTitle: pkg.title || pkg.id,
+          paymentMethod,
+          ...(typeof matchedAmount === 'number' ? { matchedAmount } : {}),
+          claimedAt: enrolledAt,
+        });
+      }
+    } catch {
+      // Non-fatal fallback; users/{uid}/sync/packageEntitlements & users/{uid}/courses still persist
+    }
+  }
+
   // Unlock courses & exam courses in user's existing permitted subcollections
   const batch = writeBatch(firestore);
   const bundleByKey = new Map(pkg.bundleItems.map((b) => [`${b.type}:${b.id}`, b]));
 
-  pkg.includedCourseIds.forEach((courseId) => {
+  includedCourseIds.forEach((courseId) => {
     const safeId = sanitizeDocId(courseId);
     if (!safeId) return;
     const itemMeta = bundleByKey.get(`course:${courseId}`);
+    const resolvedTitle = itemMeta?.title || courseId;
     batch.set(
       doc(firestore, 'users', uid, 'courses', safeId),
       {
         id: safeId,
-        title: itemMeta?.title || courseId,
-        courseKey: itemMeta?.courseKey || normalizeCourseKey(itemMeta?.title || courseId),
+        courseId: safeId,
+        title: resolvedTitle,
+        name: resolvedTitle,
+        courseKey: itemMeta?.courseKey || normalizeCourseKey(resolvedTitle),
         driveFileId: itemMeta?.driveFileId || null,
         isEnrolled: true,
         enrolledViaPackageId: pkg.id,
         transactionId: normalizedTransactionId,
+        createdAt: enrolledAt,
         enrolledAt,
         updatedAt: serverTimestamp(),
       },
@@ -3390,14 +3445,17 @@ async function persistPackageEntitlements(params: {
 
   // Collect all exam courses (directly selected OR parent of individually selected exams)
   const examCourseMetaMap = new Map<string, { title: string }>();
-  pkg.includedExamCourseIds.forEach((ecId) => {
+  includedExamCourseIds.forEach((ecId) => {
     const meta = bundleByKey.get(`exam_course:${ecId}`);
     examCourseMetaMap.set(ecId, { title: meta?.title || ecId });
   });
-  pkg.includedExamIds.forEach((exId) => {
+  includedExamIds.forEach((exId) => {
     const meta = bundleByKey.get(`exam:${exId}`);
     if (meta?.parentCourseId && !examCourseMetaMap.has(meta.parentCourseId)) {
-      examCourseMetaMap.set(meta.parentCourseId, { title: meta.parentCourseId });
+      const parentMeta = bundleByKey.get(`exam_course:${meta.parentCourseId}`);
+      examCourseMetaMap.set(meta.parentCourseId, {
+        title: parentMeta?.title || meta.parentCourseId,
+      });
     }
   });
 
@@ -3413,6 +3471,7 @@ async function persistPackageEntitlements(params: {
         isEnrolled: true,
         enrolledViaPackageId: pkg.id,
         transactionId: normalizedTransactionId,
+        enrolledAt,
         updatedAt: serverTimestamp(),
       },
       { merge: true }
@@ -3489,10 +3548,10 @@ async function persistPackageEntitlements(params: {
     enrollment: enrollmentRecord,
     alreadyEnrolled: alreadyClaimedByUser,
     unlockedCounts: {
-      courses: pkg.includedCourseIds.length,
-      qb: pkg.includedQbIds.length,
-      examCourses: pkg.includedExamCourseIds.length,
-      exams: pkg.includedExamIds.length,
+      courses: includedCourseIds.length,
+      qb: includedQbIds.length,
+      examCourses: includedExamCourseIds.length,
+      exams: includedExamIds.length,
     },
     matchedFileName,
     matchedAmount,
@@ -3562,6 +3621,7 @@ export async function verifyAndEnrollPackageWithTransaction(
     matchedFileName: payload.matchedRecord?.fileName,
     enrolledAt: payload.claim?.claimedAt || Date.now(),
     alreadyClaimedByUser: Boolean(payload.alreadyClaimedByUser),
+    firestoreClaimPersisted: true,
   });
 }
 
@@ -3587,6 +3647,7 @@ export async function enrollFreePackage(pkg: PackageItem): Promise<VerifyAndEnro
     error?: string;
     verified?: boolean;
     alreadyClaimedByUser?: boolean;
+    firestoreClaimPersisted?: boolean;
     claim?: {
       normalizedTransactionId: string;
       transactionId: string;
@@ -3611,6 +3672,7 @@ export async function enrollFreePackage(pkg: PackageItem): Promise<VerifyAndEnro
     matchedAmount: 0,
     enrolledAt: payload.claim.claimedAt || Date.now(),
     alreadyClaimedByUser: Boolean(payload.alreadyClaimedByUser),
+    firestoreClaimPersisted: Boolean(payload.firestoreClaimPersisted),
   });
 }
 

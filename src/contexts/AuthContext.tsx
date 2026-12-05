@@ -1,8 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import {
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -67,6 +69,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
+    getRedirectResult(auth)
+      .then((result) => {
+        if (!result) return;
+        const credential = GoogleAuthProvider.credentialFromResult(result);
+        if (credential?.accessToken) {
+          setDriveAccessToken(credential.accessToken);
+          writeStoredDriveToken(credential.accessToken);
+        }
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg) setAuthError(msg);
+      });
+
     const unsubscribe = onAuthStateChanged(
       auth,
       (nextUser) => {
@@ -97,6 +113,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     } catch (err) {
       const code = (err as { code?: string })?.code;
+      const isStandaloneWindow =
+        typeof window !== 'undefined' && window.self === window.top;
+      if (
+        isStandaloneWindow &&
+        (code === 'auth/popup-blocked' ||
+          code === 'auth/operation-not-supported-in-this-environment' ||
+          code === 'auth/cancelled-popup-request')
+      ) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectErr) {
+          setAuthError(
+            redirectErr instanceof Error
+              ? redirectErr.message
+              : 'Unable to sign in with Google.'
+          );
+          return;
+        }
+      }
       if (code === 'auth/popup-closed-by-user') {
         setAuthError('Sign-in was cancelled before completing Google authentication.');
       } else if (code === 'auth/popup-blocked') {

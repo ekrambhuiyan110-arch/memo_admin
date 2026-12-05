@@ -824,13 +824,29 @@ function parseNumericPriceText(raw: unknown): number | null {
   return null;
 }
 
+function isValidPackageIdParam(packageId: string): boolean {
+  return (
+    packageId.length >= 1 &&
+    packageId.length <= 120 &&
+    !/[\/\\?#]/.test(packageId) &&
+    !packageId.includes('..')
+  );
+}
+
 function isFreePriceTextServer(raw: unknown): boolean {
   const normalized = String(raw ?? '').trim().toLowerCase();
+  if (!normalized) return false;
+  const numericStripped = normalized
+    .replace(/[৳$,\s]/g, '')
+    .replace(/^(bdt|tk|taka)+/i, '')
+    .replace(/(tk|taka)+$/i, '');
   return (
     normalized === 'free' ||
-    normalized === '0' ||
-    normalized === '৳0' ||
-    normalized === '৳ 0'
+    normalized === 'free access' ||
+    normalized === 'ফ্রি' ||
+    numericStripped === '0' ||
+    numericStripped === '0.0' ||
+    numericStripped === '0.00'
   );
 }
 
@@ -989,7 +1005,7 @@ async function createServer() {
       res.status(400).json({ error: 'সঠিক Transaction ID লিখুন (৪ থেকে ৮০ অক্ষরের মধ্যে)।' });
       return;
     }
-    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(packageId)) {
+    if (!isValidPackageIdParam(packageId)) {
       res.status(400).json({ error: 'Invalid package selected.' });
       return;
     }
@@ -997,7 +1013,7 @@ async function createServer() {
     // Read authoritative Payment Config & Package doc from Firestore using the caller's verified token
     const [paymentConfigDoc, packageDoc] = await Promise.all([
       fetchFirestoreDocument('appConfig/payment', idToken),
-      fetchFirestoreDocument(`packages/${packageId}`, idToken),
+      fetchFirestoreDocument(`packages/${encodeURIComponent(packageId)}`, idToken),
     ]);
 
     if (!packageDoc.exists || !packageDoc.data) {
@@ -1243,12 +1259,15 @@ async function createServer() {
 
     const body = (req.body || {}) as Record<string, unknown>;
     const packageId = typeof body.packageId === 'string' ? body.packageId.trim() : '';
-    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(packageId)) {
+    if (!isValidPackageIdParam(packageId)) {
       res.status(400).json({ error: 'Invalid package selected.' });
       return;
     }
 
-    const packageDoc = await fetchFirestoreDocument(`packages/${packageId}`, idToken);
+    const packageDoc = await fetchFirestoreDocument(
+      `packages/${encodeURIComponent(packageId)}`,
+      idToken
+    );
     if (!packageDoc.exists || !packageDoc.data) {
       res.status(404).json({ error: 'প্যাকেজটি পাওয়া যায়নি।' });
       return;
@@ -1265,13 +1284,15 @@ async function createServer() {
     }
 
     const packageTitle = String(packageDoc.data.title ?? packageId);
+    const pkgHash = crypto.createHash('sha1').update(packageId).digest('hex').slice(0, 8).toUpperCase();
     const cleanPkgPart =
       packageId
         .toUpperCase()
         .replace(/[^A-Z0-9_-]/g, '_')
-        .slice(0, 36) || 'PKG';
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 24) || 'PKG';
     const cleanUidPart = verifiedUser.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 20) || 'USER';
-    const freeClaimId = `FREE_${cleanPkgPart}_${cleanUidPart}`;
+    const freeClaimId = `FREE_${cleanPkgPart}_${pkgHash}_${cleanUidPart}`;
 
     try {
       const outcome = await withClaimsLock(async () => {
@@ -1309,9 +1330,12 @@ async function createServer() {
               : existingLocal?.claimedAt || Date.now(),
         };
 
+        let firestoreClaimPersisted = Boolean(remoteClaimDoc.exists);
         if (!remoteClaimDoc.exists) {
           const firestoreResult = await createTransactionClaimInFirestore(claimRecord, idToken);
-          if (firestoreResult === 'already_exists') {
+          if (firestoreResult === 'created') {
+            firestoreClaimPersisted = true;
+          } else if (firestoreResult === 'already_exists') {
             const recheck = await fetchFirestoreDocument(
               `transactionClaims/${freeClaimId}`,
               idToken
@@ -1325,6 +1349,7 @@ async function createServer() {
                 error: 'Free claim identifier conflict.',
               };
             }
+            firestoreClaimPersisted = true;
           }
         }
 
@@ -1335,6 +1360,7 @@ async function createServer() {
           status: 200 as const,
           alreadyClaimedByUser: Boolean(remoteClaimDoc.exists || existingLocal),
           claim: claimRecord,
+          firestoreClaimPersisted,
         };
       });
 
@@ -1347,6 +1373,7 @@ async function createServer() {
         verified: true,
         alreadyClaimedByUser: outcome.alreadyClaimedByUser,
         claim: outcome.claim,
+        firestoreClaimPersisted: outcome.firestoreClaimPersisted,
       });
     } catch (err) {
       const message =

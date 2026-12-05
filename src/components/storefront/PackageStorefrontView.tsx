@@ -957,80 +957,131 @@ export function PackageStorefrontView({
 
                 {/* Confirmed / Enrolled State OR Payment Form */}
                 {justVerified || selectedEnrollment ? (
-                  <div className="rounded-xl border border-emerald-200 bg-white p-6 dark:border-emerald-900/60 dark:bg-zinc-900">
-                    <div className="flex items-start gap-3">
-                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400">
-                        <CheckCircle2 className="h-5 w-5" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <h2 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
-                          Enrollment Confirmed & Unlocked!
-                        </h2>
-                        <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-                          এই প্যাকেজের সব কোর্স/কুইজ/এক্সাম আপনার Gmail ({user?.email}) এর সাথে যুক্ত হয়েছে। Memorizer অ্যাপ ওপেন করে সিঙ্ক করলেই কন্টেন্ট আনলক পাবেন।
-                        </p>
+                  (() => {
+                    const totalCourseCount = selectedPackage.includedCourseIds.length;
+                    const totalQbCount = selectedPackage.includedQbIds.length;
+                    const totalExamCount = getAccurateExamCount(selectedPackage);
+                    const totalBundleCount = totalCourseCount + totalQbCount + totalExamCount;
+                    const isFreePkg = isFreePackagePrice(selectedPackage.priceText);
 
-                        <div className="mt-4 grid grid-cols-1 gap-2 rounded-lg border border-zinc-200 bg-zinc-50 p-3.5 text-xs sm:grid-cols-2 dark:border-zinc-800 dark:bg-zinc-950">
-                          <div>
-                            <span className="text-[10px] uppercase tracking-wider text-zinc-500">
-                              Package
-                            </span>
-                            <p className="font-medium text-zinc-900 dark:text-zinc-100">
-                              {selectedPackage.title}
-                            </p>
+                    return (
+                      <div className="rounded-xl border border-emerald-200 bg-white p-6 dark:border-emerald-900/60 dark:bg-zinc-900">
+                        <div className="flex items-start gap-3">
+                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400">
+                            <CheckCircle2 className="h-5 w-5" />
                           </div>
-                          <div>
-                            <span className="text-[10px] uppercase tracking-wider text-zinc-500">
-                              Matched Transaction ID
-                            </span>
-                            <p className="font-mono font-semibold text-zinc-900 dark:text-zinc-100">
-                              {justVerified?.enrollment.transactionId ||
-                                selectedEnrollment?.transactionId}
+                          <div className="min-w-0 flex-1">
+                            <h2 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                              Enrollment Confirmed & Unlocked!
+                            </h2>
+                            <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+                              এই প্যাকেজের সব কোর্স/কুইজ/এক্সাম আপনার Gmail ({user?.email}) এর সাথে যুক্ত হয়েছে। Memorizer অ্যাপ ওপেন করে সিঙ্ক করলেই কন্টেন্ট আনলক পাবেন।
                             </p>
-                          </div>
-                          <div>
-                            <span className="text-[10px] uppercase tracking-wider text-zinc-500">
-                              Bound Gmail
-                            </span>
-                            <p className="truncate font-mono text-zinc-800 dark:text-zinc-200">
-                              {justVerified?.enrollment.userEmail ||
-                                selectedEnrollment?.userEmail ||
-                                user?.email}
-                            </p>
-                          </div>
-                          <div>
-                            <span className="text-[10px] uppercase tracking-wider text-zinc-500">
-                              Payment Method
-                            </span>
-                            <p className="font-medium text-zinc-800 dark:text-zinc-200">
-                              {justVerified?.enrollment.paymentMethod ||
-                                selectedEnrollment?.paymentMethod}
-                            </p>
+
+                            {isFreePkg && (
+                              totalBundleCount > 0 ? (
+                                <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300">
+                                  Synced Bundle Access:{' '}
+                                  <span className="font-mono font-semibold">
+                                    {totalCourseCount} Course{totalCourseCount === 1 ? '' : 's'} ·{' '}
+                                    {totalQbCount} QB · {totalExamCount} Exam
+                                    {totalExamCount === 1 ? '' : 's'}
+                                  </span>
+                                </div>
+                              ) : (
+                                <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+                                  এই Free প্যাকেজে অ্যাডমিন প্যানেল থেকে এখনো কোনো Course, QB বা Exam লিংক করা হয়নি। অ্যাডমিন প্যানেলে গিয়ে প্যাকেজটিতে কোর্স সিলেক্ট করে সেভ করুন এবং তারপর নিচের &ldquo;Re-sync Bundle Access to App&rdquo; বাটনে ক্লিক করুন।
+                                </div>
+                              )
+                            )}
+
+                            {verifyError && (
+                              <div
+                                role="alert"
+                                className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:border-red-900/70 dark:bg-red-950/50 dark:text-red-300"
+                              >
+                                {verifyError}
+                              </div>
+                            )}
+
+                            <div className="mt-4 grid grid-cols-1 gap-2 rounded-lg border border-zinc-200 bg-zinc-50 p-3.5 text-xs sm:grid-cols-2 dark:border-zinc-800 dark:bg-zinc-950">
+                              <div>
+                                <span className="text-[10px] uppercase tracking-wider text-zinc-500">
+                                  Package
+                                </span>
+                                <p className="font-medium text-zinc-900 dark:text-zinc-100">
+                                  {selectedPackage.title}
+                                </p>
+                              </div>
+                              <div>
+                                <span className="text-[10px] uppercase tracking-wider text-zinc-500">
+                                  Matched Transaction ID
+                                </span>
+                                <p className="font-mono font-semibold text-zinc-900 dark:text-zinc-100">
+                                  {justVerified?.enrollment.transactionId ||
+                                    selectedEnrollment?.transactionId}
+                                </p>
+                              </div>
+                              <div>
+                                <span className="text-[10px] uppercase tracking-wider text-zinc-500">
+                                  Bound Gmail
+                                </span>
+                                <p className="truncate font-mono text-zinc-800 dark:text-zinc-200">
+                                  {justVerified?.enrollment.userEmail ||
+                                    selectedEnrollment?.userEmail ||
+                                    user?.email}
+                                </p>
+                              </div>
+                              <div>
+                                <span className="text-[10px] uppercase tracking-wider text-zinc-500">
+                                  Payment Method
+                                </span>
+                                <p className="font-medium text-zinc-800 dark:text-zinc-200">
+                                  {justVerified?.enrollment.paymentMethod ||
+                                    selectedEnrollment?.paymentMethod}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="mt-4 flex flex-wrap gap-2">
+                              {isFreePkg && (
+                                <button
+                                  type="button"
+                                  disabled={activatingFree}
+                                  onClick={() => handleActivateFreePackage(selectedPackage)}
+                                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-3 text-xs font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-60 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950"
+                                >
+                                  <RefreshCw
+                                    className={`h-3.5 w-3.5 ${activatingFree ? 'animate-spin' : ''}`}
+                                  />
+                                  {activatingFree
+                                    ? 'Re-syncing Bundle...'
+                                    : 'Re-sync Bundle Access to App'}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTab('enrollments');
+                                  setSelectedPackageId(null);
+                                }}
+                                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 text-xs font-medium text-white hover:bg-emerald-700"
+                              >
+                                View My Enrollments
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleBackToCatalog}
+                                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                              >
+                                Browse Other Packages
+                              </button>
+                            </div>
                           </div>
                         </div>
-
-                        <div className="mt-4 flex flex-wrap gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setTab('enrollments');
-                              setSelectedPackageId(null);
-                            }}
-                            className="inline-flex h-8 items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 text-xs font-medium text-white hover:bg-emerald-700"
-                          >
-                            View My Enrollments
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleBackToCatalog}
-                            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
-                          >
-                            Browse Other Packages
-                          </button>
-                        </div>
                       </div>
-                    </div>
-                  </div>
+                    );
+                  })()
                 ) : isFreePackagePrice(selectedPackage.priceText) ? (
                   <div className="rounded-xl border border-emerald-200 bg-white p-6 dark:border-emerald-900/60 dark:bg-zinc-900">
                     <div className="flex items-start gap-3">
@@ -1048,12 +1099,12 @@ export function PackageStorefrontView({
                           এটি একটি ফ্রি প্যাকেজ (<span className="font-mono">Free</span>)। নিচের বাটনে ক্লিক করে আপনার Gmail অ্যাকাউন্টে প্যাকেজটি অ্যাক্টিভ করুন—অ্যাপে গিয়ে সিঙ্ক করলেই এর কোর্স, প্রশ্নব্যাংক ও এক্সামগুলো আনলক হয়ে যাবে।
                         </p>
 
-                        {verifyError && (
+                        {(verifyError || authError) && (
                           <div
                             role="alert"
                             className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:border-red-900/70 dark:bg-red-950/50 dark:text-red-300"
                           >
-                            {verifyError}
+                            {verifyError || authError}
                           </div>
                         )}
 

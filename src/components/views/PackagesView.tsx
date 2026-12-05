@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
 import * as XLSX from 'xlsx';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   BookOpen,
@@ -138,12 +139,20 @@ export function resolvePreviewImageUrl(rawUrl: string): string {
 }
 
 export function isFreePackagePrice(raw: string): boolean {
-  const normalized = raw.trim().toLowerCase();
+  const compact = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[৳$]/g, '')
+    .replace(/\b(bdt|tk|taka)\b/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
   return (
-    normalized === 'free' ||
-    normalized === '0' ||
-    normalized === '৳0' ||
-    normalized === '৳ 0'
+    compact === 'free' ||
+    compact === 'free access' ||
+    compact === 'ফ্রি' ||
+    compact === '0' ||
+    compact === '0.0' ||
+    compact === '0.00'
   );
 }
 
@@ -1201,6 +1210,44 @@ export function PackagesView({
               </div>
             )}
 
+          {!loading &&
+            (() => {
+              const incompleteFreePkg = sortedPackages.find(
+                (p) =>
+                  p.isActive &&
+                  isFreePackagePrice(p.priceText) &&
+                  p.includedCourseIds.length +
+                    p.includedQbIds.length +
+                    p.includedExamCourseIds.length +
+                    p.includedExamIds.length ===
+                    0
+              );
+              if (!incompleteFreePkg) return null;
+              return (
+                <div className="flex flex-col gap-2.5 rounded-lg border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between dark:border-amber-900/60 dark:bg-amber-950/30">
+                  <div className="flex min-w-0 items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-amber-950 dark:text-amber-100">
+                        Free Package &ldquo;{incompleteFreePkg.title || incompleteFreePkg.id}&rdquo; has 0 linked courses
+                      </p>
+                      <p className="text-[11px] text-amber-800 dark:text-amber-300">
+                        এই ফ্রি প্যাকেজে এখনো কোনো Course, Question Bank বা Exam সিলেক্ট করা হয়নি—তাই Free Access দিলেও অ্যাপে কোনো কোর্স আনলক হবে না। Edit করে অন্তত ১টি কোর্স সিলেক্ট করুন।
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openEditModal(incompleteFreePkg)}
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-amber-600 px-3 text-xs font-medium text-white hover:bg-amber-700 whitespace-nowrap"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    Link Courses Now
+                  </button>
+                </div>
+              );
+            })()}
+
           <div className="flex flex-col gap-2.5 rounded-lg border border-zinc-200 bg-white p-3 lg:flex-row lg:items-center lg:justify-between dark:border-zinc-800 dark:bg-zinc-900">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:flex-1">
               <div className="relative flex-1 sm:max-w-xs">
@@ -1380,11 +1427,18 @@ export function PackagesView({
                           </td>
 
                           <td className={EXCEL_TD}>
-                            <p className="max-w-[290px] truncate text-xs text-zinc-800 dark:text-zinc-200">
-                              {courseCount + qbCount + examCount > 0
-                                ? `${courseCount} Courses · ${qbCount} QB · ${examCount} Exams`
-                                : pkg.features.join(' · ') || 'No items linked yet'}
-                            </p>
+                            {isFreePackagePrice(pkg.priceText) &&
+                            courseCount + qbCount + examCount === 0 ? (
+                              <p className="max-w-[290px] truncate text-xs font-medium text-amber-700 dark:text-amber-300">
+                                0 items linked — select Courses/QB/Exams
+                              </p>
+                            ) : (
+                              <p className="max-w-[290px] truncate text-xs text-zinc-800 dark:text-zinc-200">
+                                {courseCount + qbCount + examCount > 0
+                                  ? `${courseCount} Courses · ${qbCount} QB · ${examCount} Exams`
+                                  : pkg.features.join(' · ') || 'No items linked yet'}
+                              </p>
+                            )}
                             <p className="mt-0.5 max-w-[290px] truncate font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
                               {pkg.actionUrl
                                 ? pkg.actionUrl
@@ -2130,6 +2184,20 @@ export function PackagesView({
                       </button>
                     )}
                   </div>
+
+                  {isFreePackagePrice(form.priceText) &&
+                    form.includedCourseIds.length +
+                      form.includedQbIds.length +
+                      form.includedExamCourseIds.length +
+                      form.includedExamIds.length ===
+                      0 && (
+                      <div className="mt-2 flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                        <span>
+                          ফ্রি প্যাকেজে এখনো কোনো Course, QB বা Exam সিলেক্ট করা হয়নি। নিচের লিস্ট থেকে কমপক্ষে ১টি কোর্স/QB/এক্সাম টিক দিয়ে সেভ না করলে অ্যাপে কোনো কোর্স আনলক হবে না।
+                        </span>
+                      </div>
+                    )}
 
                   {/* Combo Picker Sub-tabs + Search */}
                   <div className="mt-2.5 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
