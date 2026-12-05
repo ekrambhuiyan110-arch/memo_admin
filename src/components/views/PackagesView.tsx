@@ -639,7 +639,7 @@ export function PackagesView({
       ctaLabel: 'Free Access',
       description:
         'অ্যাপে নতুন যুক্ত হওয়া শিক্ষার্থীদের জন্য ফ্রি স্টার্টার প্যাকেজ — এখান থেকে বাছাইকৃত কোর্স, QB ও এক্সাম আনলক থাকবে।',
-      actionUrl: buildWebsiteEnrollUrl('free_starter'),
+      actionUrl: '',
       displayOrder: 1,
       isActive: true,
     });
@@ -701,7 +701,7 @@ export function PackagesView({
       ...pkg,
       id: nextId,
       title: pkg.title ? `${pkg.title} (Copy)` : '',
-      actionUrl: buildWebsiteEnrollUrl(nextId),
+      actionUrl: isFreePackagePrice(pkg.priceText) ? '' : buildWebsiteEnrollUrl(nextId),
       displayOrder: maxOrder + 1,
       isActive: false,
     });
@@ -775,7 +775,10 @@ export function PackagesView({
       }
     }
 
-    const finalActionUrl = form.actionUrl.trim() || buildWebsiteEnrollUrl(finalId);
+    const isFreePkg = isFreePackagePrice(form.priceText);
+    const finalActionUrl = isFreePkg
+      ? form.actionUrl.trim()
+      : form.actionUrl.trim() || buildWebsiteEnrollUrl(finalId);
     if (finalActionUrl && !isSafeHttpUrl(finalActionUrl)) {
       showToast('Invalid action URL', 'error', 'Action URL must start with https:// or http://.');
       return;
@@ -1383,7 +1386,11 @@ export function PackagesView({
                                 : pkg.features.join(' · ') || 'No items linked yet'}
                             </p>
                             <p className="mt-0.5 max-w-[290px] truncate font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
-                              {pkg.actionUrl ? pkg.actionUrl : `Route: ${pkg.targetRoute}`}
+                              {pkg.actionUrl
+                                ? pkg.actionUrl
+                                : isFreePackagePrice(pkg.priceText)
+                                  ? `Direct In-App Free Access · Route: ${pkg.targetRoute}`
+                                  : `Route: ${pkg.targetRoute}`}
                             </p>
                           </td>
 
@@ -2013,7 +2020,7 @@ export function PackagesView({
                           ...prev,
                           id: nextId,
                           actionUrl:
-                            !editingId && !actionUrlTouched
+                            !editingId && !actionUrlTouched && !isFreePackagePrice(prev.priceText)
                               ? buildWebsiteEnrollUrl(nextId)
                               : prev.actionUrl,
                         }));
@@ -2070,7 +2077,10 @@ export function PackagesView({
                           title,
                           id: !editingId && !idTouched ? slug : prev.id,
                           actionUrl:
-                            !editingId && !idTouched && !actionUrlTouched
+                            !editingId &&
+                            !idTouched &&
+                            !actionUrlTouched &&
+                            !isFreePackagePrice(prev.priceText)
                               ? buildWebsiteEnrollUrl(slug)
                               : prev.actionUrl,
                         }));
@@ -2322,6 +2332,7 @@ export function PackagesView({
                               !prev.ctaLabel || prev.ctaLabel === 'Enroll Now'
                                 ? 'Free Access'
                                 : prev.ctaLabel,
+                            actionUrl: !actionUrlTouched ? '' : prev.actionUrl,
                           }))
                         }
                         className="text-[10px] font-semibold text-emerald-600 hover:underline dark:text-emerald-400"
@@ -2493,22 +2504,38 @@ export function PackagesView({
                   <div>
                     <div className="flex items-center justify-between gap-2">
                       <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
-                        Enroll Action URL (opens Website Checkout)
+                        {isFreePackagePrice(form.priceText)
+                          ? 'Enroll Action URL (Optional — empty opens in-app)'
+                          : 'Enroll Action URL (opens Website Checkout)'}
                       </label>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const targetId = form.id || slugifyPackageId(form.title || 'package');
-                          setActionUrlTouched(true);
-                          setForm((prev) => ({
-                            ...prev,
-                            actionUrl: buildWebsiteEnrollUrl(targetId),
-                          }));
-                        }}
-                        className="text-[10px] font-medium text-indigo-600 hover:underline dark:text-indigo-400"
-                      >
-                        Use Website URL
-                      </button>
+                      <div className="flex items-center gap-2">
+                        {form.actionUrl.trim() && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActionUrlTouched(true);
+                              setForm((prev) => ({ ...prev, actionUrl: '' }));
+                            }}
+                            className="text-[10px] font-medium text-zinc-500 hover:underline dark:text-zinc-400"
+                          >
+                            Clear URL
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const targetId = form.id || slugifyPackageId(form.title || 'package');
+                            setActionUrlTouched(true);
+                            setForm((prev) => ({
+                              ...prev,
+                              actionUrl: buildWebsiteEnrollUrl(targetId),
+                            }));
+                          }}
+                          className="text-[10px] font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                        >
+                          Use Website URL
+                        </button>
+                      </div>
                     </div>
                     <input
                       type="url"
@@ -2517,9 +2544,18 @@ export function PackagesView({
                         setActionUrlTouched(true);
                         setForm({ ...form, actionUrl: e.target.value });
                       }}
-                      placeholder={buildWebsiteEnrollUrl(form.id || 'package')}
+                      placeholder={
+                        isFreePackagePrice(form.priceText)
+                          ? 'Leave empty for direct in-app Free access'
+                          : buildWebsiteEnrollUrl(form.id || 'package')
+                      }
                       className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                     />
+                    {isFreePackagePrice(form.priceText) && (
+                      <p className="mt-1 text-[10px] text-emerald-700 dark:text-emerald-400">
+                        ফ্রি প্যাকেজে URL খালি রাখলে অ্যাপ সরাসরি ব্রাউজারে না পাঠিয়ে অ্যাপের ভেতরেই খুলবে।
+                      </p>
+                    )}
                   </div>
 
                   <div>
@@ -2674,7 +2710,10 @@ export function PackagesView({
 
                         <div className="mt-3.5 flex items-center justify-between gap-2">
                           <span className="font-mono text-[10px] text-white/75">
-                            #{form.displayOrder} · Website Checkout
+                            #{form.displayOrder} ·{' '}
+                            {isFreePackagePrice(form.priceText) && !form.actionUrl.trim()
+                              ? 'Direct In-App Free'
+                              : 'Website Checkout'}
                           </span>
                           <span className="inline-flex items-center gap-1 rounded-md bg-white px-3 py-1.5 text-xs font-semibold text-zinc-900 shadow-xs">
                             {form.ctaLabel || 'Enroll Now'}

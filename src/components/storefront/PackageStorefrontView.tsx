@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import QRCode from 'qrcode';
 import {
   ArrowLeft,
@@ -26,6 +26,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import {
+  enrollFreePackage,
   fetchPackages,
   fetchPaymentConfig,
   fetchUserEnrolledPackages,
@@ -169,11 +170,13 @@ export function PackageStorefrontView({
   const [senderPhone, setSenderPhone] = useState('');
   const [transactionId, setTransactionId] = useState('');
   const [verifying, setVerifying] = useState(false);
+  const [activatingFree, setActivatingFree] = useState(false);
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const [justVerified, setJustVerified] = useState<VerifyAndEnrollResult | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [fallbackQrDataUrl, setFallbackQrDataUrl] = useState<string>('');
   const [qrImgFailed, setQrImgFailed] = useState(false);
+  const autoActivatedPkgIdsRef = useRef<Set<string>>(new Set());
 
   const loadStorefrontData = useCallback(async () => {
     setLoadingData(true);
@@ -381,6 +384,70 @@ export function PackageStorefrontView({
       setVerifying(false);
     }
   };
+
+  const handleActivateFreePackage = useCallback(
+    async (pkgOverride?: PackageItem) => {
+      const targetPkg = pkgOverride || selectedPackage;
+      if (!targetPkg) return;
+      if (!user) {
+        await signInWithGoogle();
+        return;
+      }
+
+      setVerifyError(null);
+      setActivatingFree(true);
+      try {
+        const result = await enrollFreePackage(targetPkg);
+        setJustVerified(result);
+        setEnrollments((prev) => [
+          result.enrollment,
+          ...prev.filter((item) => item.packageId !== result.enrollment.packageId),
+        ]);
+        showToast(
+          'Free Package Activated!',
+          'success',
+          `${targetPkg.title} unlocked for ${user.email}`
+        );
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'ফ্রি প্যাকেজ অ্যাক্টিভ করা যায়নি।';
+        setVerifyError(message);
+        showToast('Activation failed', 'error', message);
+      } finally {
+        setActivatingFree(false);
+      }
+    },
+    [selectedPackage, user, signInWithGoogle, showToast]
+  );
+
+  useEffect(() => {
+    if (
+      authLoading ||
+      loadingData ||
+      !user ||
+      !selectedPackage ||
+      !isFreePackagePrice(selectedPackage.priceText) ||
+      selectedEnrollment ||
+      activatingFree ||
+      justVerified
+    ) {
+      return;
+    }
+    if (autoActivatedPkgIdsRef.current.has(selectedPackage.id)) {
+      return;
+    }
+    autoActivatedPkgIdsRef.current.add(selectedPackage.id);
+    void handleActivateFreePackage(selectedPackage);
+  }, [
+    authLoading,
+    loadingData,
+    user,
+    selectedPackage,
+    selectedEnrollment,
+    activatingFree,
+    justVerified,
+    handleActivateFreePackage,
+  ]);
 
   const customQrUrl = paymentConfig.qrCodeImageUrl.trim()
     ? resolvePreviewImageUrl(paymentConfig.qrCodeImageUrl)
@@ -975,19 +1042,45 @@ export function PackageStorefrontView({
                           Free Starter Package
                         </span>
                         <h2 className="mt-0.5 font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
-                          কোনো পেমেন্ট বা Transaction ID লাগবে না
+                          বিনামূল্যে অ্যাক্টিভ করুন (কোনো পেমেন্ট বা TrxID লাগবে না)
                         </h2>
                         <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-                          এটি একটি ফ্রি স্টার্টার প্যাকেজ (<span className="font-mono">Free</span>)। Memorizer Android অ্যাপে লগইন করলেই এই প্যাকেজের নির্দিষ্ট কোর্স, প্রশ্নব্যাংক ও এক্সামগুলো নতুন ইউজারদের জন্য স্বয়ংক্রিয়ভাবে আনলক থাকবে।
+                          এটি একটি ফ্রি প্যাকেজ (<span className="font-mono">Free</span>)। নিচের বাটনে ক্লিক করে আপনার Gmail অ্যাকাউন্টে প্যাকেজটি অ্যাক্টিভ করুন—অ্যাপে গিয়ে সিঙ্ক করলেই এর কোর্স, প্রশ্নব্যাংক ও এক্সামগুলো আনলক হয়ে যাবে।
                         </p>
-                        <button
-                          type="button"
-                          onClick={handleBackToCatalog}
-                          className="mt-4 inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
-                        >
-                          <ArrowLeft className="h-3.5 w-3.5" />
-                          Browse Paid Bundles
-                        </button>
+
+                        {verifyError && (
+                          <div
+                            role="alert"
+                            className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:border-red-900/70 dark:bg-red-950/50 dark:text-red-300"
+                          >
+                            {verifyError}
+                          </div>
+                        )}
+
+                        <div className="mt-4 flex flex-wrap items-center gap-2.5">
+                          <button
+                            type="button"
+                            disabled={activatingFree}
+                            onClick={() => handleActivateFreePackage(selectedPackage)}
+                            className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60"
+                          >
+                            <CheckCircle2 className="h-4 w-4" />
+                            {!user
+                              ? 'Sign in with Gmail & Activate Free Package'
+                              : activatingFree
+                                ? 'Activating Free Package...'
+                                : 'Activate Free Package Now'}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={handleBackToCatalog}
+                            className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                          >
+                            <ArrowLeft className="h-3.5 w-3.5" />
+                            Browse All Packages
+                          </button>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -1385,10 +1478,15 @@ export function PackageStorefrontView({
                           className={`mt-4 flex h-9 w-full items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors ${
                             enrolled
                               ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300'
-                              : 'bg-indigo-600 text-white hover:bg-indigo-700'
+                              : isFreePackagePrice(pkg.priceText)
+                                ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                                : 'bg-indigo-600 text-white hover:bg-indigo-700'
                           }`}
                         >
-                          {enrolled ? 'Enrolled · View Details' : pkg.ctaLabel || 'Enroll Now'}
+                          {enrolled
+                            ? 'Enrolled · View Details'
+                            : pkg.ctaLabel ||
+                              (isFreePackagePrice(pkg.priceText) ? 'Activate Free' : 'Enroll Now')}
                         </button>
                       </div>
                     </article>

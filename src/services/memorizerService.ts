@@ -3310,6 +3310,195 @@ export interface VerifyAndEnrollResult {
   matchedAmount?: number;
 }
 
+async function persistPackageEntitlements(params: {
+  pkg: PackageItem;
+  uid: string;
+  userEmail: string;
+  userName: string;
+  transactionId: string;
+  normalizedTransactionId: string;
+  paymentMethod: string;
+  senderPhone?: string;
+  matchedAmount?: number;
+  matchedFileName?: string;
+  enrolledAt: number;
+  alreadyClaimedByUser: boolean;
+}): Promise<VerifyAndEnrollResult> {
+  const firestore = requireDb();
+  const {
+    pkg,
+    uid,
+    userEmail,
+    userName,
+    transactionId,
+    normalizedTransactionId,
+    paymentMethod,
+    senderPhone,
+    matchedAmount,
+    matchedFileName,
+    enrolledAt,
+    alreadyClaimedByUser,
+  } = params;
+
+  const enrollmentRecord: PackageEnrollmentRecord = {
+    id: `${uid}_${pkg.id}`,
+    packageId: pkg.id,
+    packageTitle: pkg.title || pkg.id,
+    priceText: pkg.priceText,
+    userId: uid,
+    userEmail,
+    userName,
+    transactionId,
+    normalizedTransactionId,
+    paymentMethod,
+    senderPhone,
+    matchedAmount,
+    matchedFileName,
+    includedCourseIds: pkg.includedCourseIds,
+    includedQbIds: pkg.includedQbIds,
+    includedExamCourseIds: pkg.includedExamCourseIds,
+    includedExamIds: pkg.includedExamIds,
+    bundleItems: pkg.bundleItems,
+    status: 'active',
+    enrolledAt,
+  };
+
+  // Unlock courses & exam courses in user's existing permitted subcollections
+  const batch = writeBatch(firestore);
+  const bundleByKey = new Map(pkg.bundleItems.map((b) => [`${b.type}:${b.id}`, b]));
+
+  pkg.includedCourseIds.forEach((courseId) => {
+    const safeId = sanitizeDocId(courseId);
+    if (!safeId) return;
+    const itemMeta = bundleByKey.get(`course:${courseId}`);
+    batch.set(
+      doc(firestore, 'users', uid, 'courses', safeId),
+      {
+        id: safeId,
+        title: itemMeta?.title || courseId,
+        courseKey: itemMeta?.courseKey || normalizeCourseKey(itemMeta?.title || courseId),
+        driveFileId: itemMeta?.driveFileId || null,
+        isEnrolled: true,
+        enrolledViaPackageId: pkg.id,
+        transactionId: normalizedTransactionId,
+        enrolledAt,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  });
+
+  // Collect all exam courses (directly selected OR parent of individually selected exams)
+  const examCourseMetaMap = new Map<string, { title: string }>();
+  pkg.includedExamCourseIds.forEach((ecId) => {
+    const meta = bundleByKey.get(`exam_course:${ecId}`);
+    examCourseMetaMap.set(ecId, { title: meta?.title || ecId });
+  });
+  pkg.includedExamIds.forEach((exId) => {
+    const meta = bundleByKey.get(`exam:${exId}`);
+    if (meta?.parentCourseId && !examCourseMetaMap.has(meta.parentCourseId)) {
+      examCourseMetaMap.set(meta.parentCourseId, { title: meta.parentCourseId });
+    }
+  });
+
+  examCourseMetaMap.forEach((meta, ecId) => {
+    const safeEcId = sanitizeDocId(ecId);
+    if (!safeEcId) return;
+    batch.set(
+      doc(firestore, 'users', uid, 'examEnrollments', safeEcId),
+      {
+        id: safeEcId,
+        courseId: safeEcId,
+        title: meta.title,
+        isEnrolled: true,
+        enrolledViaPackageId: pkg.id,
+        transactionId: normalizedTransactionId,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  });
+
+  // Consolidate all entitlements into users/{uid}/sync/packageEntitlements (always writable by owner)
+  const existingUserEnrollments = await fetchUserEnrolledPackages(uid).catch(() => []);
+  const mergedEnrollments = [
+    enrollmentRecord,
+    ...existingUserEnrollments.filter((e) => e.packageId !== pkg.id),
+  ];
+
+  const unlockedCourseIds = Array.from(
+    new Set(mergedEnrollments.flatMap((e) => e.includedCourseIds))
+  );
+  const unlockedQbIds = Array.from(new Set(mergedEnrollments.flatMap((e) => e.includedQbIds)));
+  const unlockedExamCourseIds = Array.from(
+    new Set(mergedEnrollments.flatMap((e) => e.includedExamCourseIds))
+  );
+  const unlockedExamIds = Array.from(new Set(mergedEnrollments.flatMap((e) => e.includedExamIds)));
+
+  const entitlementsSummaryPayload = {
+    userId: uid,
+    userEmail,
+    lastVerifiedTransactionId: normalizedTransactionId,
+    activePackageIds: mergedEnrollments.map((e) => e.packageId),
+    unlockedCourseIds,
+    unlockedQbIds,
+    unlockedExamCourseIds,
+    unlockedExamIds,
+    enrollments: mergedEnrollments,
+    updatedAt: enrolledAt,
+  };
+
+  batch.set(
+    doc(firestore, 'users', uid, 'sync', 'packageEntitlements'),
+    entitlementsSummaryPayload,
+    { merge: true }
+  );
+
+  await batch.commit();
+
+  // Persist packageEntitlements/summary, enrolledPackages & packageEnrollments
+  try {
+    await Promise.allSettled([
+      setDoc(
+        doc(firestore, 'users', uid, 'packageEntitlements', 'summary'),
+        entitlementsSummaryPayload,
+        { merge: true }
+      ),
+      setDoc(
+        doc(firestore, 'users', uid, 'enrolledPackages', sanitizeDocId(pkg.id)),
+        {
+          ...enrollmentRecord,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      ),
+      setDoc(
+        doc(firestore, 'packageEnrollments', sanitizeDocId(`${uid}_${pkg.id}`)),
+        {
+          ...enrollmentRecord,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      ),
+    ]);
+  } catch {
+    // Non-fatal if rule check blocks any secondary document
+  }
+
+  return {
+    enrollment: enrollmentRecord,
+    alreadyEnrolled: alreadyClaimedByUser,
+    unlockedCounts: {
+      courses: pkg.includedCourseIds.length,
+      qb: pkg.includedQbIds.length,
+      examCourses: pkg.includedExamCourseIds.length,
+      exams: pkg.includedExamIds.length,
+    },
+    matchedFileName,
+    matchedAmount,
+  };
+}
+
 export async function verifyAndEnrollPackageWithTransaction(
   input: VerifyAndEnrollInput
 ): Promise<VerifyAndEnrollResult> {
@@ -3358,170 +3547,71 @@ export async function verifyAndEnrollPackageWithTransaction(
     throw new Error(payload.error || 'Transaction ID যাচাই করা যায়নি।');
   }
 
-  const firestore = requireDb();
-  const nowMs = payload.claim?.claimedAt || Date.now();
-  const normalizedTrx = payload.claim?.normalizedTransactionId || trimmedTrx.toUpperCase();
-  const uid = currentUser.uid;
   const userEmail = currentUser.email;
   const userName = currentUser.displayName || userEmail.split('@')[0] || 'Learner';
-
-  const enrollmentRecord: PackageEnrollmentRecord = {
-    id: `${uid}_${input.pkg.id}`,
-    packageId: input.pkg.id,
-    packageTitle: input.pkg.title || input.pkg.id,
-    priceText: input.pkg.priceText,
-    userId: uid,
+  return persistPackageEntitlements({
+    pkg: input.pkg,
+    uid: currentUser.uid,
     userEmail,
     userName,
     transactionId: trimmedTrx,
-    normalizedTransactionId: normalizedTrx,
+    normalizedTransactionId: payload.claim?.normalizedTransactionId || trimmedTrx.toUpperCase(),
     paymentMethod: input.paymentMethod.trim() || 'bKash',
     senderPhone: input.senderPhone?.trim() || undefined,
     matchedAmount: payload.matchedRecord?.amount,
     matchedFileName: payload.matchedRecord?.fileName,
-    includedCourseIds: input.pkg.includedCourseIds,
-    includedQbIds: input.pkg.includedQbIds,
-    includedExamCourseIds: input.pkg.includedExamCourseIds,
-    includedExamIds: input.pkg.includedExamIds,
-    bundleItems: input.pkg.bundleItems,
-    status: 'active',
-    enrolledAt: nowMs,
-  };
-
-  // Unlock courses & exam courses in user's existing permitted subcollections
-  const batch = writeBatch(firestore);
-  const bundleByKey = new Map(input.pkg.bundleItems.map((b) => [`${b.type}:${b.id}`, b]));
-
-  input.pkg.includedCourseIds.forEach((courseId) => {
-    const safeId = sanitizeDocId(courseId);
-    if (!safeId) return;
-    const itemMeta = bundleByKey.get(`course:${courseId}`);
-    batch.set(
-      doc(firestore, 'users', uid, 'courses', safeId),
-      {
-        id: safeId,
-        title: itemMeta?.title || courseId,
-        courseKey: itemMeta?.courseKey || normalizeCourseKey(itemMeta?.title || courseId),
-        driveFileId: itemMeta?.driveFileId || null,
-        isEnrolled: true,
-        enrolledViaPackageId: input.pkg.id,
-        transactionId: normalizedTrx,
-        enrolledAt: nowMs,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+    enrolledAt: payload.claim?.claimedAt || Date.now(),
+    alreadyClaimedByUser: Boolean(payload.alreadyClaimedByUser),
   });
+}
 
-  // Collect all exam courses (directly selected OR parent of individually selected exams)
-  const examCourseMetaMap = new Map<string, { title: string }>();
-  input.pkg.includedExamCourseIds.forEach((ecId) => {
-    const meta = bundleByKey.get(`exam_course:${ecId}`);
-    examCourseMetaMap.set(ecId, { title: meta?.title || ecId });
-  });
-  input.pkg.includedExamIds.forEach((exId) => {
-    const meta = bundleByKey.get(`exam:${exId}`);
-    if (meta?.parentCourseId && !examCourseMetaMap.has(meta.parentCourseId)) {
-      examCourseMetaMap.set(meta.parentCourseId, { title: meta.parentCourseId });
-    }
-  });
-
-  examCourseMetaMap.forEach((meta, ecId) => {
-    const safeEcId = sanitizeDocId(ecId);
-    if (!safeEcId) return;
-    batch.set(
-      doc(firestore, 'users', uid, 'examEnrollments', safeEcId),
-      {
-        id: safeEcId,
-        courseId: safeEcId,
-        title: meta.title,
-        isEnrolled: true,
-        enrolledViaPackageId: input.pkg.id,
-        transactionId: normalizedTrx,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  });
-
-  // Consolidate all entitlements into users/{uid}/sync/packageEntitlements (always writable by owner)
-  const existingUserEnrollments = await fetchUserEnrolledPackages(uid).catch(() => []);
-  const mergedEnrollments = [
-    enrollmentRecord,
-    ...existingUserEnrollments.filter((e) => e.packageId !== input.pkg.id),
-  ];
-
-  const unlockedCourseIds = Array.from(
-    new Set(mergedEnrollments.flatMap((e) => e.includedCourseIds))
-  );
-  const unlockedQbIds = Array.from(new Set(mergedEnrollments.flatMap((e) => e.includedQbIds)));
-  const unlockedExamCourseIds = Array.from(
-    new Set(mergedEnrollments.flatMap((e) => e.includedExamCourseIds))
-  );
-  const unlockedExamIds = Array.from(new Set(mergedEnrollments.flatMap((e) => e.includedExamIds)));
-
-  const entitlementsSummaryPayload = {
-    userId: uid,
-    userEmail,
-    lastVerifiedTransactionId: normalizedTrx,
-    activePackageIds: mergedEnrollments.map((e) => e.packageId),
-    unlockedCourseIds,
-    unlockedQbIds,
-    unlockedExamCourseIds,
-    unlockedExamIds,
-    enrollments: mergedEnrollments,
-    updatedAt: nowMs,
-  };
-
-  batch.set(
-    doc(firestore, 'users', uid, 'sync', 'packageEntitlements'),
-    entitlementsSummaryPayload,
-    { merge: true }
-  );
-
-  await batch.commit();
-
-  // Persist packageEntitlements/summary, enrolledPackages & packageEnrollments (covered by updated firestore.rules)
-  try {
-    await Promise.allSettled([
-      setDoc(
-        doc(firestore, 'users', uid, 'packageEntitlements', 'summary'),
-        entitlementsSummaryPayload,
-        { merge: true }
-      ),
-      setDoc(
-        doc(firestore, 'users', uid, 'enrolledPackages', sanitizeDocId(input.pkg.id)),
-        {
-          ...enrollmentRecord,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      ),
-      setDoc(
-        doc(firestore, 'packageEnrollments', sanitizeDocId(`${uid}_${input.pkg.id}`)),
-        {
-          ...enrollmentRecord,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      ),
-    ]);
-  } catch {
-    // Non-fatal if updated Firestore rules haven't been deployed yet
+export async function enrollFreePackage(pkg: PackageItem): Promise<VerifyAndEnrollResult> {
+  const currentUser = getCurrentUser();
+  if (!currentUser || !currentUser.email) {
+    throw new Error('প্রথমে আপনার Google (Gmail) অ্যাকাউন্ট দিয়ে সাইন ইন করুন।');
   }
 
-  return {
-    enrollment: enrollmentRecord,
-    alreadyEnrolled: Boolean(payload.alreadyClaimedByUser),
-    unlockedCounts: {
-      courses: input.pkg.includedCourseIds.length,
-      qb: input.pkg.includedQbIds.length,
-      examCourses: input.pkg.includedExamCourseIds.length,
-      exams: input.pkg.includedExamIds.length,
+  const idToken = await currentUser.getIdToken(true);
+  const response = await fetch('/api/payments/enroll-free', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
     },
-    matchedFileName: payload.matchedRecord?.fileName,
-    matchedAmount: payload.matchedRecord?.amount,
+    body: JSON.stringify({
+      packageId: pkg.id,
+    }),
+  });
+
+  const payload = (await response.json().catch(() => ({}))) as {
+    error?: string;
+    verified?: boolean;
+    alreadyClaimedByUser?: boolean;
+    claim?: {
+      normalizedTransactionId: string;
+      transactionId: string;
+      claimedAt: number;
+    };
   };
+
+  if (!response.ok || !payload.verified || !payload.claim?.normalizedTransactionId) {
+    throw new Error(payload.error || 'ফ্রি প্যাকেজ অ্যাক্টিভ করা যায়নি।');
+  }
+
+  const userEmail = currentUser.email;
+  const userName = currentUser.displayName || userEmail.split('@')[0] || 'Learner';
+  return persistPackageEntitlements({
+    pkg,
+    uid: currentUser.uid,
+    userEmail,
+    userName,
+    transactionId: payload.claim.transactionId || 'FREE',
+    normalizedTransactionId: payload.claim.normalizedTransactionId,
+    paymentMethod: 'Free',
+    matchedAmount: 0,
+    enrolledAt: payload.claim.claimedAt || Date.now(),
+    alreadyClaimedByUser: Boolean(payload.alreadyClaimedByUser),
+  });
 }
 
 export async function revokePackageEnrollmentAdmin(record: PackageEnrollmentRecord): Promise<void> {

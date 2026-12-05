@@ -824,6 +824,16 @@ function parseNumericPriceText(raw: unknown): number | null {
   return null;
 }
 
+function isFreePriceTextServer(raw: unknown): boolean {
+  const normalized = String(raw ?? '').trim().toLowerCase();
+  return (
+    normalized === 'free' ||
+    normalized === '0' ||
+    normalized === '৳0' ||
+    normalized === '৳ 0'
+  );
+}
+
 /* ============================================================
  * Express App Setup
  * ============================================================ */
@@ -1208,6 +1218,139 @@ async function createServer() {
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Transaction verification failed.';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  // Activate a Free package (priceText: "Free" / "0" / "৳0") for a signed-in user without Transaction ID
+  app.post('/api/payments/enroll-free', async (req, res) => {
+    const authHeader = String(req.headers.authorization || '');
+    const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!idToken) {
+      res.status(401).json({ error: 'অনুগ্রহ করে আপনার Gmail অ্যাকাউন্ট দিয়ে সাইন ইন করুন।' });
+      return;
+    }
+
+    let verifiedUser: VerifiedFirebaseUser;
+    try {
+      verifiedUser = await verifyFirebaseIdToken(idToken);
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Authentication verification failed.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const packageId = typeof body.packageId === 'string' ? body.packageId.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(packageId)) {
+      res.status(400).json({ error: 'Invalid package selected.' });
+      return;
+    }
+
+    const packageDoc = await fetchFirestoreDocument(`packages/${packageId}`, idToken);
+    if (!packageDoc.exists || !packageDoc.data) {
+      res.status(404).json({ error: 'প্যাকেজটি পাওয়া যায়নি।' });
+      return;
+    }
+    if (packageDoc.data.isActive === false) {
+      res.status(400).json({ error: 'এই প্যাকেজটি বর্তমানে সক্রিয় নয়।' });
+      return;
+    }
+    if (!isFreePriceTextServer(packageDoc.data.priceText)) {
+      res.status(400).json({
+        error: 'এই প্যাকেজটি ফ্রি নয়। পেমেন্ট সম্পন্ন করে Transaction ID জমা দিন।',
+      });
+      return;
+    }
+
+    const packageTitle = String(packageDoc.data.title ?? packageId);
+    const cleanPkgPart =
+      packageId
+        .toUpperCase()
+        .replace(/[^A-Z0-9_-]/g, '_')
+        .slice(0, 36) || 'PKG';
+    const cleanUidPart = verifiedUser.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 20) || 'USER';
+    const freeClaimId = `FREE_${cleanPkgPart}_${cleanUidPart}`;
+
+    try {
+      const outcome = await withClaimsLock(async () => {
+        const claimsMap = await readLocalClaimsMap();
+        const existingLocal = claimsMap[freeClaimId];
+        const remoteClaimDoc = await fetchFirestoreDocument(
+          `transactionClaims/${freeClaimId}`,
+          idToken
+        );
+
+        const existingRemoteUid =
+          remoteClaimDoc.exists && remoteClaimDoc.data?.claimedByUid
+            ? String(remoteClaimDoc.data.claimedByUid).trim()
+            : null;
+
+        if (existingRemoteUid && existingRemoteUid !== verifiedUser.uid) {
+          return {
+            status: 409 as const,
+            error: 'Free claim identifier conflict. Please try again.',
+          };
+        }
+
+        const claimRecord: StoredTransactionClaim = {
+          normalizedTransactionId: freeClaimId,
+          transactionId: 'FREE',
+          claimedByUid: verifiedUser.uid,
+          claimedByEmail: verifiedUser.email,
+          packageId,
+          packageTitle,
+          paymentMethod: 'Free',
+          matchedAmount: 0,
+          claimedAt:
+            typeof remoteClaimDoc.data?.claimedAt === 'number'
+              ? remoteClaimDoc.data.claimedAt
+              : existingLocal?.claimedAt || Date.now(),
+        };
+
+        if (!remoteClaimDoc.exists) {
+          const firestoreResult = await createTransactionClaimInFirestore(claimRecord, idToken);
+          if (firestoreResult === 'already_exists') {
+            const recheck = await fetchFirestoreDocument(
+              `transactionClaims/${freeClaimId}`,
+              idToken
+            );
+            if (
+              recheck.exists &&
+              String(recheck.data?.claimedByUid ?? '').trim() !== verifiedUser.uid
+            ) {
+              return {
+                status: 409 as const,
+                error: 'Free claim identifier conflict.',
+              };
+            }
+          }
+        }
+
+        claimsMap[freeClaimId] = claimRecord;
+        await writeLocalClaimsMap(claimsMap);
+
+        return {
+          status: 200 as const,
+          alreadyClaimedByUser: Boolean(remoteClaimDoc.exists || existingLocal),
+          claim: claimRecord,
+        };
+      });
+
+      if (outcome.status !== 200) {
+        res.status(outcome.status).json({ error: outcome.error });
+        return;
+      }
+
+      res.json({
+        verified: true,
+        alreadyClaimedByUser: outcome.alreadyClaimedByUser,
+        claim: outcome.claim,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Free package activation failed.';
       res.status(502).json({ error: message });
     }
   });
