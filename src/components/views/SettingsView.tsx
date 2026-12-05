@@ -169,6 +169,11 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
+    match /packages/{packageId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
     // Admin CollectionGroup Read Rules for Cross-User Analytics
     match /{path=**}/courses/{docId} {
       allow read: if isAdmin();

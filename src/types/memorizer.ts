@@ -302,6 +302,59 @@ export interface DriveFileItem {
   size?: string;
 }
 
+export type PackageBannerMode = 'template' | 'image';
+
+export type PackageTargetRoute =
+  | 'courses'
+  | 'question_bank'
+  | 'exam'
+  | 'books'
+  | 'article_reader'
+  | 'confusion_set';
+
+export const PACKAGE_FEATURE_OPTIONS = [
+  { key: 'includeCourses', label: 'Courses' },
+  { key: 'includeQb', label: 'Question Bank' },
+  { key: 'includeExams', label: 'Exams' },
+  { key: 'includeBooks', label: 'eBooks' },
+  { key: 'includeArticles', label: 'Articles' },
+] as const;
+
+export const PACKAGE_ROUTE_OPTIONS: { value: PackageTargetRoute; label: string }[] = [
+  { value: 'courses', label: 'Courses (courses)' },
+  { value: 'question_bank', label: 'Question Bank (question_bank)' },
+  { value: 'exam', label: 'Exams (exam)' },
+  { value: 'books', label: 'eBooks (books)' },
+  { value: 'article_reader', label: 'Article Reader (article_reader)' },
+  { value: 'confusion_set', label: 'Confusion Set (confusion_set)' },
+];
+
+export interface PackageItem {
+  id: string;
+  bannerMode: PackageBannerMode;
+  title: string;
+  subtitle: string;
+  badgeText: string;
+  features: string[];
+  includeCourses: boolean;
+  includeQb: boolean;
+  includeExams: boolean;
+  includeBooks: boolean;
+  includeArticles: boolean;
+  priceText: string;
+  originalPriceText: string;
+  accentColorHex: string;
+  ctaLabel: string;
+  description: string;
+  imageUrl: string;
+  targetRoute: PackageTargetRoute;
+  actionUrl: string;
+  displayOrder: number;
+  isActive: boolean;
+  updatedAt: number;
+  updatedBy?: string;
+}
+
 export type AdminSection =
   | 'overview'
   | 'courses_catalog'
@@ -310,6 +363,7 @@ export type AdminSection =
   | 'books_catalog'
   | 'qb_catalog'
   | 'articles_catalog'
+  | 'packages'
   | 'leaderboards'
   | 'templates'
   | 'sources'

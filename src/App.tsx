@@ -6,6 +6,7 @@ import { DriveCatalogView } from './components/views/DriveCatalogView';
 import { ExamsHierarchyView } from './components/views/ExamsHierarchyView';
 import { LeaderboardsView } from './components/views/LeaderboardsView';
 import { OverviewView } from './components/views/OverviewView';
+import { PackagesView } from './components/views/PackagesView';
 import { SettingsView } from './components/views/SettingsView';
 import { SourcesView } from './components/views/SourcesView';
 import { TemplatesGuideView, type TemplateGuideTab } from './components/views/TemplatesGuideView';
@@ -20,6 +21,7 @@ import {
   fetchExamControls,
   fetchExamCourseCatalog,
   fetchGlobalConfig,
+  fetchPackages,
   getCategorySourceUrls,
   readCachedContentSources,
   writeCachedContentSources,
@@ -33,6 +35,7 @@ import {
   type ExamControlItem,
   type ExamCourseCatalogItem,
   type GlobalAppConfig,
+  type PackageItem,
   type UserProfile,
 } from './types/memorizer';
 
@@ -57,6 +60,7 @@ function DashboardShell() {
     () => readCachedContentSources() ?? DEFAULT_CONTENT_SOURCES
   );
   const [globalConfig, setGlobalConfig] = useState<GlobalAppConfig>(DEFAULT_GLOBAL_CONFIG);
+  const [packages, setPackages] = useState<PackageItem[]>([]);
 
   const handleCatalogVersionBumped = useCallback((nextVersion: number | null) => {
     setSources((prev) => {
@@ -86,6 +90,7 @@ function DashboardShell() {
         fetchExamControls(),
         fetchContentSources(),
         fetchGlobalConfig(),
+        fetchPackages(),
       ]);
 
       const errors: string[] = [];
@@ -113,6 +118,9 @@ function DashboardShell() {
 
       if (results[5].status === 'fulfilled') setGlobalConfig(results[5].value);
       else errors.push(results[5].reason?.message || 'Global Config');
+
+      if (results[6].status === 'fulfilled') setPackages(results[6].value);
+      else errors.push(results[6].reason?.message || 'Packages');
 
       if (errors.length > 0) {
         showToast('Some Firestore collections failed to load', 'error', errors[0]);
@@ -261,6 +269,14 @@ function DashboardShell() {
           onItemsChange={setContentCatalog}
           onCatalogVersionBumped={handleCatalogVersionBumped}
           onRetryLoad={() => loadAllData(true)}
+        />
+      )}
+
+      {activeSection === 'packages' && (
+        <PackagesView
+          loading={loading}
+          packages={packages}
+          onPackagesChange={setPackages}
         />
       )}
 

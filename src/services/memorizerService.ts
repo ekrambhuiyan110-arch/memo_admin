@@ -38,6 +38,9 @@ import {
   type ExtraSourceCategory,
   type ExtraSourceItem,
   type GlobalAppConfig,
+  type PackageBannerMode,
+  type PackageItem,
+  type PackageTargetRoute,
   type QbAnalyticsResult,
   type QbPractitionerStat,
   type UserBookProgress,
@@ -50,6 +53,7 @@ import {
   isAdminEmail,
   OperationType,
   sanitizeDocId,
+  toMillis,
 } from '../utils/firestore';
 import {
   extractDriveFileId,
@@ -2630,3 +2634,251 @@ export async function fetchExamAnalytics(params: {
     participants,
   };
 }
+
+/* ============================================================
+ * Packages & Promotional Banners (packages/{packageId})
+ * ============================================================ */
+const VALID_PACKAGE_ROUTES = new Set<PackageTargetRoute>([
+  'courses',
+  'question_bank',
+  'exam',
+  'books',
+  'article_reader',
+  'confusion_set',
+]);
+
+function normalizePackagePriceText(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    return `৳${trimmed}`;
+  }
+  return trimmed;
+}
+
+export async function fetchPackages(): Promise<PackageItem[]> {
+  const firestore = requireDb();
+  const path = 'packages';
+  try {
+    const snap = await getDocs(collection(firestore, path));
+    const items = snap.docs.map((d): PackageItem => {
+      const data = d.data();
+      const rawFeatures = Array.isArray(data.features)
+        ? data.features.map((f) => String(f ?? '').trim()).filter(Boolean)
+        : [];
+      const includeCourses =
+        typeof data.includeCourses === 'boolean'
+          ? data.includeCourses
+          : rawFeatures.some((f) => f.toLowerCase().includes('course'));
+      const includeQb =
+        typeof data.includeQb === 'boolean'
+          ? data.includeQb
+          : rawFeatures.some((f) => f.toLowerCase().includes('question') || f.toLowerCase() === 'qb');
+      const includeExams =
+        typeof data.includeExams === 'boolean'
+          ? data.includeExams
+          : rawFeatures.some((f) => f.toLowerCase().includes('exam'));
+      const includeBooks =
+        typeof data.includeBooks === 'boolean'
+          ? data.includeBooks
+          : rawFeatures.some((f) => f.toLowerCase().includes('book'));
+      const includeArticles =
+        typeof data.includeArticles === 'boolean'
+          ? data.includeArticles
+          : rawFeatures.some((f) => f.toLowerCase().includes('article'));
+
+      const derivedFeatures = [...rawFeatures];
+      if (derivedFeatures.length === 0) {
+        if (includeCourses) derivedFeatures.push('Courses');
+        if (includeQb) derivedFeatures.push('Question Bank');
+        if (includeExams) derivedFeatures.push('Exams');
+        if (includeBooks) derivedFeatures.push('eBooks');
+        if (includeArticles) derivedFeatures.push('Articles');
+      }
+
+      const rawRoute = String(data.targetRoute ?? 'courses').trim() as PackageTargetRoute;
+      const targetRoute: PackageTargetRoute = VALID_PACKAGE_ROUTES.has(rawRoute)
+        ? rawRoute
+        : 'courses';
+      const bannerMode: PackageBannerMode =
+        String(data.bannerMode ?? '').trim().toLowerCase() === 'image' ? 'image' : 'template';
+
+      return {
+        id: sanitizeDocId(String(data.id ?? d.id)),
+        bannerMode,
+        title: String(data.title ?? ''),
+        subtitle: String(data.subtitle ?? ''),
+        badgeText: String(data.badgeText ?? ''),
+        features: derivedFeatures,
+        includeCourses,
+        includeQb,
+        includeExams,
+        includeBooks,
+        includeArticles,
+        priceText: String(data.priceText ?? ''),
+        originalPriceText: String(data.originalPriceText ?? ''),
+        accentColorHex: String(data.accentColorHex ?? '#4F46E5') || '#4F46E5',
+        ctaLabel: String(data.ctaLabel ?? 'Enroll Now'),
+        description: String(data.description ?? ''),
+        imageUrl: String(data.imageUrl ?? ''),
+        targetRoute,
+        actionUrl: String(data.actionUrl ?? ''),
+        displayOrder:
+          typeof data.displayOrder === 'number' && Number.isFinite(data.displayOrder)
+            ? data.displayOrder
+            : 1,
+        isActive: data.isActive !== false,
+        updatedAt: toMillis(data.updatedAt) ?? 0,
+        updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
+      };
+    });
+
+    return items.sort(
+      (a, b) => a.displayOrder - b.displayOrder || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id)
+    );
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.LIST, path, getCurrentUser());
+  }
+}
+
+export async function savePackageItem(
+  input: Omit<PackageItem, 'updatedAt' | 'updatedBy'>,
+  adminActor: string
+): Promise<PackageItem> {
+  const firestore = requireDb();
+  const docId = sanitizeDocId(input.id);
+  if (!docId) {
+    throw new Error('Package ID is required.');
+  }
+
+  const nowMs = Date.now();
+  const cleanFeatures = Array.from(
+    new Set(input.features.map((f) => f.trim()).filter(Boolean))
+  );
+  const priceText = normalizePackagePriceText(input.priceText);
+  const originalPriceText = normalizePackagePriceText(input.originalPriceText);
+  const accentColorHex = /^#[0-9a-fA-F]{6}$/.test(input.accentColorHex.trim())
+    ? input.accentColorHex.trim().toUpperCase()
+    : '#4F46E5';
+  const displayOrder =
+    Number.isFinite(input.displayOrder) && input.displayOrder > 0
+      ? Math.round(input.displayOrder)
+      : 1;
+
+  const saved: PackageItem = {
+    id: docId,
+    bannerMode: input.bannerMode === 'image' ? 'image' : 'template',
+    title: input.title.trim(),
+    subtitle: input.subtitle.trim(),
+    badgeText: input.badgeText.trim(),
+    features: cleanFeatures,
+    includeCourses: Boolean(input.includeCourses),
+    includeQb: Boolean(input.includeQb),
+    includeExams: Boolean(input.includeExams),
+    includeBooks: Boolean(input.includeBooks),
+    includeArticles: Boolean(input.includeArticles),
+    priceText,
+    originalPriceText,
+    accentColorHex,
+    ctaLabel: input.ctaLabel.trim() || 'Enroll Now',
+    description: input.description.trim(),
+    imageUrl: input.imageUrl.trim(),
+    targetRoute: VALID_PACKAGE_ROUTES.has(input.targetRoute) ? input.targetRoute : 'courses',
+    actionUrl: input.actionUrl.trim(),
+    displayOrder,
+    isActive: Boolean(input.isActive),
+    updatedAt: nowMs,
+    updatedBy: adminActor,
+  };
+
+  const path = `packages/${docId}`;
+  try {
+    await setDoc(
+      doc(firestore, 'packages', docId),
+      {
+        id: saved.id,
+        bannerMode: saved.bannerMode,
+        title: saved.title,
+        subtitle: saved.subtitle,
+        badgeText: saved.badgeText,
+        features: saved.features,
+        includeCourses: saved.includeCourses,
+        includeQb: saved.includeQb,
+        includeExams: saved.includeExams,
+        includeBooks: saved.includeBooks,
+        includeArticles: saved.includeArticles,
+        priceText: saved.priceText,
+        originalPriceText: saved.originalPriceText,
+        accentColorHex: saved.accentColorHex,
+        ctaLabel: saved.ctaLabel,
+        description: saved.description,
+        imageUrl: saved.imageUrl,
+        targetRoute: saved.targetRoute,
+        actionUrl: saved.actionUrl,
+        displayOrder: saved.displayOrder,
+        isActive: saved.isActive,
+        updatedAt: saved.updatedAt,
+        updatedBy: adminActor,
+      },
+      { merge: true }
+    );
+    return saved;
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());
+  }
+}
+
+export async function togglePackageActive(
+  packageId: string,
+  isActive: boolean,
+  adminActor: string
+): Promise<number> {
+  const firestore = requireDb();
+  const docId = sanitizeDocId(packageId);
+  const path = `packages/${docId}`;
+  const nowMs = Date.now();
+  try {
+    await updateDoc(doc(firestore, 'packages', docId), {
+      isActive,
+      updatedAt: nowMs,
+      updatedBy: adminActor,
+    });
+    return nowMs;
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.UPDATE, path, getCurrentUser());
+  }
+}
+
+export async function updatePackageDisplayOrder(
+  packageId: string,
+  displayOrder: number,
+  adminActor: string
+): Promise<number> {
+  const firestore = requireDb();
+  const docId = sanitizeDocId(packageId);
+  const path = `packages/${docId}`;
+  const nowMs = Date.now();
+  const safeOrder = Number.isFinite(displayOrder) && displayOrder > 0 ? Math.round(displayOrder) : 1;
+  try {
+    await updateDoc(doc(firestore, 'packages', docId), {
+      displayOrder: safeOrder,
+      updatedAt: nowMs,
+      updatedBy: adminActor,
+    });
+    return nowMs;
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.UPDATE, path, getCurrentUser());
+  }
+}
+
+export async function deletePackageItem(packageId: string): Promise<void> {
+  const firestore = requireDb();
+  const docId = sanitizeDocId(packageId);
+  const path = `packages/${docId}`;
+  try {
+    await deleteDoc(doc(firestore, 'packages', docId));
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.DELETE, path, getCurrentUser());
+  }
+}
+
