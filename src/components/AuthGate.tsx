@@ -1,11 +1,17 @@
 import React from 'react';
-import { BookOpenCheck, LogOut, Moon, ShieldAlert, ShieldCheck, Sun, KeyRound } from 'lucide-react';
+import { BookOpenCheck, LogOut, Moon, ShieldAlert, ShieldCheck, Store, Sun, KeyRound } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { isFirebaseConfigured, missingFirebaseEnvKeys } from '../lib/firebase';
 import { ADMIN_EMAILS } from '../types/memorizer';
 
-export function AuthGate({ children }: { children: React.ReactNode }) {
+export function AuthGate({
+  onOpenStorefront,
+  children,
+}: {
+  onOpenStorefront?: () => void;
+  children: React.ReactNode;
+}) {
   const {
     user,
     loading,
@@ -126,6 +132,17 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
               Sign in with Google
             </button>
 
+            {onOpenStorefront && (
+              <button
+                type="button"
+                onClick={onOpenStorefront}
+                className="mt-2.5 flex h-9 w-full items-center justify-center gap-2 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+              >
+                <Store className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                Browse Packages & Enroll
+              </button>
+            )}
+
             <div className="mt-4 flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
               <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-zinc-400 dark:text-zinc-500" />
               <span>Verified administrator access only</span>
@@ -148,7 +165,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
             Access Denied — Admin Only
           </h1>
           <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-            Firestore access is restricted to authorized administrators ({ADMIN_EMAILS.join(', ')}).
+            Admin console access is restricted to authorized administrators ({ADMIN_EMAILS.join(', ')}).
           </p>
 
           <div className="mt-3.5 rounded-md border border-zinc-200 bg-zinc-50 p-3 text-xs dark:border-zinc-800 dark:bg-zinc-950">
@@ -166,10 +183,21 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
             </div>
           </div>
 
+          {onOpenStorefront && (
+            <button
+              type="button"
+              onClick={onOpenStorefront}
+              className="mt-4 flex h-9 w-full items-center justify-center gap-2 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white transition-colors hover:bg-indigo-700"
+            >
+              <Store className="h-3.5 w-3.5" />
+              Browse Packages & Enroll
+            </button>
+          )}
+
           <button
             type="button"
             onClick={signOutUser}
-            className="mt-4 flex h-9 w-full items-center justify-center gap-2 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+            className="mt-2.5 flex h-9 w-full items-center justify-center gap-2 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
           >
             <LogOut className="h-3.5 w-3.5" />
             Sign Out

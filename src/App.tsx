@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { AdminLayout } from './components/AdminLayout';
 import { AuthGate } from './components/AuthGate';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { PackageStorefrontView } from './components/storefront/PackageStorefrontView';
 import { DriveCatalogView } from './components/views/DriveCatalogView';
 import { ExamsHierarchyView } from './components/views/ExamsHierarchyView';
 import { LeaderboardsView } from './components/views/LeaderboardsView';
@@ -22,6 +23,7 @@ import {
   fetchExamCourseCatalog,
   fetchGlobalConfig,
   fetchPackages,
+  fetchPaymentConfig,
   getCategorySourceUrls,
   readCachedContentSources,
   writeCachedContentSources,
@@ -29,6 +31,7 @@ import {
 import {
   DEFAULT_CONTENT_SOURCES,
   DEFAULT_GLOBAL_CONFIG,
+  DEFAULT_PAYMENT_CONFIG,
   type AdminSection,
   type ContentCatalogItem,
   type ContentSourcesConfig,
@@ -36,10 +39,42 @@ import {
   type ExamCourseCatalogItem,
   type GlobalAppConfig,
   type PackageItem,
+  type PaymentConfig,
   type UserProfile,
 } from './types/memorizer';
 
-function DashboardShell() {
+function detectInitialStorefrontState(): {
+  isStorefront: boolean;
+  packageId: string | null;
+} {
+  if (typeof window === 'undefined') {
+    return { isStorefront: false, packageId: null };
+  }
+  const url = new URL(window.location.href);
+  const enrollParam = url.searchParams.get('enroll') || url.searchParams.get('package');
+  const packagesFlag = url.searchParams.get('packages') || url.searchParams.get('store');
+  const path = url.pathname.toLowerCase();
+
+  if (
+    enrollParam ||
+    packagesFlag !== null ||
+    path.startsWith('/enroll') ||
+    path.startsWith('/packages') ||
+    path.startsWith('/checkout')
+  ) {
+    return {
+      isStorefront: true,
+      packageId: enrollParam ? enrollParam.trim() : null,
+    };
+  }
+  return { isStorefront: false, packageId: null };
+}
+
+function DashboardShell({
+  onOpenStorefront,
+}: {
+  onOpenStorefront: (packageId?: string) => void;
+}) {
   const { isAuthorizedAdmin } = useAuth();
   const { showToast } = useToast();
 
@@ -61,6 +96,7 @@ function DashboardShell() {
   );
   const [globalConfig, setGlobalConfig] = useState<GlobalAppConfig>(DEFAULT_GLOBAL_CONFIG);
   const [packages, setPackages] = useState<PackageItem[]>([]);
+  const [paymentConfig, setPaymentConfig] = useState<PaymentConfig>(DEFAULT_PAYMENT_CONFIG);
 
   const handleCatalogVersionBumped = useCallback((nextVersion: number | null) => {
     setSources((prev) => {
@@ -91,6 +127,7 @@ function DashboardShell() {
         fetchContentSources(),
         fetchGlobalConfig(),
         fetchPackages(),
+        fetchPaymentConfig(),
       ]);
 
       const errors: string[] = [];
@@ -121,6 +158,8 @@ function DashboardShell() {
 
       if (results[6].status === 'fulfilled') setPackages(results[6].value);
       else errors.push(results[6].reason?.message || 'Packages');
+
+      if (results[7].status === 'fulfilled') setPaymentConfig(results[7].value);
 
       if (errors.length > 0) {
         showToast('Some Firestore collections failed to load', 'error', errors[0]);
@@ -170,6 +209,7 @@ function DashboardShell() {
       onSelectSection={setActiveSection}
       onRefreshAll={() => loadAllData(true)}
       isRefreshing={refreshing}
+      onOpenStorefront={() => onOpenStorefront()}
     >
       {activeSection === 'overview' && (
         <OverviewView
@@ -276,7 +316,16 @@ function DashboardShell() {
         <PackagesView
           loading={loading}
           packages={packages}
+          contentCatalog={contentCatalog}
+          examCourses={courses}
+          examControls={examControls}
+          sources={sources}
+          paymentConfig={paymentConfig}
           onPackagesChange={setPackages}
+          onContentCatalogChange={setContentCatalog}
+          onPaymentConfigChange={setPaymentConfig}
+          onCatalogVersionBumped={handleCatalogVersionBumped}
+          onOpenStorefront={onOpenStorefront}
         />
       )}
 
@@ -317,15 +366,69 @@ function DashboardShell() {
   );
 }
 
+function AppRouter() {
+  const { isAuthorizedAdmin } = useAuth();
+  const [initialState] = useState(() => detectInitialStorefrontState());
+  const [viewMode, setViewMode] = useState<'admin' | 'storefront'>(() =>
+    initialState.isStorefront ? 'storefront' : 'admin'
+  );
+  const [storefrontPackageId, setStorefrontPackageId] = useState<string | null>(
+    initialState.packageId
+  );
+
+  const openStorefront = useCallback((packageId?: string) => {
+    const cleanId = packageId?.trim() || null;
+    setStorefrontPackageId(cleanId);
+    setViewMode('storefront');
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      if (cleanId) {
+        url.searchParams.set('enroll', cleanId);
+        url.searchParams.delete('packages');
+      } else {
+        url.searchParams.delete('enroll');
+        url.searchParams.set('packages', '1');
+      }
+      window.history.replaceState({}, '', `${url.pathname}${url.search}`);
+    }
+  }, []);
+
+  const openAdmin = useCallback(() => {
+    setViewMode('admin');
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('enroll');
+      url.searchParams.delete('package');
+      url.searchParams.delete('packages');
+      window.history.replaceState({}, '', `/`);
+    }
+  }, []);
+
+  if (viewMode === 'storefront') {
+    return (
+      <PackageStorefrontView
+        initialPackageId={storefrontPackageId}
+        isAdmin={isAuthorizedAdmin}
+        onOpenAdminPanel={openAdmin}
+        onOpenAdminSignIn={openAdmin}
+      />
+    );
+  }
+
+  return (
+    <AuthGate onOpenStorefront={() => openStorefront()}>
+      <DashboardShell onOpenStorefront={openStorefront} />
+    </AuthGate>
+  );
+}
+
 export default function App() {
   return (
     <ErrorBoundary>
       <ThemeProvider>
         <ToastProvider>
           <AuthProvider>
-            <AuthGate>
-              <DashboardShell />
-            </AuthGate>
+            <AppRouter />
           </AuthProvider>
         </ToastProvider>
       </ThemeProvider>

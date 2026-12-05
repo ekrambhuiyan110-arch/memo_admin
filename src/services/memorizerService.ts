@@ -11,12 +11,14 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
 import {
   DEFAULT_CONTENT_SOURCES,
   DEFAULT_GLOBAL_CONFIG,
+  DEFAULT_PAYMENT_CONFIG,
   type BookAnalyticsResult,
   type BookReaderStat,
   type ContentCatalogItem,
@@ -37,10 +39,15 @@ import {
   type ExamStatus,
   type ExtraSourceCategory,
   type ExtraSourceItem,
+  type FirestoreDateValue,
   type GlobalAppConfig,
   type PackageBannerMode,
+  type PackageBundleItem,
+  type PackageEnrollmentRecord,
   type PackageItem,
   type PackageTargetRoute,
+  type PaymentAccountMethod,
+  type PaymentConfig,
   type QbAnalyticsResult,
   type QbPractitionerStat,
   type UserBookProgress,
@@ -2656,6 +2663,42 @@ function normalizePackagePriceText(raw: string): string {
   return trimmed;
 }
 
+function normalizeStringIdList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return Array.from(new Set(raw.map((v) => String(v ?? '').trim()).filter(Boolean)));
+}
+
+function normalizeBundleItems(raw: unknown): PackageBundleItem[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const list: PackageBundleItem[] = [];
+  raw.forEach((entry) => {
+    if (!entry || typeof entry !== 'object') return;
+    const obj = entry as Record<string, unknown>;
+    const id = String(obj.id ?? '').trim();
+    const rawType = String(obj.type ?? '').trim();
+    const type: PackageBundleItem['type'] =
+      rawType === 'course' || rawType === 'qb' || rawType === 'exam_course' || rawType === 'exam'
+        ? rawType
+        : 'course';
+    const title = String(obj.title ?? '').trim() || id;
+    if (!id) return;
+    const dedupeKey = `${type}:${id}`;
+    if (seen.has(dedupeKey)) return;
+    seen.add(dedupeKey);
+    list.push({
+      id,
+      type,
+      title,
+      ...(obj.subtitle ? { subtitle: String(obj.subtitle) } : {}),
+      ...(obj.courseKey ? { courseKey: String(obj.courseKey) } : {}),
+      ...(obj.driveFileId ? { driveFileId: String(obj.driveFileId) } : {}),
+      ...(obj.parentCourseId ? { parentCourseId: String(obj.parentCourseId) } : {}),
+    });
+  });
+  return list;
+}
+
 export async function fetchPackages(): Promise<PackageItem[]> {
   const firestore = requireDb();
   const path = 'packages';
@@ -2666,18 +2709,28 @@ export async function fetchPackages(): Promise<PackageItem[]> {
       const rawFeatures = Array.isArray(data.features)
         ? data.features.map((f) => String(f ?? '').trim()).filter(Boolean)
         : [];
+      const includedCourseIds = normalizeStringIdList(data.includedCourseIds);
+      const includedQbIds = normalizeStringIdList(data.includedQbIds);
+      const includedExamCourseIds = normalizeStringIdList(data.includedExamCourseIds);
+      const includedExamIds = normalizeStringIdList(data.includedExamIds);
+      const bundleItems = normalizeBundleItems(data.bundleItems);
+
       const includeCourses =
         typeof data.includeCourses === 'boolean'
-          ? data.includeCourses
-          : rawFeatures.some((f) => f.toLowerCase().includes('course'));
+          ? data.includeCourses || includedCourseIds.length > 0
+          : includedCourseIds.length > 0 ||
+            rawFeatures.some((f) => f.toLowerCase().includes('course'));
       const includeQb =
         typeof data.includeQb === 'boolean'
-          ? data.includeQb
-          : rawFeatures.some((f) => f.toLowerCase().includes('question') || f.toLowerCase() === 'qb');
+          ? data.includeQb || includedQbIds.length > 0
+          : includedQbIds.length > 0 ||
+            rawFeatures.some((f) => f.toLowerCase().includes('question') || f.toLowerCase() === 'qb');
       const includeExams =
         typeof data.includeExams === 'boolean'
-          ? data.includeExams
-          : rawFeatures.some((f) => f.toLowerCase().includes('exam'));
+          ? data.includeExams || includedExamCourseIds.length > 0 || includedExamIds.length > 0
+          : includedExamCourseIds.length > 0 ||
+            includedExamIds.length > 0 ||
+            rawFeatures.some((f) => f.toLowerCase().includes('exam'));
       const includeBooks =
         typeof data.includeBooks === 'boolean'
           ? data.includeBooks
@@ -2715,6 +2768,11 @@ export async function fetchPackages(): Promise<PackageItem[]> {
         includeExams,
         includeBooks,
         includeArticles,
+        includedCourseIds,
+        includedQbIds,
+        includedExamCourseIds,
+        includedExamIds,
+        bundleItems,
         priceText: String(data.priceText ?? ''),
         originalPriceText: String(data.originalPriceText ?? ''),
         accentColorHex: String(data.accentColorHex ?? '#4F46E5') || '#4F46E5',
@@ -2755,6 +2813,17 @@ export async function savePackageItem(
   const cleanFeatures = Array.from(
     new Set(input.features.map((f) => f.trim()).filter(Boolean))
   );
+  const includedCourseIds = normalizeStringIdList(input.includedCourseIds);
+  const includedQbIds = normalizeStringIdList(input.includedQbIds);
+  const includedExamCourseIds = normalizeStringIdList(input.includedExamCourseIds);
+  const includedExamIds = normalizeStringIdList(input.includedExamIds);
+  const bundleItems = normalizeBundleItems(input.bundleItems);
+
+  const includeCourses = Boolean(input.includeCourses) || includedCourseIds.length > 0;
+  const includeQb = Boolean(input.includeQb) || includedQbIds.length > 0;
+  const includeExams =
+    Boolean(input.includeExams) || includedExamCourseIds.length > 0 || includedExamIds.length > 0;
+
   const priceText = normalizePackagePriceText(input.priceText);
   const originalPriceText = normalizePackagePriceText(input.originalPriceText);
   const accentColorHex = /^#[0-9a-fA-F]{6}$/.test(input.accentColorHex.trim())
@@ -2772,11 +2841,16 @@ export async function savePackageItem(
     subtitle: input.subtitle.trim(),
     badgeText: input.badgeText.trim(),
     features: cleanFeatures,
-    includeCourses: Boolean(input.includeCourses),
-    includeQb: Boolean(input.includeQb),
-    includeExams: Boolean(input.includeExams),
+    includeCourses,
+    includeQb,
+    includeExams,
     includeBooks: Boolean(input.includeBooks),
     includeArticles: Boolean(input.includeArticles),
+    includedCourseIds,
+    includedQbIds,
+    includedExamCourseIds,
+    includedExamIds,
+    bundleItems,
     priceText,
     originalPriceText,
     accentColorHex,
@@ -2807,6 +2881,11 @@ export async function savePackageItem(
         includeExams: saved.includeExams,
         includeBooks: saved.includeBooks,
         includeArticles: saved.includeArticles,
+        includedCourseIds: saved.includedCourseIds,
+        includedQbIds: saved.includedQbIds,
+        includedExamCourseIds: saved.includedExamCourseIds,
+        includedExamIds: saved.includedExamIds,
+        bundleItems: saved.bundleItems,
         priceText: saved.priceText,
         originalPriceText: saved.originalPriceText,
         accentColorHex: saved.accentColorHex,
@@ -2880,5 +2959,523 @@ export async function deletePackageItem(packageId: string): Promise<void> {
   } catch (error) {
     throw formatFirestoreError(error, OperationType.DELETE, path, getCurrentUser());
   }
+}
+
+/* ============================================================
+ * Payment Settings (appConfig/payment) & Package Enrollment
+ * ============================================================ */
+function normalizePaymentMethods(raw: unknown, fallbackPrimary: string): PaymentAccountMethod[] {
+  if (Array.isArray(raw)) {
+    const cleaned = raw
+      .map((item, idx): PaymentAccountMethod | null => {
+        if (!item || typeof item !== 'object') return null;
+        const obj = item as Record<string, unknown>;
+        const number = String(obj.number ?? '').trim();
+        const provider = String(obj.provider ?? 'bKash').trim() || 'bKash';
+        const accountType = String(obj.accountType ?? 'Personal').trim() || 'Personal';
+        const note = String(obj.note ?? '').trim();
+        return {
+          id: String(obj.id ?? `method_${idx + 1}`),
+          provider,
+          accountType,
+          number,
+          ...(note ? { note } : {}),
+        };
+      })
+      .filter((m): m is PaymentAccountMethod => Boolean(m));
+    if (cleaned.length > 0) return cleaned;
+  }
+  if (fallbackPrimary.trim()) {
+    return [
+      {
+        id: 'bkash_primary',
+        provider: 'bKash',
+        accountType: 'Personal',
+        number: fallbackPrimary.trim(),
+        note: 'Send Money',
+      },
+    ];
+  }
+  return DEFAULT_PAYMENT_CONFIG.paymentMethods.map((m) => ({ ...m }));
+}
+
+export async function fetchPaymentConfig(): Promise<PaymentConfig> {
+  const firestore = requireDb();
+  const path = 'appConfig/payment';
+  try {
+    const snap = await getDoc(doc(firestore, 'appConfig', 'payment'));
+    if (!snap.exists()) {
+      return {
+        ...DEFAULT_PAYMENT_CONFIG,
+        paymentMethods: DEFAULT_PAYMENT_CONFIG.paymentMethods.map((m) => ({ ...m })),
+      };
+    }
+    const data = snap.data();
+    const primaryNumber = String(data.primaryNumber ?? '').trim();
+    const paymentMethods = normalizePaymentMethods(data.paymentMethods, primaryNumber);
+    return {
+      paymentMethods,
+      primaryNumber: primaryNumber || paymentMethods[0]?.number || '',
+      qrCodeImageUrl: String(data.qrCodeImageUrl ?? '').trim(),
+      memorizerBackupFolderUrl: String(data.memorizerBackupFolderUrl ?? '').trim(),
+      paymentInstructions:
+        typeof data.paymentInstructions === 'string' && data.paymentInstructions.trim()
+          ? data.paymentInstructions.trim()
+          : DEFAULT_PAYMENT_CONFIG.paymentInstructions,
+      updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
+      updatedAt: data.updatedAt ?? null,
+    };
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.GET, path, getCurrentUser());
+  }
+}
+
+export async function savePaymentConfig(
+  config: Omit<PaymentConfig, 'updatedAt' | 'updatedBy'>,
+  adminActor: string
+): Promise<PaymentConfig> {
+  const firestore = requireDb();
+  const path = 'appConfig/payment';
+  const cleanedMethods = config.paymentMethods
+    .map((m, idx) => ({
+      id: m.id || `method_${idx + 1}`,
+      provider: m.provider.trim() || 'bKash',
+      accountType: m.accountType.trim() || 'Personal',
+      number: m.number.trim(),
+      note: (m.note || '').trim(),
+    }))
+    .filter((m) => m.number.length > 0 || m.provider.length > 0);
+
+  const primaryNumber =
+    config.primaryNumber.trim() || cleanedMethods.find((m) => m.number)?.number || '';
+  const payload: PaymentConfig = {
+    paymentMethods: cleanedMethods.length > 0 ? cleanedMethods : DEFAULT_PAYMENT_CONFIG.paymentMethods,
+    primaryNumber,
+    qrCodeImageUrl: config.qrCodeImageUrl.trim(),
+    memorizerBackupFolderUrl: config.memorizerBackupFolderUrl.trim(),
+    paymentInstructions:
+      config.paymentInstructions.trim() || DEFAULT_PAYMENT_CONFIG.paymentInstructions,
+    updatedBy: adminActor,
+    updatedAt: Date.now(),
+  };
+
+  try {
+    await setDoc(
+      doc(firestore, 'appConfig', 'payment'),
+      {
+        paymentMethods: payload.paymentMethods,
+        primaryNumber: payload.primaryNumber,
+        qrCodeImageUrl: payload.qrCodeImageUrl,
+        memorizerBackupFolderUrl: payload.memorizerBackupFolderUrl,
+        paymentInstructions: payload.paymentInstructions,
+        updatedBy: adminActor,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    return payload;
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());
+  }
+}
+
+function parsePackageEnrollmentDoc(id: string, data: Record<string, unknown>): PackageEnrollmentRecord {
+  const rawStatus = String(data.status ?? 'active').toLowerCase();
+  return {
+    id,
+    packageId: String(data.packageId ?? ''),
+    packageTitle: String(data.packageTitle ?? data.packageId ?? ''),
+    priceText: String(data.priceText ?? ''),
+    userId: String(data.userId ?? ''),
+    userEmail: String(data.userEmail ?? ''),
+    userName: String(data.userName ?? ''),
+    transactionId: String(data.transactionId ?? ''),
+    normalizedTransactionId: String(data.normalizedTransactionId ?? data.transactionId ?? ''),
+    paymentMethod: String(data.paymentMethod ?? 'bKash'),
+    senderPhone: data.senderPhone ? String(data.senderPhone) : undefined,
+    matchedAmount: typeof data.matchedAmount === 'number' ? data.matchedAmount : undefined,
+    matchedFileName: data.matchedFileName ? String(data.matchedFileName) : undefined,
+    includedCourseIds: normalizeStringIdList(data.includedCourseIds),
+    includedQbIds: normalizeStringIdList(data.includedQbIds),
+    includedExamCourseIds: normalizeStringIdList(data.includedExamCourseIds),
+    includedExamIds: normalizeStringIdList(data.includedExamIds),
+    bundleItems: normalizeBundleItems(data.bundleItems),
+    status: rawStatus === 'revoked' ? 'revoked' : 'active',
+    enrolledAt: toMillis(data.enrolledAt as FirestoreDateValue) ?? 0,
+  };
+}
+
+export async function fetchUserEnrolledPackages(uid: string): Promise<PackageEnrollmentRecord[]> {
+  const firestore = requireDb();
+  const byPkgId = new Map<string, PackageEnrollmentRecord>();
+
+  // 1. Read user's consolidated sync/packageEntitlements (always permitted for owner in deployed rules)
+  try {
+    const syncSnap = await getDoc(doc(firestore, 'users', uid, 'sync', 'packageEntitlements'));
+    if (syncSnap.exists()) {
+      const data = syncSnap.data();
+      if (Array.isArray(data.enrollments)) {
+        data.enrollments.forEach((raw) => {
+          if (!raw || typeof raw !== 'object') return;
+          const rec = parsePackageEnrollmentDoc(
+            String((raw as Record<string, unknown>).packageId ?? ''),
+            raw as Record<string, unknown>
+          );
+          if (rec.packageId && rec.status === 'active') {
+            byPkgId.set(rec.packageId, rec);
+          }
+        });
+      }
+    }
+  } catch {
+    // Continue to subcollection / top-level reads
+  }
+
+  // 2. Read users/{uid}/enrolledPackages subcollection if rules permit
+  try {
+    const subSnap = await getDocs(collection(firestore, 'users', uid, 'enrolledPackages'));
+    subSnap.docs.forEach((d) => {
+      const rec = parsePackageEnrollmentDoc(d.id, d.data());
+      if (rec.status === 'active') {
+        byPkgId.set(rec.packageId || d.id, rec);
+      } else {
+        byPkgId.delete(rec.packageId || d.id);
+      }
+    });
+  } catch {
+    // Gracefully skip if rule not deployed yet
+  }
+
+  // 3. Read packageEnrollments filtered by userId if rules permit
+  try {
+    const q = query(collection(firestore, 'packageEnrollments'), where('userId', '==', uid));
+    const topSnap = await getDocs(q);
+    topSnap.docs.forEach((d) => {
+      const rec = parsePackageEnrollmentDoc(d.id, d.data());
+      if (rec.status === 'active') {
+        byPkgId.set(rec.packageId || d.id, rec);
+      }
+    });
+  } catch {
+    // Gracefully skip if rule not deployed yet
+  }
+
+  return Array.from(byPkgId.values()).sort((a, b) => b.enrolledAt - a.enrolledAt);
+}
+
+export async function fetchAllPackageEnrollments(): Promise<PackageEnrollmentRecord[]> {
+  const firestore = requireDb();
+  try {
+    const snap = await getDocs(collection(firestore, 'packageEnrollments'));
+    return snap.docs
+      .map((d) => parsePackageEnrollmentDoc(d.id, d.data()))
+      .sort((a, b) => b.enrolledAt - a.enrolledAt);
+  } catch {
+    // Fallback: try reading users/*/sync or return empty gracefully if rule wasn't deployed yet
+    return [];
+  }
+}
+
+export interface VerifyAndEnrollInput {
+  pkg: PackageItem;
+  transactionId: string;
+  paymentMethod: string;
+  senderPhone?: string;
+}
+
+export interface VerifyAndEnrollResult {
+  enrollment: PackageEnrollmentRecord;
+  alreadyEnrolled: boolean;
+  unlockedCounts: {
+    courses: number;
+    qb: number;
+    examCourses: number;
+    exams: number;
+  };
+  matchedFileName?: string;
+  matchedAmount?: number;
+}
+
+export async function verifyAndEnrollPackageWithTransaction(
+  input: VerifyAndEnrollInput
+): Promise<VerifyAndEnrollResult> {
+  const currentUser = getCurrentUser();
+  if (!currentUser || !currentUser.email) {
+    throw new Error('প্রথমে আপনার Google (Gmail) অ্যাকাউন্ট দিয়ে সাইন ইন করুন।');
+  }
+
+  const trimmedTrx = input.transactionId.trim();
+  if (trimmedTrx.length < 4) {
+    throw new Error('সঠিক Transaction ID লিখুন (কমপক্ষে ৪ অক্ষর)।');
+  }
+
+  const idToken = await currentUser.getIdToken(true);
+
+  const response = await fetch('/api/payments/verify-transaction', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      packageId: input.pkg.id,
+      transactionId: trimmedTrx,
+      paymentMethod: input.paymentMethod.trim() || 'bKash',
+      senderPhone: (input.senderPhone || '').trim(),
+    }),
+  });
+
+  const payload = (await response.json().catch(() => ({}))) as {
+    error?: string;
+    verified?: boolean;
+    alreadyClaimedByUser?: boolean;
+    claim?: {
+      normalizedTransactionId: string;
+      transactionId: string;
+      claimedAt: number;
+    };
+    matchedRecord?: {
+      amount?: number;
+      fileName?: string;
+    };
+  };
+
+  if (!response.ok || !payload.verified) {
+    throw new Error(payload.error || 'Transaction ID যাচাই করা যায়নি।');
+  }
+
+  const firestore = requireDb();
+  const nowMs = payload.claim?.claimedAt || Date.now();
+  const normalizedTrx = payload.claim?.normalizedTransactionId || trimmedTrx.toUpperCase();
+  const uid = currentUser.uid;
+  const userEmail = currentUser.email;
+  const userName = currentUser.displayName || userEmail.split('@')[0] || 'Learner';
+
+  const enrollmentRecord: PackageEnrollmentRecord = {
+    id: `${uid}_${input.pkg.id}`,
+    packageId: input.pkg.id,
+    packageTitle: input.pkg.title || input.pkg.id,
+    priceText: input.pkg.priceText,
+    userId: uid,
+    userEmail,
+    userName,
+    transactionId: trimmedTrx,
+    normalizedTransactionId: normalizedTrx,
+    paymentMethod: input.paymentMethod.trim() || 'bKash',
+    senderPhone: input.senderPhone?.trim() || undefined,
+    matchedAmount: payload.matchedRecord?.amount,
+    matchedFileName: payload.matchedRecord?.fileName,
+    includedCourseIds: input.pkg.includedCourseIds,
+    includedQbIds: input.pkg.includedQbIds,
+    includedExamCourseIds: input.pkg.includedExamCourseIds,
+    includedExamIds: input.pkg.includedExamIds,
+    bundleItems: input.pkg.bundleItems,
+    status: 'active',
+    enrolledAt: nowMs,
+  };
+
+  // Unlock courses & exam courses in user's existing permitted subcollections
+  const batch = writeBatch(firestore);
+  const bundleByKey = new Map(input.pkg.bundleItems.map((b) => [`${b.type}:${b.id}`, b]));
+
+  input.pkg.includedCourseIds.forEach((courseId) => {
+    const safeId = sanitizeDocId(courseId);
+    if (!safeId) return;
+    const itemMeta = bundleByKey.get(`course:${courseId}`);
+    batch.set(
+      doc(firestore, 'users', uid, 'courses', safeId),
+      {
+        id: safeId,
+        title: itemMeta?.title || courseId,
+        courseKey: itemMeta?.courseKey || normalizeCourseKey(itemMeta?.title || courseId),
+        driveFileId: itemMeta?.driveFileId || null,
+        isEnrolled: true,
+        enrolledViaPackageId: input.pkg.id,
+        transactionId: normalizedTrx,
+        enrolledAt: nowMs,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  });
+
+  // Collect all exam courses (directly selected OR parent of individually selected exams)
+  const examCourseMetaMap = new Map<string, { title: string }>();
+  input.pkg.includedExamCourseIds.forEach((ecId) => {
+    const meta = bundleByKey.get(`exam_course:${ecId}`);
+    examCourseMetaMap.set(ecId, { title: meta?.title || ecId });
+  });
+  input.pkg.includedExamIds.forEach((exId) => {
+    const meta = bundleByKey.get(`exam:${exId}`);
+    if (meta?.parentCourseId && !examCourseMetaMap.has(meta.parentCourseId)) {
+      examCourseMetaMap.set(meta.parentCourseId, { title: meta.parentCourseId });
+    }
+  });
+
+  examCourseMetaMap.forEach((meta, ecId) => {
+    const safeEcId = sanitizeDocId(ecId);
+    if (!safeEcId) return;
+    batch.set(
+      doc(firestore, 'users', uid, 'examEnrollments', safeEcId),
+      {
+        id: safeEcId,
+        courseId: safeEcId,
+        title: meta.title,
+        isEnrolled: true,
+        enrolledViaPackageId: input.pkg.id,
+        transactionId: normalizedTrx,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  });
+
+  // Consolidate all entitlements into users/{uid}/sync/packageEntitlements (always writable by owner)
+  const existingUserEnrollments = await fetchUserEnrolledPackages(uid).catch(() => []);
+  const mergedEnrollments = [
+    enrollmentRecord,
+    ...existingUserEnrollments.filter((e) => e.packageId !== input.pkg.id),
+  ];
+
+  const unlockedCourseIds = Array.from(
+    new Set(mergedEnrollments.flatMap((e) => e.includedCourseIds))
+  );
+  const unlockedQbIds = Array.from(new Set(mergedEnrollments.flatMap((e) => e.includedQbIds)));
+  const unlockedExamCourseIds = Array.from(
+    new Set(mergedEnrollments.flatMap((e) => e.includedExamCourseIds))
+  );
+  const unlockedExamIds = Array.from(new Set(mergedEnrollments.flatMap((e) => e.includedExamIds)));
+
+  batch.set(
+    doc(firestore, 'users', uid, 'sync', 'packageEntitlements'),
+    {
+      userId: uid,
+      userEmail,
+      activePackageIds: mergedEnrollments.map((e) => e.packageId),
+      unlockedCourseIds,
+      unlockedQbIds,
+      unlockedExamCourseIds,
+      unlockedExamIds,
+      enrollments: mergedEnrollments,
+      updatedAt: nowMs,
+    },
+    { merge: true }
+  );
+
+  await batch.commit();
+
+  // Best-effort write to enrolledPackages & packageEnrollments (covered by updated firestore.rules)
+  try {
+    await Promise.allSettled([
+      setDoc(
+        doc(firestore, 'users', uid, 'enrolledPackages', sanitizeDocId(input.pkg.id)),
+        {
+          ...enrollmentRecord,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      ),
+      setDoc(
+        doc(firestore, 'packageEnrollments', sanitizeDocId(`${uid}_${input.pkg.id}`)),
+        {
+          ...enrollmentRecord,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      ),
+    ]);
+  } catch {
+    // Non-fatal if updated Firestore rules haven't been deployed yet
+  }
+
+  return {
+    enrollment: enrollmentRecord,
+    alreadyEnrolled: Boolean(payload.alreadyClaimedByUser),
+    unlockedCounts: {
+      courses: input.pkg.includedCourseIds.length,
+      qb: input.pkg.includedQbIds.length,
+      examCourses: input.pkg.includedExamCourseIds.length,
+      exams: input.pkg.includedExamIds.length,
+    },
+    matchedFileName: payload.matchedRecord?.fileName,
+    matchedAmount: payload.matchedRecord?.amount,
+  };
+}
+
+export async function revokePackageEnrollmentAdmin(record: PackageEnrollmentRecord): Promise<void> {
+  const firestore = requireDb();
+  const currentUser = getCurrentUser();
+  if (!currentUser) {
+    throw new Error('Administrator sign-in required.');
+  }
+
+  const idToken = await currentUser.getIdToken();
+
+  // Release claim lock on server
+  await fetch(
+    `/api/payments/claims/${encodeURIComponent(record.normalizedTransactionId || record.transactionId)}`,
+    {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+    }
+  ).catch(() => null);
+
+  await Promise.allSettled([
+    deleteDoc(
+      doc(
+        firestore,
+        'transactionClaims',
+        sanitizeDocId(record.normalizedTransactionId || record.transactionId)
+      )
+    ),
+    updateDoc(doc(firestore, 'packageEnrollments', sanitizeDocId(record.id)), {
+      status: 'revoked',
+      updatedAt: serverTimestamp(),
+    }),
+    deleteDoc(
+      doc(firestore, 'users', record.userId, 'enrolledPackages', sanitizeDocId(record.packageId))
+    ),
+  ]);
+}
+
+export interface BackupScanTestResult {
+  filesCount: number;
+  totalRecords: number;
+  files: Array<{
+    id: string;
+    name: string;
+    mimeType: string;
+    recordCount: number;
+    error?: string;
+  }>;
+}
+
+export async function testBackupFolderScan(
+  backupFolderUrl: string,
+  driveAccessToken?: string | null
+): Promise<BackupScanTestResult> {
+  const currentUser = getCurrentUser();
+  if (!currentUser) {
+    throw new Error('Administrator sign-in required.');
+  }
+  const idToken = await currentUser.getIdToken();
+  const res = await fetch('/api/payments/test-backup-scan', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      backupFolderUrl: backupFolderUrl.trim(),
+      driveAccessToken: driveAccessToken || undefined,
+    }),
+  });
+  const payload = (await res.json().catch(() => ({}))) as BackupScanTestResult & { error?: string };
+  if (!res.ok) {
+    throw new Error(payload.error || 'Failed to scan memorizer backup folder.');
+  }
+  return payload;
 }
 

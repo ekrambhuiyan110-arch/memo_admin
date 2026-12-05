@@ -1,36 +1,70 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import QRCode from 'qrcode';
+import * as XLSX from 'xlsx';
 import {
   ArrowDown,
   ArrowUp,
+  BookOpen,
+  CalendarClock,
   Check,
   Copy,
+  CreditCard,
+  Download,
   ExternalLink,
   Eye,
+  FolderSync,
+  HelpCircle,
   Image as ImageIcon,
   Layers,
+  Link2,
   Package,
   Pencil,
   Plus,
+  QrCode,
+  RefreshCw,
+  Save,
   Search,
   Sparkles,
+  Store,
   Trash2,
+  Upload,
+  Users,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
-import { extractDriveFileId } from '../../services/driveService';
+import {
+  extractDriveFileId,
+  isCourseOrQbSpreadsheet,
+  listDriveFolderFiles,
+} from '../../services/driveService';
 import {
   deletePackageItem,
+  fetchAllPackageEnrollments,
+  revokePackageEnrollmentAdmin,
   savePackageItem,
+  savePaymentConfig,
+  syncDriveFilesToCatalog,
+  testBackupFolderScan,
   togglePackageActive,
   updatePackageDisplayOrder,
+  type BackupScanTestResult,
 } from '../../services/memorizerService';
 import {
+  DEFAULT_CONTENT_SOURCES,
   PACKAGE_FEATURE_OPTIONS,
   PACKAGE_ROUTE_OPTIONS,
+  type ContentCatalogItem,
+  type ContentSourcesConfig,
+  type ExamControlItem,
+  type ExamCourseCatalogItem,
   type PackageBannerMode,
+  type PackageBundleItem,
+  type PackageEnrollmentRecord,
   type PackageItem,
   type PackageTargetRoute,
+  type PaymentAccountMethod,
+  type PaymentConfig,
 } from '../../types/memorizer';
 import {
   EXCEL_TABLE,
@@ -43,18 +77,34 @@ import {
   EXCEL_THEAD_ROW,
   EXCEL_TR,
 } from '../../utils/excelStyles';
-import { formatRelativeTime, isSafeHttpUrl, sanitizeDocId } from '../../utils/firestore';
+import {
+  formatDateTime,
+  formatRelativeTime,
+  isSafeHttpUrl,
+  sanitizeDocId,
+} from '../../utils/firestore';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { StatusBadge } from '../StatusBadge';
 
 interface PackagesViewProps {
   loading: boolean;
   packages: PackageItem[];
+  contentCatalog: ContentCatalogItem[];
+  examCourses: ExamCourseCatalogItem[];
+  examControls: ExamControlItem[];
+  sources: ContentSourcesConfig;
+  paymentConfig: PaymentConfig;
   onPackagesChange: (next: PackageItem[]) => void;
+  onContentCatalogChange: (next: ContentCatalogItem[]) => void;
+  onPaymentConfigChange: (next: PaymentConfig) => void;
+  onCatalogVersionBumped: (nextVersion: number | null) => void;
+  onOpenStorefront: (packageId?: string) => void;
 }
 
+type AdminPackagesTab = 'packages' | 'payment' | 'enrollments';
 type StatusFilter = 'all' | 'active' | 'hidden';
 type ModeFilter = 'all' | PackageBannerMode;
+type ComboPickerTab = 'course' | 'qb' | 'exam';
 
 const ACCENT_COLOR_PRESETS = [
   '#4F46E5',
@@ -74,9 +124,10 @@ function slugifyPackageId(raw: string): string {
   return cleaned.slice(0, 64) || `pkg_${Date.now().toString(36)}`;
 }
 
-function resolvePreviewImageUrl(rawUrl: string): string {
+export function resolvePreviewImageUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
   if (!trimmed) return '';
+  if (trimmed.startsWith('data:image/')) return trimmed;
   if (trimmed.includes('drive.google.com')) {
     const fileId = extractDriveFileId(trimmed);
     if (fileId) {
@@ -92,6 +143,12 @@ function formatPreviewPrice(raw: string): string {
   return /^\d+(?:\.\d+)?$/.test(trimmed) ? `৳${trimmed}` : trimmed;
 }
 
+function buildWebsiteEnrollUrl(packageId: string): string {
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const safeId = sanitizeDocId(packageId || 'package');
+  return origin ? `${origin}/?enroll=${encodeURIComponent(safeId)}` : `/?enroll=${encodeURIComponent(safeId)}`;
+}
+
 function buildEmptyPackageForm(nextOrder: number): Omit<PackageItem, 'updatedAt' | 'updatedBy'> {
   return {
     id: '',
@@ -99,12 +156,17 @@ function buildEmptyPackageForm(nextOrder: number): Omit<PackageItem, 'updatedAt'
     title: '',
     subtitle: '',
     badgeText: 'BEST VALUE',
-    features: ['Courses', 'Question Bank', 'Exams', 'eBooks', 'Articles'],
-    includeCourses: true,
-    includeQb: true,
-    includeExams: true,
-    includeBooks: true,
-    includeArticles: true,
+    features: ['Courses', 'Question Bank', 'Exams'],
+    includeCourses: false,
+    includeQb: false,
+    includeExams: false,
+    includeBooks: false,
+    includeArticles: false,
+    includedCourseIds: [],
+    includedQbIds: [],
+    includedExamCourseIds: [],
+    includedExamIds: [],
+    bundleItems: [],
     priceText: '৳499',
     originalPriceText: '৳999',
     accentColorHex: '#4F46E5',
@@ -118,10 +180,60 @@ function buildEmptyPackageForm(nextOrder: number): Omit<PackageItem, 'updatedAt'
   };
 }
 
-export function PackagesView({ loading, packages, onPackagesChange }: PackagesViewProps) {
-  const { user } = useAuth();
+function compressQrImageFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read QR image file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image file.'));
+      img.onload = () => {
+        const maxSide = 440;
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas context unavailable.'));
+          return;
+        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        const dataUrl = canvas.toDataURL('image/png', 0.9);
+        if (dataUrl.length > 350000) {
+          resolve(canvas.toDataURL('image/jpeg', 0.85));
+        } else {
+          resolve(dataUrl);
+        }
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export function PackagesView({
+  loading,
+  packages,
+  contentCatalog,
+  examCourses,
+  examControls,
+  sources,
+  paymentConfig,
+  onPackagesChange,
+  onContentCatalogChange,
+  onPaymentConfigChange,
+  onCatalogVersionBumped,
+  onOpenStorefront,
+}: PackagesViewProps) {
+  const { user, driveAccessToken } = useAuth();
   const { showToast } = useToast();
 
+  const [activeTab, setActiveTab] = useState<AdminPackagesTab>('packages');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [modeFilter, setModeFilter] = useState<ModeFilter>('all');
@@ -129,9 +241,15 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [idTouched, setIdTouched] = useState(false);
+  const [actionUrlTouched, setActionUrlTouched] = useState(false);
   const [customFeatureInput, setCustomFeatureInput] = useState('');
   const [previewTab, setPreviewTab] = useState<'card' | 'dialog'>('card');
   const [previewImageFailed, setPreviewImageFailed] = useState(false);
+
+  // Combo picker inside Add/Edit modal
+  const [comboTab, setComboTab] = useState<ComboPickerTab>('course');
+  const [comboSearch, setComboSearch] = useState('');
+  const [syncingDriveCombo, setSyncingDriveCombo] = useState<ComboPickerTab | null>(null);
 
   const [form, setForm] = useState<Omit<PackageItem, 'updatedAt' | 'updatedBy'>>(() =>
     buildEmptyPackageForm(1)
@@ -140,6 +258,81 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
   const [busyId, setBusyId] = useState<string | null>(null);
   const [deletingPkg, setDeletingPkg] = useState<PackageItem | null>(null);
   const [quickPreviewPkg, setQuickPreviewPkg] = useState<PackageItem | null>(null);
+
+  // Payment & Backup Settings state
+  const [payForm, setPayForm] = useState<PaymentConfig>(paymentConfig);
+  const [savingPay, setSavingPay] = useState(false);
+  const [testingBackup, setTestingBackup] = useState(false);
+  const [backupTestResult, setBackupTestResult] = useState<BackupScanTestResult | null>(null);
+  const [autoQrDataUrl, setAutoQrDataUrl] = useState<string>('');
+
+  // Enrollments tab state
+  const [enrollments, setEnrollments] = useState<PackageEnrollmentRecord[]>([]);
+  const [enrollmentsLoading, setEnrollmentsLoading] = useState(false);
+  const [enrollmentSearch, setEnrollmentSearch] = useState('');
+  const [revokingRecord, setRevokingRecord] = useState<PackageEnrollmentRecord | null>(null);
+  const [revokingBusy, setRevokingBusy] = useState(false);
+
+  useEffect(() => {
+    setPayForm(paymentConfig);
+  }, [paymentConfig]);
+
+  useEffect(() => {
+    const num = (payForm.primaryNumber || payForm.paymentMethods[0]?.number || '').trim();
+    if (!num) {
+      setAutoQrDataUrl('');
+      return;
+    }
+    let cancelled = false;
+    QRCode.toDataURL(num, { width: 220, margin: 2 })
+      .then((url) => {
+        if (!cancelled) setAutoQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setAutoQrDataUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [payForm.primaryNumber, payForm.paymentMethods]);
+
+  const loadEnrollments = async () => {
+    setEnrollmentsLoading(true);
+    try {
+      const list = await fetchAllPackageEnrollments();
+      setEnrollments(list);
+    } catch {
+      setEnrollments([]);
+    } finally {
+      setEnrollmentsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'enrollments') {
+      loadEnrollments();
+    }
+  }, [activeTab]);
+
+  // Available Drive catalog items for package combo builder
+  const availableCourses = useMemo(
+    () => contentCatalog.filter((c) => c.type === 'course' && !c.isDeleted),
+    [contentCatalog]
+  );
+  const availableQbs = useMemo(
+    () => contentCatalog.filter((c) => c.type === 'qb' && !c.isDeleted),
+    [contentCatalog]
+  );
+  const examsByCourseId = useMemo(() => {
+    const map = new Map<string, ExamControlItem[]>();
+    examControls.forEach((ex) => {
+      const list = map.get(ex.courseId) ?? [];
+      list.push(ex);
+      map.set(ex.courseId, list);
+    });
+    map.forEach((list) => list.sort((a, b) => a.serialNumber - b.serialNumber));
+    return map;
+  }, [examControls]);
 
   const sortedPackages = useMemo(
     () =>
@@ -171,16 +364,204 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
         pkg.badgeText.toLowerCase().includes(q) ||
         pkg.id.toLowerCase().includes(q) ||
         pkg.targetRoute.toLowerCase().includes(q) ||
-        pkg.features.some((f) => f.toLowerCase().includes(q))
+        pkg.features.some((f) => f.toLowerCase().includes(q)) ||
+        pkg.bundleItems.some((b) => b.title.toLowerCase().includes(q))
       );
     });
   }, [sortedPackages, statusFilter, modeFilter, searchQuery]);
+
+  const filteredEnrollments = useMemo(() => {
+    const q = enrollmentSearch.trim().toLowerCase();
+    if (!q) return enrollments;
+    return enrollments.filter(
+      (rec) =>
+        rec.userEmail.toLowerCase().includes(q) ||
+        rec.transactionId.toLowerCase().includes(q) ||
+        rec.packageTitle.toLowerCase().includes(q) ||
+        rec.userName.toLowerCase().includes(q)
+    );
+  }, [enrollments, enrollmentSearch]);
+
+  const rebuildBundleItemsFromIds = (
+    nextCourseIds: string[],
+    nextQbIds: string[],
+    nextExamCourseIds: string[],
+    nextExamIds: string[]
+  ): PackageBundleItem[] => {
+    const items: PackageBundleItem[] = [];
+    const courseById = new Map(availableCourses.map((c) => [c.id, c]));
+    const qbById = new Map(availableQbs.map((q) => [q.id, q]));
+    const examCourseById = new Map(examCourses.map((ec) => [ec.courseId, ec]));
+    const examById = new Map(examControls.map((ex) => [ex.examId, ex]));
+
+    nextCourseIds.forEach((cid) => {
+      const c = courseById.get(cid);
+      const existing = form.bundleItems.find((b) => b.type === 'course' && b.id === cid);
+      items.push({
+        id: cid,
+        type: 'course',
+        title: c?.title || existing?.title || cid,
+        subtitle: c?.category || existing?.subtitle,
+        courseKey: c?.courseKey || existing?.courseKey,
+        driveFileId: c?.driveFileId || existing?.driveFileId,
+      });
+    });
+
+    nextQbIds.forEach((qid) => {
+      const q = qbById.get(qid);
+      const existing = form.bundleItems.find((b) => b.type === 'qb' && b.id === qid);
+      items.push({
+        id: qid,
+        type: 'qb',
+        title: q?.title || existing?.title || qid,
+        subtitle: q?.category || existing?.subtitle,
+        courseKey: q?.courseKey || existing?.courseKey,
+        driveFileId: q?.driveFileId || existing?.driveFileId,
+      });
+    });
+
+    nextExamCourseIds.forEach((ecId) => {
+      const ec = examCourseById.get(ecId);
+      const existing = form.bundleItems.find((b) => b.type === 'exam_course' && b.id === ecId);
+      items.push({
+        id: ecId,
+        type: 'exam_course',
+        title: ec?.title || existing?.title || ecId,
+        subtitle: ec?.subtitle || existing?.subtitle,
+        driveFileId: ec?.driveFileId || existing?.driveFileId,
+      });
+    });
+
+    nextExamIds.forEach((exId) => {
+      const ex = examById.get(exId);
+      const existing = form.bundleItems.find((b) => b.type === 'exam' && b.id === exId);
+      items.push({
+        id: exId,
+        type: 'exam',
+        title: ex?.title || existing?.title || exId,
+        subtitle: ex?.subject || existing?.subtitle,
+        parentCourseId: ex?.courseId || existing?.parentCourseId,
+      });
+    });
+
+    return items;
+  };
+
+  const applyBundleSelections = (
+    nextCourseIds: string[],
+    nextQbIds: string[],
+    nextExamCourseIds: string[],
+    nextExamIds: string[]
+  ) => {
+    const bundleItems = rebuildBundleItemsFromIds(
+      nextCourseIds,
+      nextQbIds,
+      nextExamCourseIds,
+      nextExamIds
+    );
+    setForm((prev) => ({
+      ...prev,
+      includedCourseIds: nextCourseIds,
+      includedQbIds: nextQbIds,
+      includedExamCourseIds: nextExamCourseIds,
+      includedExamIds: nextExamIds,
+      bundleItems,
+      includeCourses: nextCourseIds.length > 0 ? true : prev.includeCourses,
+      includeQb: nextQbIds.length > 0 ? true : prev.includeQb,
+      includeExams:
+        nextExamCourseIds.length > 0 || nextExamIds.length > 0 ? true : prev.includeExams,
+    }));
+  };
+
+  const toggleCourseInBundle = (courseId: string) => {
+    const exists = form.includedCourseIds.includes(courseId);
+    const next = exists
+      ? form.includedCourseIds.filter((id) => id !== courseId)
+      : [...form.includedCourseIds, courseId];
+    applyBundleSelections(next, form.includedQbIds, form.includedExamCourseIds, form.includedExamIds);
+  };
+
+  const toggleQbInBundle = (qbId: string) => {
+    const exists = form.includedQbIds.includes(qbId);
+    const next = exists
+      ? form.includedQbIds.filter((id) => id !== qbId)
+      : [...form.includedQbIds, qbId];
+    applyBundleSelections(form.includedCourseIds, next, form.includedExamCourseIds, form.includedExamIds);
+  };
+
+  const toggleExamCourseInBundle = (courseId: string) => {
+    const exists = form.includedExamCourseIds.includes(courseId);
+    const nextCourses = exists
+      ? form.includedExamCourseIds.filter((id) => id !== courseId)
+      : [...form.includedExamCourseIds, courseId];
+    // When selecting/deselecting an exam course, also toggle its nested exams if desired or keep explicit
+    const childExamIds = (examsByCourseId.get(courseId) ?? []).map((e) => e.examId);
+    const nextExams = exists
+      ? form.includedExamIds.filter((eid) => !childExamIds.includes(eid))
+      : Array.from(new Set([...form.includedExamIds, ...childExamIds]));
+    applyBundleSelections(form.includedCourseIds, form.includedQbIds, nextCourses, nextExams);
+  };
+
+  const toggleSingleExamInBundle = (exam: ExamControlItem) => {
+    const exists = form.includedExamIds.includes(exam.examId);
+    const nextExams = exists
+      ? form.includedExamIds.filter((id) => id !== exam.examId)
+      : [...form.includedExamIds, exam.examId];
+    const nextExamCourses = !exists && !form.includedExamCourseIds.includes(exam.courseId)
+      ? [...form.includedExamCourseIds, exam.courseId]
+      : form.includedExamCourseIds;
+    applyBundleSelections(form.includedCourseIds, form.includedQbIds, nextExamCourses, nextExams);
+  };
+
+  const handleSyncDriveFolderForCombo = async (target: ComboPickerTab) => {
+    if (!user?.email || !user?.uid) return;
+    if (target === 'exam') {
+      showToast(
+        'Exam items sync from Exams tab',
+        'info',
+        'Open Exams section to import new workbooks, or existing courses/exams below are ready.'
+      );
+      return;
+    }
+
+    const folderUrl =
+      target === 'course'
+        ? sources.coursesDriveUrl.trim() || DEFAULT_CONTENT_SOURCES.coursesDriveUrl
+        : sources.questionBankDriveUrl.trim() || DEFAULT_CONTENT_SOURCES.questionBankDriveUrl;
+
+    setSyncingDriveCombo(target);
+    try {
+      const files = await listDriveFolderFiles(folderUrl, driveAccessToken);
+      const validFiles = files.filter(isCourseOrQbSpreadsheet);
+      const result = await syncDriveFilesToCatalog(
+        target,
+        validFiles,
+        contentCatalog,
+        user.email,
+        user.uid
+      );
+      onContentCatalogChange(result.mergedItems);
+      onCatalogVersionBumped(result.nextVersion);
+      showToast(
+        `Synced ${target === 'course' ? 'Courses' : 'Question Bank'} from Drive`,
+        'success',
+        `${validFiles.length} Drive files checked (${result.addedCount} added)`
+      );
+    } catch (err) {
+      showToast('Drive sync failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSyncingDriveCombo(null);
+    }
+  };
 
   const openCreateModal = () => {
     const maxOrder = sortedPackages.reduce((max, p) => Math.max(max, p.displayOrder), 0);
     setEditingId(null);
     setIdTouched(false);
+    setActionUrlTouched(false);
     setCustomFeatureInput('');
+    setComboTab('course');
+    setComboSearch('');
     setPreviewTab('card');
     setPreviewImageFailed(false);
     setForm(buildEmptyPackageForm(maxOrder + 1));
@@ -190,7 +571,10 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
   const openEditModal = (pkg: PackageItem) => {
     setEditingId(pkg.id);
     setIdTouched(true);
+    setActionUrlTouched(Boolean(pkg.actionUrl));
     setCustomFeatureInput('');
+    setComboTab('course');
+    setComboSearch('');
     setPreviewTab('card');
     setPreviewImageFailed(false);
     setForm({
@@ -205,6 +589,11 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
       includeExams: pkg.includeExams,
       includeBooks: pkg.includeBooks,
       includeArticles: pkg.includeArticles,
+      includedCourseIds: [...pkg.includedCourseIds],
+      includedQbIds: [...pkg.includedQbIds],
+      includedExamCourseIds: [...pkg.includedExamCourseIds],
+      includedExamIds: [...pkg.includedExamIds],
+      bundleItems: [...pkg.bundleItems],
       priceText: pkg.priceText,
       originalPriceText: pkg.originalPriceText,
       accentColorHex: pkg.accentColorHex || '#4F46E5',
@@ -221,15 +610,20 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
 
   const handleDuplicate = (pkg: PackageItem) => {
     const maxOrder = sortedPackages.reduce((max, p) => Math.max(max, p.displayOrder), 0);
+    const nextId = sanitizeDocId(`${pkg.id}_copy`);
     setEditingId(null);
     setIdTouched(true);
+    setActionUrlTouched(false);
     setCustomFeatureInput('');
+    setComboTab('course');
+    setComboSearch('');
     setPreviewTab('card');
     setPreviewImageFailed(false);
     setForm({
       ...pkg,
-      id: sanitizeDocId(`${pkg.id}_copy`),
+      id: nextId,
       title: pkg.title ? `${pkg.title} (Copy)` : '',
+      actionUrl: buildWebsiteEnrollUrl(nextId),
       displayOrder: maxOrder + 1,
       isActive: false,
     });
@@ -303,14 +697,22 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
       }
     }
 
-    if (form.actionUrl.trim() && !isSafeHttpUrl(form.actionUrl)) {
+    const finalActionUrl = form.actionUrl.trim() || buildWebsiteEnrollUrl(finalId);
+    if (finalActionUrl && !isSafeHttpUrl(finalActionUrl)) {
       showToast('Invalid action URL', 'error', 'Action URL must start with https:// or http://.');
       return;
     }
 
     setSaving(true);
     try {
-      const saved = await savePackageItem({ ...form, id: finalId }, user.email);
+      const saved = await savePackageItem(
+        {
+          ...form,
+          id: finalId,
+          actionUrl: finalActionUrl,
+        },
+        user.email
+      );
       const exists = packages.some((p) => p.id === saved.id);
       const nextList = exists
         ? packages.map((p) => (p.id === saved.id ? saved : p))
@@ -384,336 +786,1024 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
     }
   };
 
-  const handleCopyId = async (id: string) => {
+  const handleCopyText = async (text: string, label: string) => {
     try {
-      await navigator.clipboard.writeText(id);
-      showToast('Package ID copied', 'success', id);
+      await navigator.clipboard.writeText(text);
+      showToast(`${label} copied`, 'success', text);
     } catch {
       showToast('Copy failed', 'error');
     }
   };
 
+  /* ============================================================
+   * Payment Config & Backup Folder Handlers
+   * ============================================================ */
+  const handleAddPaymentMethod = () => {
+    const nextMethod: PaymentAccountMethod = {
+      id: `method_${Date.now().toString(36)}`,
+      provider: 'Nagad',
+      accountType: 'Personal',
+      number: '',
+      note: 'Send Money',
+    };
+    setPayForm((prev) => ({
+      ...prev,
+      paymentMethods: [...prev.paymentMethods, nextMethod],
+    }));
+  };
+
+  const handleUpdatePaymentMethod = (id: string, patch: Partial<PaymentAccountMethod>) => {
+    setPayForm((prev) => {
+      const nextMethods = prev.paymentMethods.map((m) => (m.id === id ? { ...m, ...patch } : m));
+      return {
+        ...prev,
+        paymentMethods: nextMethods,
+        primaryNumber: nextMethods[0]?.number || prev.primaryNumber,
+      };
+    });
+  };
+
+  const handleRemovePaymentMethod = (id: string) => {
+    setPayForm((prev) => {
+      const nextMethods = prev.paymentMethods.filter((m) => m.id !== id);
+      return {
+        ...prev,
+        paymentMethods: nextMethods,
+        primaryNumber: nextMethods[0]?.number || '',
+      };
+    });
+  };
+
+  const handleQrFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const compressed = await compressQrImageFile(file);
+      setPayForm((prev) => ({ ...prev, qrCodeImageUrl: compressed }));
+      showToast('QR code image loaded', 'success', 'Click Save Payment Settings to publish.');
+    } catch (err) {
+      showToast('QR image failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleSavePaymentConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user?.email) return;
+
+    if (
+      payForm.qrCodeImageUrl.trim() &&
+      !payForm.qrCodeImageUrl.trim().startsWith('data:image/') &&
+      !isSafeHttpUrl(payForm.qrCodeImageUrl)
+    ) {
+      showToast('Invalid QR image URL', 'error', 'Use an HTTPS / Drive URL or upload an image file.');
+      return;
+    }
+
+    if (payForm.memorizerBackupFolderUrl.trim() && !isSafeHttpUrl(payForm.memorizerBackupFolderUrl)) {
+      showToast('Invalid Drive backup folder URL', 'error', 'Must start with https://');
+      return;
+    }
+
+    setSavingPay(true);
+    try {
+      const saved = await savePaymentConfig(payForm, user.email);
+      setPayForm(saved);
+      onPaymentConfigChange(saved);
+      showToast('Payment & backup settings saved', 'success', 'appConfig/payment updated');
+    } catch (err) {
+      showToast('Save failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSavingPay(false);
+    }
+  };
+
+  const handleTestBackupFolder = async () => {
+    const folderUrl = payForm.memorizerBackupFolderUrl.trim();
+    if (!folderUrl) {
+      showToast('Enter backup folder URL first', 'error');
+      return;
+    }
+    setTestingBackup(true);
+    setBackupTestResult(null);
+    try {
+      const res = await testBackupFolderScan(folderUrl, driveAccessToken);
+      setBackupTestResult(res);
+      showToast(
+        'Backup folder scanned',
+        'success',
+        `${res.filesCount} file(s) · ${res.totalRecords} TrxID record(s) found`
+      );
+    } catch (err) {
+      showToast('Scan failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setTestingBackup(false);
+    }
+  };
+
+  const handleDownloadSampleExcel = () => {
+    const rows = [
+      {
+        transactionId: 'BKA9X23KLM1',
+        amount: 499,
+        method: 'bKash',
+        sender: '017XXXXXXXX',
+        gmail: '',
+        status: 'verified',
+        date: '2026-12-04',
+      },
+      {
+        transactionId: 'NGD4P88RTQ9',
+        amount: 999,
+        method: 'Nagad',
+        sender: '018XXXXXXXX',
+        gmail: '',
+        status: 'verified',
+        date: '2026-12-04',
+      },
+    ];
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'transactions');
+    XLSX.writeFile(wb, 'transactions_backup_template.xlsx');
+  };
+
+  const handleDownloadSampleJson = () => {
+    const sample = {
+      transactions: [
+        {
+          transactionId: 'BKA9X23KLM1',
+          amount: 499,
+          method: 'bKash',
+          sender: '017XXXXXXXX',
+          gmail: '',
+          status: 'verified',
+          date: '2026-12-04',
+        },
+        {
+          transactionId: 'NGD4P88RTQ9',
+          amount: 999,
+          method: 'Nagad',
+          sender: '018XXXXXXXX',
+          gmail: '',
+          status: 'verified',
+          date: '2026-12-04',
+        },
+      ],
+    };
+    const blob = new Blob([JSON.stringify(sample, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'transactions.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleConfirmRevokeEnrollment = async () => {
+    if (!revokingRecord) return;
+    setRevokingBusy(true);
+    try {
+      await revokePackageEnrollmentAdmin(revokingRecord);
+      setEnrollments((prev) =>
+        prev.map((r) => (r.id === revokingRecord.id ? { ...r, status: 'revoked' } : r))
+      );
+      showToast(
+        'Enrollment revoked & TrxID released',
+        'success',
+        revokingRecord.normalizedTransactionId
+      );
+      setRevokingRecord(null);
+    } catch (err) {
+      showToast('Revoke failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setRevokingBusy(false);
+    }
+  };
+
   const resolvedFormImage = resolvePreviewImageUrl(form.imageUrl);
+  const resolvedConfigQr = resolvePreviewImageUrl(payForm.qrCodeImageUrl);
   const safeAccent = /^#[0-9a-fA-F]{6}$/.test(form.accentColorHex.trim())
     ? form.accentColorHex.trim()
     : '#4F46E5';
 
+  const comboFilterQuery = comboSearch.trim().toLowerCase();
+  const filteredComboCourses = availableCourses.filter(
+    (c) =>
+      !comboFilterQuery ||
+      c.title.toLowerCase().includes(comboFilterQuery) ||
+      c.category.toLowerCase().includes(comboFilterQuery)
+  );
+  const filteredComboQbs = availableQbs.filter(
+    (q) =>
+      !comboFilterQuery ||
+      q.title.toLowerCase().includes(comboFilterQuery) ||
+      q.category.toLowerCase().includes(comboFilterQuery)
+  );
+  const filteredComboExamCourses = examCourses.filter((ec) => {
+    if (!comboFilterQuery) return true;
+    const childExams = examsByCourseId.get(ec.courseId) ?? [];
+    return (
+      ec.title.toLowerCase().includes(comboFilterQuery) ||
+      childExams.some((ex) => ex.title.toLowerCase().includes(comboFilterQuery))
+    );
+  });
+
   return (
     <div className="space-y-3.5">
-      {/* Compact Header Card */}
-      <div className="flex flex-col gap-2.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800 dark:bg-zinc-900">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              App Packages &amp; Promotional Banners
-            </h2>
-            <span className="font-mono text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
-              {counts.active} active · {counts.hidden} hidden
-            </span>
-          </div>
-          <p className="mt-0.5 truncate font-mono text-[11px] text-zinc-400 dark:text-zinc-500">
-            Firestore: /packages/{'{packageId}'} · Auto-synced to Android home feed
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={openCreateModal}
-          className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white transition-colors hover:bg-indigo-700 whitespace-nowrap"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          New Package
-        </button>
-      </div>
-
-      {/* Filters & Search Bar */}
-      <div className="flex flex-col gap-2.5 rounded-lg border border-zinc-200 bg-white p-3 lg:flex-row lg:items-center lg:justify-between dark:border-zinc-800 dark:bg-zinc-900">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:flex-1">
-          <div className="relative flex-1 sm:max-w-xs">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search packages, badges, routes..."
-              className="h-8 w-full rounded-md border border-zinc-200 bg-zinc-50 pl-8 pr-3 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500"
-            />
+      {/* Compact Header & Sub-Tabs */}
+      <div className="flex flex-col gap-3 rounded-lg border border-zinc-200 bg-white px-3.5 py-3 dark:border-zinc-800 dark:bg-zinc-900">
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                Packages, Course Combos &amp; Payment Checkout
+              </h2>
+              <span className="font-mono text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
+                {counts.active} active · {counts.hidden} hidden
+              </span>
+            </div>
+            <p className="mt-0.5 truncate font-mono text-[11px] text-zinc-400 dark:text-zinc-500">
+              Firestore: /packages/{'{packageId}'} · Drive Course/QB/Exam Combo + TrxID Verification
+            </p>
           </div>
 
-          <select
-            value={modeFilter}
-            onChange={(e) => setModeFilter(e.target.value as ModeFilter)}
-            aria-label="Filter by banner mode"
-            className="h-8 rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-xs font-medium text-zinc-800 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
-          >
-            <option value="all">All Banner Modes</option>
-            <option value="template">Template Card</option>
-            <option value="image">Image Banner</option>
-          </select>
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => onOpenStorefront()}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 transition-colors hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
+            >
+              <Store className="h-3.5 w-3.5" />
+              Student Storefront
+            </button>
+
+            {activeTab === 'packages' && (
+              <button
+                type="button"
+                onClick={openCreateModal}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white transition-colors hover:bg-indigo-700 whitespace-nowrap"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                New Package
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="flex items-center gap-0.5 self-start rounded-md bg-zinc-100 p-0.5 lg:self-auto dark:bg-zinc-950">
+        {/* Sub-navigation Tabs */}
+        <div className="flex flex-wrap items-center gap-1 rounded-md bg-zinc-100 p-0.5 self-start dark:bg-zinc-950">
           {(
             [
-              { id: 'all', label: `All (${counts.all})` },
-              { id: 'active', label: `Active (${counts.active})` },
-              { id: 'hidden', label: `Hidden (${counts.hidden})` },
+              { id: 'packages', label: `Packages (${counts.all})`, icon: Package },
+              { id: 'payment', label: 'Payment & Backup Drive', icon: CreditCard },
+              { id: 'enrollments', label: 'Enrollments & TrxIDs', icon: Users },
             ] as const
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setStatusFilter(tab.id)}
-              className={`h-7 rounded px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                statusFilter === tab.id
-                  ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
-                  : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`inline-flex h-7 items-center gap-1.5 rounded px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
+                    : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
+                }`}
+              >
+                <Icon
+                  className={`h-3.5 w-3.5 ${
+                    active ? 'text-indigo-600 dark:text-indigo-400' : 'text-zinc-400'
+                  }`}
+                />
+                {tab.label}
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      {/* Packages Table */}
-      <div className={EXCEL_TABLE_WRAPPER}>
-        {loading ? (
-          <div className="space-y-2 p-3.5">
-            {Array.from({ length: 4 }).map((_, idx) => (
-              <div
-                key={idx}
-                className="h-10 animate-pulse rounded bg-zinc-100 dark:bg-zinc-800"
-              />
-            ))}
-          </div>
-        ) : filteredPackages.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-2.5 p-10 text-center">
-            <Package className="h-7 w-7 text-zinc-300 dark:text-zinc-600" />
-            <div className="space-y-1">
-              <p className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                No packages found
-              </p>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                Create an auto-template bundle or image banner to advertise courses, eBooks, and exams in the app.
-              </p>
+      {/* ============================================================
+          TAB 1: PACKAGES LIST
+         ============================================================ */}
+      {activeTab === 'packages' && (
+        <>
+          <div className="flex flex-col gap-2.5 rounded-lg border border-zinc-200 bg-white p-3 lg:flex-row lg:items-center lg:justify-between dark:border-zinc-800 dark:bg-zinc-900">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:flex-1">
+              <div className="relative flex-1 sm:max-w-xs">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search packages, courses, badges..."
+                  className="h-8 w-full rounded-md border border-zinc-200 bg-zinc-50 pl-8 pr-3 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500"
+                />
+              </div>
+
+              <select
+                value={modeFilter}
+                onChange={(e) => setModeFilter(e.target.value as ModeFilter)}
+                aria-label="Filter by banner mode"
+                className="h-8 rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-xs font-medium text-zinc-800 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
+              >
+                <option value="all">All Banner Modes</option>
+                <option value="template">Template Card</option>
+                <option value="image">Image Banner</option>
+              </select>
             </div>
-            <button
-              type="button"
-              onClick={openCreateModal}
-              className="mt-1 inline-flex h-8 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Create First Package
-            </button>
+
+            <div className="flex items-center gap-0.5 self-start rounded-md bg-zinc-100 p-0.5 lg:self-auto dark:bg-zinc-950">
+              {(
+                [
+                  { id: 'all', label: `All (${counts.all})` },
+                  { id: 'active', label: `Active (${counts.active})` },
+                  { id: 'hidden', label: `Hidden (${counts.hidden})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={`h-7 rounded px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                    statusFilter === tab.id
+                      ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
+                      : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
           </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className={EXCEL_TABLE}>
-              <thead>
-                <tr className={EXCEL_THEAD_ROW}>
-                  <th className={EXCEL_TH_INDEX}>Order</th>
-                  <th className={EXCEL_TH}>Package &amp; Mode</th>
-                  <th className={EXCEL_TH}>Features / Route</th>
-                  <th className={EXCEL_TH}>Price</th>
-                  <th className={EXCEL_TH}>Status</th>
-                  <th className={EXCEL_TH}>Updated</th>
-                  <th className={`${EXCEL_TH} text-right`}>Actions</th>
-                </tr>
-              </thead>
-              <tbody className={EXCEL_TBODY}>
-                {filteredPackages.map((pkg) => {
-                  const isBusy = busyId === pkg.id;
-                  const imgPreview = resolvePreviewImageUrl(pkg.imageUrl);
-                  return (
-                    <tr key={pkg.id} className={EXCEL_TR}>
-                      <td className={`${EXCEL_TD_INDEX} whitespace-nowrap`}>
-                        <div className="inline-flex items-center gap-1">
-                          <span className="min-w-[1.25rem] text-center font-mono text-xs font-semibold tabular-nums">
-                            {pkg.displayOrder}
-                          </span>
-                          <div className="flex flex-col">
-                            <button
-                              type="button"
-                              disabled={isBusy || pkg.displayOrder <= 1}
-                              onClick={() => handleStepOrder(pkg, -1)}
-                              className="rounded p-0.5 text-zinc-400 hover:bg-zinc-200 hover:text-zinc-800 disabled:opacity-30 dark:hover:bg-zinc-700 dark:hover:text-zinc-100"
-                              title="Move up (lower displayOrder)"
-                              aria-label={`Move ${pkg.title || pkg.id} up`}
-                            >
-                              <ArrowUp className="h-2.5 w-2.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => handleStepOrder(pkg, 1)}
-                              className="rounded p-0.5 text-zinc-400 hover:bg-zinc-200 hover:text-zinc-800 disabled:opacity-30 dark:hover:bg-zinc-700 dark:hover:text-zinc-100"
-                              title="Move down (higher displayOrder)"
-                              aria-label={`Move ${pkg.title || pkg.id} down`}
-                            >
-                              <ArrowDown className="h-2.5 w-2.5" />
-                            </button>
-                          </div>
-                        </div>
-                      </td>
 
-                      <td className={EXCEL_TD}>
-                        <div className="flex items-center gap-2.5">
-                          {pkg.bannerMode === 'image' && imgPreview ? (
-                            <img
-                              src={imgPreview}
-                              alt={pkg.title || pkg.id}
-                              referrerPolicy="no-referrer"
-                              className="h-9 w-14 shrink-0 rounded border border-zinc-200 bg-zinc-100 object-cover dark:border-zinc-700 dark:bg-zinc-800"
-                            />
-                          ) : (
-                            <div
-                              className="flex h-9 w-11 shrink-0 items-center justify-center rounded border border-zinc-200/70 text-white dark:border-zinc-700"
-                              style={{ backgroundColor: pkg.accentColorHex || '#4F46E5' }}
-                            >
-                              {pkg.bannerMode === 'image' ? (
-                                <ImageIcon className="h-4 w-4" />
-                              ) : (
-                                <Sparkles className="h-4 w-4" />
-                              )}
+          <div className={EXCEL_TABLE_WRAPPER}>
+            {loading ? (
+              <div className="space-y-2 p-3.5">
+                {Array.from({ length: 4 }).map((_, idx) => (
+                  <div
+                    key={idx}
+                    className="h-10 animate-pulse rounded bg-zinc-100 dark:bg-zinc-800"
+                  />
+                ))}
+              </div>
+            ) : filteredPackages.length === 0 ? (
+              <div className="flex flex-col items-center justify-center gap-2.5 p-10 text-center">
+                <Package className="h-7 w-7 text-zinc-300 dark:text-zinc-600" />
+                <div className="space-y-1">
+                  <p className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                    No packages found
+                  </p>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    Create a package and select Courses, Question Banks, and Exams from your Drive folders.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={openCreateModal}
+                  className="mt-1 inline-flex h-8 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Create First Package
+                </button>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className={EXCEL_TABLE}>
+                  <thead>
+                    <tr className={EXCEL_THEAD_ROW}>
+                      <th className={EXCEL_TH_INDEX}>Order</th>
+                      <th className={EXCEL_TH}>Package &amp; Mode</th>
+                      <th className={EXCEL_TH}>Drive Combination / Action</th>
+                      <th className={EXCEL_TH}>Price</th>
+                      <th className={EXCEL_TH}>Status</th>
+                      <th className={EXCEL_TH}>Updated</th>
+                      <th className={`${EXCEL_TH} text-right`}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className={EXCEL_TBODY}>
+                    {filteredPackages.map((pkg) => {
+                      const isBusy = busyId === pkg.id;
+                      const imgPreview = resolvePreviewImageUrl(pkg.imageUrl);
+                      const courseCount = pkg.includedCourseIds.length;
+                      const qbCount = pkg.includedQbIds.length;
+                      const examCount = pkg.includedExamCourseIds.length + pkg.includedExamIds.length;
+                      const enrollUrl = buildWebsiteEnrollUrl(pkg.id);
+
+                      return (
+                        <tr key={pkg.id} className={EXCEL_TR}>
+                          <td className={`${EXCEL_TD_INDEX} whitespace-nowrap`}>
+                            <div className="inline-flex items-center gap-1">
+                              <span className="min-w-[1.25rem] text-center font-mono text-xs font-semibold tabular-nums">
+                                {pkg.displayOrder}
+                              </span>
+                              <div className="flex flex-col">
+                                <button
+                                  type="button"
+                                  disabled={isBusy || pkg.displayOrder <= 1}
+                                  onClick={() => handleStepOrder(pkg, -1)}
+                                  className="rounded p-0.5 text-zinc-400 hover:bg-zinc-200 hover:text-zinc-800 disabled:opacity-30 dark:hover:bg-zinc-700 dark:hover:text-zinc-100"
+                                  title="Move up (lower displayOrder)"
+                                  aria-label={`Move ${pkg.title || pkg.id} up`}
+                                >
+                                  <ArrowUp className="h-2.5 w-2.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleStepOrder(pkg, 1)}
+                                  className="rounded p-0.5 text-zinc-400 hover:bg-zinc-200 hover:text-zinc-800 disabled:opacity-30 dark:hover:bg-zinc-700 dark:hover:text-zinc-100"
+                                  title="Move down (higher displayOrder)"
+                                  aria-label={`Move ${pkg.title || pkg.id} down`}
+                                >
+                                  <ArrowDown className="h-2.5 w-2.5" />
+                                </button>
+                              </div>
                             </div>
-                          )}
+                          </td>
 
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
+                          <td className={EXCEL_TD}>
+                            <div className="flex items-center gap-2.5">
+                              {pkg.bannerMode === 'image' && imgPreview ? (
+                                <img
+                                  src={imgPreview}
+                                  alt={pkg.title || pkg.id}
+                                  referrerPolicy="no-referrer"
+                                  className="h-9 w-14 shrink-0 rounded border border-zinc-200 bg-zinc-100 object-cover dark:border-zinc-700 dark:bg-zinc-800"
+                                />
+                              ) : (
+                                <div
+                                  className="flex h-9 w-11 shrink-0 items-center justify-center rounded border border-zinc-200/70 text-white dark:border-zinc-700"
+                                  style={{ backgroundColor: pkg.accentColorHex || '#4F46E5' }}
+                                >
+                                  {pkg.bannerMode === 'image' ? (
+                                    <ImageIcon className="h-4 w-4" />
+                                  ) : (
+                                    <Sparkles className="h-4 w-4" />
+                                  )}
+                                </div>
+                              )}
+
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditModal(pkg)}
+                                    className="truncate font-medium text-zinc-900 hover:text-indigo-600 dark:text-zinc-100 dark:hover:text-indigo-400"
+                                  >
+                                    {pkg.title || (pkg.bannerMode === 'image' ? 'Image Banner' : pkg.id)}
+                                  </button>
+                                  {pkg.badgeText && (
+                                    <span className="shrink-0 font-mono text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">
+                                      · {pkg.badgeText}
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="truncate font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                                  {pkg.bannerMode === 'image' ? 'Image mode' : 'Template mode'} · {pkg.id}
+                                </p>
+                              </div>
+                            </div>
+                          </td>
+
+                          <td className={EXCEL_TD}>
+                            <p className="max-w-[290px] truncate text-xs text-zinc-800 dark:text-zinc-200">
+                              {courseCount + qbCount + examCount > 0
+                                ? `${courseCount} Courses · ${qbCount} QB · ${examCount} Exams`
+                                : pkg.features.join(' · ') || 'No items linked yet'}
+                            </p>
+                            <p className="mt-0.5 max-w-[290px] truncate font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                              {pkg.actionUrl ? pkg.actionUrl : `Route: ${pkg.targetRoute}`}
+                            </p>
+                          </td>
+
+                          <td className={`${EXCEL_TD} whitespace-nowrap`}>
+                            <div className="font-mono text-xs font-semibold text-zinc-900 tabular-nums dark:text-zinc-100">
+                              {pkg.priceText || '—'}
+                            </div>
+                            {pkg.originalPriceText && (
+                              <div className="font-mono text-[10px] text-zinc-400 line-through tabular-nums dark:text-zinc-500">
+                                {pkg.originalPriceText}
+                              </div>
+                            )}
+                          </td>
+
+                          <td className={`${EXCEL_TD} whitespace-nowrap`}>
+                            <StatusBadge
+                              tone={pkg.isActive ? 'published' : 'archive'}
+                              label={pkg.isActive ? 'Active' : 'Hidden'}
+                            />
+                          </td>
+
+                          <td
+                            className={`${EXCEL_TD} font-mono text-[11px] text-zinc-500 tabular-nums whitespace-nowrap dark:text-zinc-400`}
+                          >
+                            {formatRelativeTime(pkg.updatedAt)}
+                          </td>
+
+                          <td className={EXCEL_TD}>
+                            <div className="flex items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                onClick={() => onOpenStorefront(pkg.id)}
+                                className="inline-flex h-7 items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-2 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100 whitespace-nowrap dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
+                                title="Test checkout on Student Storefront"
+                              >
+                                <Store className="h-3 w-3" />
+                                Checkout
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => handleCopyText(enrollUrl, 'Enroll checkout link')}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                                title="Copy website ?enroll= URL"
+                                aria-label={`Copy enroll URL for ${pkg.id}`}
+                              >
+                                <Link2 className="h-3.5 w-3.5" />
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => setQuickPreviewPkg(pkg)}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                                title="Preview app card"
+                                aria-label={`Preview ${pkg.id}`}
+                              >
+                                <Eye className="h-3.5 w-3.5" />
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleToggleActive(pkg)}
+                                className={`h-7 rounded border px-2 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                                  pkg.isActive
+                                    ? 'border-zinc-200 bg-white text-zinc-700 hover:bg-amber-50 hover:text-amber-800 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-amber-950/40 dark:hover:text-amber-300'
+                                    : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950'
+                                }`}
+                              >
+                                {pkg.isActive ? 'Hide' : 'Show'}
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => handleDuplicate(pkg)}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                                title="Duplicate package"
+                                aria-label={`Duplicate ${pkg.id}`}
+                              >
+                                <Layers className="h-3.5 w-3.5" />
+                              </button>
+
                               <button
                                 type="button"
                                 onClick={() => openEditModal(pkg)}
-                                className="truncate font-medium text-zinc-900 hover:text-indigo-600 dark:text-zinc-100 dark:hover:text-indigo-400"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                                title="Edit package"
+                                aria-label={`Edit ${pkg.title || pkg.id}`}
                               >
-                                {pkg.title || (pkg.bannerMode === 'image' ? 'Image Banner' : pkg.id)}
+                                <Pencil className="h-3.5 w-3.5" />
                               </button>
-                              {pkg.badgeText && (
-                                <span className="shrink-0 font-mono text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">
-                                  · {pkg.badgeText}
-                                </span>
-                              )}
+
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => setDeletingPkg(pkg)}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:text-zinc-500 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+                                title="Delete package"
+                                aria-label={`Delete ${pkg.title || pkg.id}`}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
                             </div>
-                            <p className="truncate font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
-                              {pkg.bannerMode === 'image' ? 'Image mode' : 'Template mode'} · {pkg.id}
-                              {pkg.subtitle ? ` · ${pkg.subtitle}` : ''}
-                            </p>
-                          </div>
-                        </div>
-                      </td>
-
-                      <td className={EXCEL_TD}>
-                        <p className="max-w-[260px] truncate text-xs text-zinc-700 dark:text-zinc-300">
-                          {pkg.features.length > 0 ? pkg.features.join(' · ') : 'No features listed'}
-                        </p>
-                        <p className="mt-0.5 truncate font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
-                          {pkg.actionUrl
-                            ? `URL: ${pkg.actionUrl}`
-                            : `Route: ${pkg.targetRoute}`}
-                        </p>
-                      </td>
-
-                      <td className={`${EXCEL_TD} whitespace-nowrap`}>
-                        <div className="font-mono text-xs font-semibold text-zinc-900 tabular-nums dark:text-zinc-100">
-                          {pkg.priceText || '—'}
-                        </div>
-                        {pkg.originalPriceText && (
-                          <div className="font-mono text-[10px] text-zinc-400 line-through tabular-nums dark:text-zinc-500">
-                            {pkg.originalPriceText}
-                          </div>
-                        )}
-                      </td>
-
-                      <td className={`${EXCEL_TD} whitespace-nowrap`}>
-                        <StatusBadge
-                          tone={pkg.isActive ? 'published' : 'archive'}
-                          label={pkg.isActive ? 'Active' : 'Hidden'}
-                        />
-                      </td>
-
-                      <td
-                        className={`${EXCEL_TD} font-mono text-[11px] text-zinc-500 tabular-nums whitespace-nowrap dark:text-zinc-400`}
-                      >
-                        {formatRelativeTime(pkg.updatedAt)}
-                      </td>
-
-                      <td className={EXCEL_TD}>
-                        <div className="flex items-center justify-end gap-1">
-                          <button
-                            type="button"
-                            onClick={() => setQuickPreviewPkg(pkg)}
-                            className="inline-flex h-7 items-center gap-1 rounded border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
-                            title="Preview app card & tap dialog"
-                          >
-                            <Eye className="h-3 w-3" />
-                            Preview
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleToggleActive(pkg)}
-                            className={`h-7 rounded border px-2 text-[11px] font-medium transition-colors whitespace-nowrap ${
-                              pkg.isActive
-                                ? 'border-zinc-200 bg-white text-zinc-700 hover:bg-amber-50 hover:text-amber-800 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-amber-950/40 dark:hover:text-amber-300'
-                                : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950'
-                            }`}
-                          >
-                            {pkg.isActive ? 'Hide' : 'Show'}
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => handleCopyId(pkg.id)}
-                            className="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-                            title="Copy package ID"
-                            aria-label={`Copy ID for ${pkg.id}`}
-                          >
-                            <Copy className="h-3.5 w-3.5" />
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => handleDuplicate(pkg)}
-                            className="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-                            title="Duplicate package"
-                            aria-label={`Duplicate ${pkg.id}`}
-                          >
-                            <Layers className="h-3.5 w-3.5" />
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => openEditModal(pkg)}
-                            className="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-                            title="Edit package"
-                            aria-label={`Edit ${pkg.title || pkg.id}`}
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => setDeletingPkg(pkg)}
-                            className="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:text-zinc-500 dark:hover:bg-red-950/40 dark:hover:text-red-400"
-                            title="Delete package"
-                            aria-label={`Delete ${pkg.title || pkg.id}`}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
-        )}
-      </div>
+        </>
+      )}
 
-      {/* Add / Edit Package Modal with Live App Banner & Dialog Preview */}
+      {/* ============================================================
+          TAB 2: PAYMENT & MEMORIZER BACKUP DRIVE SETTINGS
+         ============================================================ */}
+      {activeTab === 'payment' && (
+        <form onSubmit={handleSavePaymentConfig} className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          {/* Left Column: Payment Numbers + Instructions + Backup Folder */}
+          <div className="space-y-4 lg:col-span-7">
+            <section className="rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+              <div className="flex items-center justify-between gap-2 border-b border-zinc-100 pb-3 dark:border-zinc-800">
+                <div>
+                  <h3 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                    Payment Numbers (bKash / Nagad / Rocket)
+                  </h3>
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    Students see these numbers on the Enroll checkout screen.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAddPaymentMethod}
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100 whitespace-nowrap dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300"
+                >
+                  <Plus className="h-3 w-3" />
+                  Add Number
+                </button>
+              </div>
+
+              <div className="mt-3 space-y-2.5">
+                {payForm.paymentMethods.map((method) => (
+                  <div
+                    key={method.id}
+                    className="grid grid-cols-1 gap-2 rounded-md border border-zinc-200 bg-zinc-50/70 p-2.5 sm:grid-cols-12 dark:border-zinc-800 dark:bg-zinc-950/60"
+                  >
+                    <div className="sm:col-span-3">
+                      <select
+                        value={method.provider}
+                        onChange={(e) =>
+                          handleUpdatePaymentMethod(method.id, { provider: e.target.value })
+                        }
+                        className="h-8 w-full rounded border border-zinc-200 bg-white px-2 text-xs font-medium text-zinc-800 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                      >
+                        <option value="bKash">bKash</option>
+                        <option value="Nagad">Nagad</option>
+                        <option value="Rocket">Rocket</option>
+                        <option value="Upay">Upay</option>
+                        <option value="Bank">Bank</option>
+                      </select>
+                    </div>
+                    <div className="sm:col-span-3">
+                      <select
+                        value={method.accountType}
+                        onChange={(e) =>
+                          handleUpdatePaymentMethod(method.id, { accountType: e.target.value })
+                        }
+                        className="h-8 w-full rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-800 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                      >
+                        <option value="Personal">Personal</option>
+                        <option value="Merchant">Merchant</option>
+                        <option value="Agent">Agent</option>
+                      </select>
+                    </div>
+                    <div className="sm:col-span-5">
+                      <input
+                        type="text"
+                        value={method.number}
+                        onChange={(e) =>
+                          handleUpdatePaymentMethod(method.id, { number: e.target.value })
+                        }
+                        placeholder="017XXXXXXXX"
+                        className="h-8 w-full rounded border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                      />
+                    </div>
+                    <div className="flex items-center justify-end sm:col-span-1">
+                      <button
+                        type="button"
+                        disabled={payForm.paymentMethods.length <= 1}
+                        onClick={() => handleRemovePaymentMethod(method.id)}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30 dark:border-zinc-700 dark:bg-zinc-900"
+                        aria-label="Remove payment number"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div className="sm:col-span-12">
+                      <input
+                        type="text"
+                        value={method.note || ''}
+                        onChange={(e) =>
+                          handleUpdatePaymentMethod(method.id, { note: e.target.value })
+                        }
+                        placeholder="Note (e.g., Send Money / Cash Out fee not required)"
+                        className="h-7 w-full rounded border border-zinc-200 bg-white px-2 text-[11px] text-zinc-700 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="mt-3">
+                <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                  Checkout Payment Instructions
+                </label>
+                <textarea
+                  rows={3}
+                  value={payForm.paymentInstructions}
+                  onChange={(e) =>
+                    setPayForm((prev) => ({ ...prev, paymentInstructions: e.target.value }))
+                  }
+                  className="mt-1 w-full rounded-md border border-zinc-200 bg-white px-2.5 py-2 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                />
+              </div>
+            </section>
+
+            {/* memorizer backup Drive Folder Verification Config */}
+            <section className="rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+              <div className="flex flex-col gap-2 border-b border-zinc-100 pb-3 sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800">
+                <div>
+                  <h3 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                    Drive &ldquo;memorizer backup&rdquo; Folder (Transaction ID Verification)
+                  </h3>
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    Set folder sharing to &ldquo;Anyone with the link can view&rdquo;. Place `.json`, `.xlsx`, `.csv`, or Google Sheets here.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={testingBackup}
+                  onClick={handleTestBackupFolder}
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 disabled:opacity-60 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${testingBackup ? 'animate-spin' : ''}`} />
+                  {testingBackup ? 'Scanning...' : 'Test Scan Backup Folder'}
+                </button>
+              </div>
+
+              <div className="mt-3 space-y-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                    memorizer backup Google Drive Folder URL *
+                  </label>
+                  <input
+                    type="url"
+                    value={payForm.memorizerBackupFolderUrl}
+                    onChange={(e) =>
+                      setPayForm((prev) => ({
+                        ...prev,
+                        memorizerBackupFolderUrl: e.target.value,
+                      }))
+                    }
+                    placeholder="https://drive.google.com/drive/folders/..."
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                </div>
+
+                {backupTestResult && (
+                  <div className="rounded-md border border-emerald-200 bg-emerald-50/70 p-3 text-xs dark:border-emerald-900/60 dark:bg-emerald-950/30">
+                    <p className="font-semibold text-emerald-900 dark:text-emerald-200">
+                      Found {backupTestResult.filesCount} file(s) · {backupTestResult.totalRecords} Transaction ID record(s)
+                    </p>
+                    <ul className="mt-1.5 space-y-1 font-mono text-[11px] text-emerald-800 dark:text-emerald-300">
+                      {backupTestResult.files.map((f) => (
+                        <li key={f.id} className="flex items-center justify-between gap-2">
+                          <span className="truncate">{f.name}</span>
+                          <span className="shrink-0 tabular-nums">
+                            {f.error ? `Error: ${f.error}` : `${f.recordCount} rows`}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-zinc-200 bg-zinc-50 px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-950">
+                  <span className="text-[11px] text-zinc-600 dark:text-zinc-400">
+                    Sample files for <span className="font-mono">memorizer backup</span>:
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleDownloadSampleExcel}
+                      className="inline-flex h-7 items-center gap-1 rounded border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                    >
+                      <Download className="h-3 w-3" />
+                      transactions.xlsx
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadSampleJson}
+                      className="inline-flex h-7 items-center gap-1 rounded border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                    >
+                      <Download className="h-3 w-3" />
+                      transactions.json
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          {/* Right Column: QR Code Setup & Save */}
+          <div className="space-y-4 lg:col-span-5">
+            <section className="rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+              <div className="flex items-center justify-between gap-2 border-b border-zinc-100 pb-3 dark:border-zinc-800">
+                <div className="flex items-center gap-2">
+                  <QrCode className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                  <h3 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                    Payment QR Code
+                  </h3>
+                </div>
+                {payForm.qrCodeImageUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setPayForm((prev) => ({ ...prev, qrCodeImageUrl: '' }))}
+                    className="text-[11px] font-medium text-red-600 hover:underline dark:text-red-400"
+                  >
+                    Clear Custom QR
+                  </button>
+                )}
+              </div>
+
+              <div className="mt-3 space-y-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                    QR Image URL (Google Drive / HTTPS)
+                  </label>
+                  <input
+                    type="text"
+                    value={
+                      payForm.qrCodeImageUrl.startsWith('data:image/')
+                        ? '[Uploaded QR Image Attached]'
+                        : payForm.qrCodeImageUrl
+                    }
+                    onChange={(e) =>
+                      setPayForm((prev) => ({ ...prev, qrCodeImageUrl: e.target.value }))
+                    }
+                    placeholder="https://drive.google.com/file/d/... or upload below"
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                </div>
+
+                <label className="flex h-9 cursor-pointer items-center justify-center gap-2 rounded-md border border-dashed border-zinc-300 bg-zinc-50 px-3 text-xs font-medium text-zinc-700 transition-colors hover:border-indigo-400 hover:bg-indigo-50/40 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300 dark:hover:border-indigo-600">
+                  <Upload className="h-3.5 w-3.5" />
+                  Upload bKash / Nagad QR Screenshot
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleQrFileUpload}
+                    className="hidden"
+                  />
+                </label>
+
+                <div className="flex flex-col items-center justify-center rounded-lg border border-zinc-200 bg-zinc-50 p-4 text-center dark:border-zinc-800 dark:bg-zinc-950">
+                  {resolvedConfigQr ? (
+                    <>
+                      <img
+                        src={resolvedConfigQr}
+                        alt="Admin Payment QR Code"
+                        referrerPolicy="no-referrer"
+                        className="h-44 w-44 rounded-lg border border-zinc-200 bg-white object-contain p-1.5 dark:border-zinc-700"
+                      />
+                      <span className="mt-2 text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                        Custom QR Image Preview
+                      </span>
+                    </>
+                  ) : autoQrDataUrl ? (
+                    <>
+                      <img
+                        src={autoQrDataUrl}
+                        alt="Auto-generated Payment Number QR"
+                        className="h-44 w-44 rounded-lg border border-zinc-200 bg-white object-contain p-2 dark:border-zinc-700"
+                      />
+                      <span className="mt-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+                        Auto-generated QR from primary number ({payForm.primaryNumber || payForm.paymentMethods[0]?.number})
+                      </span>
+                    </>
+                  ) : (
+                    <div className="flex h-40 flex-col items-center justify-center gap-1.5 text-zinc-400">
+                      <QrCode className="h-8 w-8" />
+                      <span className="text-xs">Add a payment number or upload QR image</span>
+                    </div>
+                  )}
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={savingPay}
+                  className="flex h-9 w-full items-center justify-center gap-1.5 rounded-md bg-indigo-600 px-4 text-xs font-medium text-white transition-colors hover:bg-indigo-700 disabled:opacity-60"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  {savingPay ? 'Saving Settings...' : 'Save Payment & Backup Settings'}
+                </button>
+              </div>
+            </section>
+          </div>
+        </form>
+      )}
+
+      {/* ============================================================
+          TAB 3: VERIFIED ENROLLMENTS & TRX IDS
+         ============================================================ */}
+      {activeTab === 'enrollments' && (
+        <div className="space-y-3">
+          <div className="flex flex-col gap-2.5 rounded-lg border border-zinc-200 bg-white p-3 sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800 dark:bg-zinc-900">
+            <div className="relative flex-1 sm:max-w-xs">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+              <input
+                type="search"
+                value={enrollmentSearch}
+                onChange={(e) => setEnrollmentSearch(e.target.value)}
+                placeholder="Search student Gmail, TrxID, package..."
+                className="h-8 w-full rounded-md border border-zinc-200 bg-zinc-50 pl-8 pr-3 text-xs text-zinc-900 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={loadEnrollments}
+              disabled={enrollmentsLoading}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${enrollmentsLoading ? 'animate-spin' : ''}`} />
+              Refresh Enrollments
+            </button>
+          </div>
+
+          <div className={EXCEL_TABLE_WRAPPER}>
+            {enrollmentsLoading ? (
+              <div className="space-y-2 p-4">
+                {Array.from({ length: 4 }).map((_, i) => (
+                  <div key={i} className="h-9 animate-pulse rounded bg-zinc-100 dark:bg-zinc-800" />
+                ))}
+              </div>
+            ) : filteredEnrollments.length === 0 ? (
+              <div className="p-10 text-center text-xs text-zinc-500 dark:text-zinc-400">
+                No verified package enrollments recorded yet.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className={EXCEL_TABLE}>
+                  <thead>
+                    <tr className={EXCEL_THEAD_ROW}>
+                      <th className={EXCEL_TH_INDEX}>#</th>
+                      <th className={EXCEL_TH}>Student Gmail</th>
+                      <th className={EXCEL_TH}>Package</th>
+                      <th className={EXCEL_TH}>Transaction ID</th>
+                      <th className={EXCEL_TH}>Method · Amount</th>
+                      <th className={EXCEL_TH}>Status</th>
+                      <th className={EXCEL_TH}>Enrolled At</th>
+                      <th className={`${EXCEL_TH} text-right`}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className={EXCEL_TBODY}>
+                    {filteredEnrollments.map((rec, idx) => (
+                      <tr key={rec.id} className={EXCEL_TR}>
+                        <td className={EXCEL_TD_INDEX}>{idx + 1}</td>
+                        <td className={EXCEL_TD}>
+                          <p className="font-medium text-zinc-900 dark:text-zinc-100">
+                            {rec.userName || 'Student'}
+                          </p>
+                          <p className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                            {rec.userEmail}
+                          </p>
+                        </td>
+                        <td className={EXCEL_TD}>
+                          <p className="font-medium text-zinc-900 dark:text-zinc-100">
+                            {rec.packageTitle}
+                          </p>
+                          <p className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                            {rec.includedCourseIds.length}C · {rec.includedQbIds.length}QB ·{' '}
+                            {rec.includedExamCourseIds.length + rec.includedExamIds.length}E
+                          </p>
+                        </td>
+                        <td className={`${EXCEL_TD} font-mono text-xs font-semibold text-indigo-700 dark:text-indigo-300`}>
+                          {rec.normalizedTransactionId || rec.transactionId}
+                        </td>
+                        <td className={`${EXCEL_TD} font-mono text-xs tabular-nums`}>
+                          {rec.paymentMethod}
+                          {rec.matchedAmount ? ` · ৳${rec.matchedAmount}` : rec.priceText ? ` · ${rec.priceText}` : ''}
+                        </td>
+                        <td className={EXCEL_TD}>
+                          <StatusBadge
+                            tone={rec.status === 'active' ? 'published' : 'suspended'}
+                            label={rec.status === 'active' ? 'Active' : 'Revoked'}
+                          />
+                        </td>
+                        <td className={`${EXCEL_TD} font-mono text-[11px] text-zinc-500 tabular-nums`}>
+                          {formatDateTime(rec.enrolledAt)}
+                        </td>
+                        <td className={`${EXCEL_TD} text-right`}>
+                          {rec.status === 'active' && (
+                            <button
+                              type="button"
+                              onClick={() => setRevokingRecord(rec)}
+                              className="h-7 rounded border border-red-200 bg-red-50 px-2 text-[11px] font-medium text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+                            >
+                              Revoke
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================
+          ADD / EDIT PACKAGE MODAL WITH DRIVE COURSE/QB/EXAM PICKER
+         ============================================================ */}
       {modalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/55 p-3 sm:p-4 backdrop-blur-[2px]"
@@ -722,16 +1812,16 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
         >
           <form
             onSubmit={handleSave}
-            className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-zinc-200 bg-white shadow-xl dark:border-zinc-800 dark:bg-zinc-900"
+            className="flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-lg border border-zinc-200 bg-white shadow-xl dark:border-zinc-800 dark:bg-zinc-900"
           >
             {/* Modal Header */}
-            <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-3.5 dark:border-zinc-800">
+            <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-3 dark:border-zinc-800">
               <div>
                 <h3 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                  {editingId ? `Edit Package (${editingId})` : 'Create New App Package'}
+                  {editingId ? `Edit Package (${editingId})` : 'Create Package & Course Combination'}
                 </h3>
                 <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                  Saves directly to Firestore <span className="font-mono">/packages/{'{packageId}'}</span>
+                  Select Courses, Question Banks, and Exams from your Drive folders for this bundle.
                 </p>
               </div>
               <button
@@ -780,7 +1870,6 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
                   </div>
                 </div>
 
-                {/* Image URL Input (highlighted in Image mode) */}
                 {form.bannerMode === 'image' && (
                   <div className="rounded-md border border-indigo-200/80 bg-indigo-50/40 p-3 dark:border-indigo-900/50 dark:bg-indigo-950/25">
                     <label className="block text-[11px] font-medium text-zinc-800 dark:text-zinc-200">
@@ -797,9 +1886,6 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
                       placeholder="https://... (Firebase Storage, CDN, or Google Drive share link)"
                       className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                     />
-                    <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
-                      Google Drive share links are automatically converted by the Android app to direct image URLs. Below fields are optional for tap-to-open detail dialog.
-                    </p>
                   </div>
                 )}
 
@@ -814,8 +1900,16 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
                       value={form.id}
                       disabled={Boolean(editingId)}
                       onChange={(e) => {
+                        const nextId = e.target.value;
                         setIdTouched(true);
-                        setForm({ ...form, id: e.target.value });
+                        setForm((prev) => ({
+                          ...prev,
+                          id: nextId,
+                          actionUrl:
+                            !editingId && !actionUrlTouched
+                              ? buildWebsiteEnrollUrl(nextId)
+                              : prev.actionUrl,
+                        }));
                       }}
                       placeholder="e.g. bcs_47_bundle"
                       className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:bg-white focus:outline-none disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
@@ -846,7 +1940,7 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
                       type="text"
                       value={form.badgeText}
                       onChange={(e) => setForm({ ...form, badgeText: e.target.value })}
-                      placeholder="BEST VALUE / NEW / 50% OFF"
+                      placeholder="BEST VALUE / NEW"
                       className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                     />
                   </div>
@@ -863,10 +1957,15 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
                       value={form.title}
                       onChange={(e) => {
                         const title = e.target.value;
+                        const slug = slugifyPackageId(title);
                         setForm((prev) => ({
                           ...prev,
                           title,
-                          id: !editingId && !idTouched ? slugifyPackageId(title) : prev.id,
+                          id: !editingId && !idTouched ? slug : prev.id,
+                          actionUrl:
+                            !editingId && !idTouched && !actionUrlTouched
+                              ? buildWebsiteEnrollUrl(slug)
+                              : prev.actionUrl,
                         }));
                       }}
                       placeholder="47th BCS Complete Bundle"
@@ -876,7 +1975,7 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
 
                   <div>
                     <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
-                      Subtitle {form.bannerMode === 'image' ? '(optional)' : ''}
+                      Subtitle
                     </label>
                     <input
                       type="text"
@@ -885,6 +1984,215 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
                       placeholder="Full Prep + Live Model Tests"
                       className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                     />
+                  </div>
+                </div>
+
+                {/* DRIVE COURSE / QB / EXAM COMBINATION BUILDER */}
+                <div className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                        Drive Course / QB / Exam Combination
+                      </p>
+                      <p className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                        {form.includedCourseIds.length} Courses · {form.includedQbIds.length} QB ·{' '}
+                        {form.includedExamCourseIds.length} Exam Courses · {form.includedExamIds.length} Exams selected
+                      </p>
+                    </div>
+                    {comboTab !== 'exam' && (
+                      <button
+                        type="button"
+                        disabled={syncingDriveCombo === comboTab}
+                        onClick={() => handleSyncDriveFolderForCombo(comboTab)}
+                        className="inline-flex h-7 items-center gap-1 rounded border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                      >
+                        <FolderSync
+                          className={`h-3 w-3 ${syncingDriveCombo === comboTab ? 'animate-spin' : ''}`}
+                        />
+                        {syncingDriveCombo === comboTab ? 'Syncing...' : 'Sync Drive List'}
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Combo Picker Sub-tabs + Search */}
+                  <div className="mt-2.5 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex items-center gap-0.5 rounded-md bg-zinc-200/70 p-0.5 dark:bg-zinc-800">
+                      {(
+                        [
+                          { id: 'course', label: `Courses (${availableCourses.length})`, icon: BookOpen },
+                          { id: 'qb', label: `QB (${availableQbs.length})`, icon: HelpCircle },
+                          { id: 'exam', label: `Exams (${examCourses.length})`, icon: CalendarClock },
+                        ] as const
+                      ).map((t) => {
+                        const Icon = t.icon;
+                        const active = comboTab === t.id;
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => setComboTab(t.id)}
+                            className={`inline-flex h-6 items-center gap-1 rounded px-2 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                              active
+                                ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-900 dark:text-zinc-100'
+                                : 'text-zinc-600 dark:text-zinc-400'
+                            }`}
+                          >
+                            <Icon className="h-3 w-3" />
+                            {t.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="relative sm:w-44">
+                      <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-zinc-400" />
+                      <input
+                        type="search"
+                        value={comboSearch}
+                        onChange={(e) => setComboSearch(e.target.value)}
+                        placeholder="Filter list..."
+                        className="h-7 w-full rounded border border-zinc-200 bg-white pl-6 pr-2 text-[11px] text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Checklist Box */}
+                  <div className="mt-2 max-h-44 overflow-y-auto rounded-md border border-zinc-200 bg-white p-1.5 dark:border-zinc-800 dark:bg-zinc-900">
+                    {comboTab === 'course' &&
+                      (filteredComboCourses.length === 0 ? (
+                        <p className="py-4 text-center text-[11px] text-zinc-500">
+                          No Drive courses found. Click &ldquo;Sync Drive List&rdquo; above.
+                        </p>
+                      ) : (
+                        <div className="space-y-0.5">
+                          {filteredComboCourses.map((c) => {
+                            const checked = form.includedCourseIds.includes(c.id);
+                            return (
+                              <label
+                                key={c.id}
+                                className={`flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1.5 text-xs transition-colors ${
+                                  checked
+                                    ? 'bg-indigo-50/80 text-indigo-950 dark:bg-indigo-950/40 dark:text-indigo-200'
+                                    : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/60'
+                                }`}
+                              >
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => toggleCourseInBundle(c.id)}
+                                    className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 focus:ring-indigo-500"
+                                  />
+                                  <span className="truncate font-medium">{c.title}</span>
+                                </div>
+                                <span className="shrink-0 font-mono text-[10px] text-zinc-400">
+                                  {c.category || 'Course'}
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      ))}
+
+                    {comboTab === 'qb' &&
+                      (filteredComboQbs.length === 0 ? (
+                        <p className="py-4 text-center text-[11px] text-zinc-500">
+                          No Question Bank items found. Click &ldquo;Sync Drive List&rdquo; above.
+                        </p>
+                      ) : (
+                        <div className="space-y-0.5">
+                          {filteredComboQbs.map((qb) => {
+                            const checked = form.includedQbIds.includes(qb.id);
+                            return (
+                              <label
+                                key={qb.id}
+                                className={`flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1.5 text-xs transition-colors ${
+                                  checked
+                                    ? 'bg-indigo-50/80 text-indigo-950 dark:bg-indigo-950/40 dark:text-indigo-200'
+                                    : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/60'
+                                }`}
+                              >
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => toggleQbInBundle(qb.id)}
+                                    className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 focus:ring-indigo-500"
+                                  />
+                                  <span className="truncate font-medium">{qb.title}</span>
+                                </div>
+                                <span className="shrink-0 font-mono text-[10px] text-zinc-400">
+                                  {qb.category || 'QB'}
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      ))}
+
+                    {comboTab === 'exam' &&
+                      (filteredComboExamCourses.length === 0 ? (
+                        <p className="py-4 text-center text-[11px] text-zinc-500">
+                          No Exam Courses synced yet. Sync workbooks from the Exams tab first.
+                        </p>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {filteredComboExamCourses.map((ec) => {
+                            const courseChecked = form.includedExamCourseIds.includes(ec.courseId);
+                            const childExams = examsByCourseId.get(ec.courseId) ?? [];
+                            return (
+                              <div
+                                key={ec.courseId}
+                                className="rounded border border-zinc-100 p-1.5 dark:border-zinc-800"
+                              >
+                                <label className="flex cursor-pointer items-center justify-between gap-2 rounded px-1.5 py-1 text-xs hover:bg-zinc-50 dark:hover:bg-zinc-800/60">
+                                  <div className="flex min-w-0 items-center gap-2">
+                                    <input
+                                      type="checkbox"
+                                      checked={courseChecked}
+                                      onChange={() => toggleExamCourseInBundle(ec.courseId)}
+                                      className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 focus:ring-indigo-500"
+                                    />
+                                    <span className="truncate font-semibold text-zinc-900 dark:text-zinc-100">
+                                      {ec.title}
+                                    </span>
+                                  </div>
+                                  <span className="shrink-0 font-mono text-[10px] text-zinc-400">
+                                    {childExams.length} exams
+                                  </span>
+                                </label>
+
+                                {childExams.length > 0 && (
+                                  <div className="mt-1 space-y-0.5 pl-6">
+                                    {childExams.map((ex) => {
+                                      const exChecked = form.includedExamIds.includes(ex.examId);
+                                      return (
+                                        <label
+                                          key={ex.examId}
+                                          className="flex cursor-pointer items-center justify-between gap-2 rounded px-1.5 py-1 text-[11px] text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-zinc-800/50"
+                                        >
+                                          <div className="flex min-w-0 items-center gap-1.5">
+                                            <input
+                                              type="checkbox"
+                                              checked={exChecked}
+                                              onChange={() => toggleSingleExamInBundle(ex)}
+                                              className="h-3 w-3 rounded border-zinc-300 text-indigo-600"
+                                            />
+                                            <span className="truncate">{ex.title}</span>
+                                          </div>
+                                          <span className="shrink-0 font-mono text-[10px] text-zinc-400">
+                                            {ex.status}
+                                          </span>
+                                        </label>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ))}
                   </div>
                 </div>
 
@@ -968,10 +2276,10 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
                   ))}
                 </div>
 
-                {/* Features Multi-Select + Custom */}
+                {/* Features */}
                 <div>
                   <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
-                    Included Features (features[] &amp; include* flags)
+                    Highlight Tags &amp; Included Module Flags
                   </label>
                   <div className="mt-1.5 flex flex-wrap gap-1.5">
                     {PACKAGE_FEATURE_OPTIONS.map((opt) => {
@@ -994,7 +2302,6 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
                     })}
                   </div>
 
-                  {/* Custom Feature Tags Input */}
                   <div className="mt-2 flex gap-1.5">
                     <input
                       type="text"
@@ -1043,10 +2350,10 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
                 {/* Detailed Description */}
                 <div>
                   <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
-                    Description (shown in detail dialog when tapped)
+                    Description (shown in app detail dialog &amp; website checkout)
                   </label>
                   <textarea
-                    rows={3}
+                    rows={2}
                     value={form.description}
                     onChange={(e) => setForm({ ...form, description: e.target.value })}
                     placeholder="Everything needed for 47th BCS preliminary + live weekly model tests..."
@@ -1054,11 +2361,43 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
                   />
                 </div>
 
-                {/* Navigation Route & Action URL */}
+                {/* Website Enroll URL & Route */}
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                        Enroll Action URL (opens Website Checkout)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targetId = form.id || slugifyPackageId(form.title || 'package');
+                          setActionUrlTouched(true);
+                          setForm((prev) => ({
+                            ...prev,
+                            actionUrl: buildWebsiteEnrollUrl(targetId),
+                          }));
+                        }}
+                        className="text-[10px] font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                      >
+                        Use Website URL
+                      </button>
+                    </div>
+                    <input
+                      type="url"
+                      value={form.actionUrl}
+                      onChange={(e) => {
+                        setActionUrlTouched(true);
+                        setForm({ ...form, actionUrl: e.target.value });
+                      }}
+                      placeholder={buildWebsiteEnrollUrl(form.id || 'package')}
+                      className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                    />
+                  </div>
+
+                  <div>
                     <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
-                      In-App Target Route (targetRoute)
+                      Fallback In-App Route (targetRoute)
                     </label>
                     <select
                       value={form.targetRoute}
@@ -1074,19 +2413,6 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
                       ))}
                     </select>
                   </div>
-
-                  <div>
-                    <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
-                      External / Payment Action URL (optional)
-                    </label>
-                    <input
-                      type="url"
-                      value={form.actionUrl}
-                      onChange={(e) => setForm({ ...form, actionUrl: e.target.value })}
-                      placeholder="https://... (overrides targetRoute)"
-                      className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-                    />
-                  </div>
                 </div>
 
                 <label className="inline-flex cursor-pointer items-center gap-2 pt-1 text-xs font-medium text-zinc-700 dark:text-zinc-300">
@@ -1096,7 +2422,7 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
                     onChange={(e) => setForm({ ...form, isActive: e.target.checked })}
                     className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 focus:ring-indigo-500 dark:border-zinc-700 dark:bg-zinc-950"
                   />
-                  Active (visible in Android app)
+                  Active (visible in Android app &amp; Website Storefront)
                 </label>
               </div>
 
@@ -1192,8 +2518,21 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
                           )}
                         </div>
 
+                        {form.bundleItems.length > 0 && (
+                          <p className="mt-2.5 text-[11px] text-white/90">
+                            Includes:{' '}
+                            {form.bundleItems
+                              .slice(0, 4)
+                              .map((b) => b.title)
+                              .join(', ')}
+                            {form.bundleItems.length > 4
+                              ? ` +${form.bundleItems.length - 4} more`
+                              : ''}
+                          </p>
+                        )}
+
                         {form.features.length > 0 && (
-                          <div className="mt-3 flex flex-wrap gap-1.5">
+                          <div className="mt-2.5 flex flex-wrap gap-1.5">
                             {form.features.map((feat) => (
                               <span
                                 key={feat}
@@ -1208,11 +2547,11 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
 
                         <div className="mt-3.5 flex items-center justify-between gap-2">
                           <span className="font-mono text-[10px] text-white/75">
-                            #{form.displayOrder} · {form.actionUrl ? 'External link' : form.targetRoute}
+                            #{form.displayOrder} · Website Checkout
                           </span>
                           <span className="inline-flex items-center gap-1 rounded-md bg-white px-3 py-1.5 text-xs font-semibold text-zinc-900 shadow-xs">
                             {form.ctaLabel || 'Enroll Now'}
-                            {form.actionUrl && <ExternalLink className="h-3 w-3" />}
+                            <ExternalLink className="h-3 w-3" />
                           </span>
                         </div>
                       </div>
@@ -1255,28 +2594,31 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
                         )}
                       </div>
 
-                      {form.description ? (
+                      {form.description && (
                         <p className="mt-2.5 whitespace-pre-line text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">
                           {form.description}
                         </p>
-                      ) : (
-                        <p className="mt-2.5 text-xs italic text-zinc-400">
-                          No description added yet.
-                        </p>
                       )}
 
-                      {form.features.length > 0 && (
-                        <ul className="mt-3 space-y-1">
-                          {form.features.map((feat) => (
-                            <li
-                              key={feat}
-                              className="flex items-center gap-1.5 text-xs text-zinc-700 dark:text-zinc-300"
-                            >
-                              <Check className="h-3.5 w-3.5 shrink-0" style={{ color: safeAccent }} />
-                              <span>{feat}</span>
-                            </li>
-                          ))}
-                        </ul>
+                      {form.bundleItems.length > 0 && (
+                        <div className="mt-3 rounded-md border border-zinc-200 bg-zinc-50 p-2.5 dark:border-zinc-800 dark:bg-zinc-950">
+                          <p className="text-[11px] font-semibold text-zinc-800 dark:text-zinc-200">
+                            Included Drive Content ({form.bundleItems.length}):
+                          </p>
+                          <ul className="mt-1.5 max-h-28 space-y-1 overflow-y-auto">
+                            {form.bundleItems.map((b) => (
+                              <li
+                                key={`${b.type}:${b.id}`}
+                                className="flex items-center justify-between gap-2 text-[11px] text-zinc-700 dark:text-zinc-300"
+                              >
+                                <span className="truncate">{b.title}</span>
+                                <span className="shrink-0 font-mono text-[10px] text-zinc-400 uppercase">
+                                  {b.type === 'exam_course' ? 'Exam Course' : b.type}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
                       )}
 
                       <div className="mt-4 flex justify-end">
@@ -1285,7 +2627,7 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
                           style={{ backgroundColor: safeAccent }}
                         >
                           {form.ctaLabel || 'Enroll Now'}
-                          {form.actionUrl && <ExternalLink className="h-3 w-3" />}
+                          <ExternalLink className="h-3 w-3" />
                         </span>
                       </div>
                     </div>
@@ -1293,16 +2635,12 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
                 </div>
 
                 <div className="mt-4 space-y-1 border-t border-zinc-200 pt-3 font-mono text-[10px] text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
-                  <div>
-                    Tap Action:{' '}
-                    {form.actionUrl.trim()
-                      ? `Open URL (${form.actionUrl.trim()})`
-                      : `Navigate → ${form.targetRoute}`}
+                  <div className="truncate">
+                    Enroll URL: {form.actionUrl.trim() || buildWebsiteEnrollUrl(form.id || 'package')}
                   </div>
                   <div>
-                    Flags: courses={String(form.includeCourses)} · qb={String(form.includeQb)} ·
-                    exams={String(form.includeExams)} · books={String(form.includeBooks)} ·
-                    articles={String(form.includeArticles)}
+                    Bundle: {form.includedCourseIds.length} Courses · {form.includedQbIds.length} QB ·{' '}
+                    {form.includedExamCourseIds.length} Exam Courses · {form.includedExamIds.length} Exams
                   </div>
                 </div>
               </div>
@@ -1377,47 +2715,34 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
                 </div>
               )}
 
-              {(quickPreviewPkg.title || quickPreviewPkg.description) && (
-                <div className="space-y-1.5 text-xs text-zinc-700 dark:text-zinc-300">
-                  {quickPreviewPkg.title && (
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-zinc-900 dark:text-zinc-100">
-                        {quickPreviewPkg.title}
-                      </span>
-                      {quickPreviewPkg.priceText && (
-                        <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">
-                          {formatPreviewPrice(quickPreviewPkg.priceText)}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                  {quickPreviewPkg.description && (
-                    <p className="whitespace-pre-line text-zinc-600 dark:text-zinc-400">
-                      {quickPreviewPkg.description}
-                    </p>
-                  )}
-                </div>
-              )}
-
-              {quickPreviewPkg.features.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {quickPreviewPkg.features.map((f) => (
-                    <span
-                      key={f}
-                      className="rounded border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[11px] text-zinc-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300"
-                    >
-                      {f}
-                    </span>
-                  ))}
+              {quickPreviewPkg.bundleItems.length > 0 && (
+                <div className="rounded-md border border-zinc-200 bg-zinc-50 p-2.5 dark:border-zinc-800 dark:bg-zinc-950">
+                  <p className="text-[11px] font-semibold text-zinc-800 dark:text-zinc-200">
+                    Drive Bundle Items ({quickPreviewPkg.bundleItems.length})
+                  </p>
+                  <ul className="mt-1 max-h-32 space-y-1 overflow-y-auto text-xs text-zinc-700 dark:text-zinc-300">
+                    {quickPreviewPkg.bundleItems.map((b) => (
+                      <li key={`${b.type}:${b.id}`} className="flex items-center justify-between gap-2">
+                        <span className="truncate">{b.title}</span>
+                        <span className="font-mono text-[10px] text-zinc-400 uppercase">{b.type}</span>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               )}
 
               <div className="flex items-center justify-between border-t border-zinc-100 pt-2.5 font-mono text-[10px] text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
-                <span>
-                  {quickPreviewPkg.actionUrl
-                    ? `URL: ${quickPreviewPkg.actionUrl}`
-                    : `Route: ${quickPreviewPkg.targetRoute}`}
-                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = quickPreviewPkg.id;
+                    setQuickPreviewPkg(null);
+                    onOpenStorefront(id);
+                  }}
+                  className="inline-flex items-center gap-1 font-sans text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                >
+                  Open Student Checkout →
+                </button>
                 <span>Order #{quickPreviewPkg.displayOrder}</span>
               </div>
             </div>
@@ -1428,11 +2753,21 @@ export function PackagesView({ loading, packages, onPackagesChange }: PackagesVi
       <ConfirmDialog
         open={Boolean(deletingPkg)}
         title="Delete Package?"
-        description={`Delete "${deletingPkg?.title || deletingPkg?.id}" (/packages/${deletingPkg?.id}) from Firestore? It will immediately stop appearing in the Android app.`}
+        description={`Delete "${deletingPkg?.title || deletingPkg?.id}" (/packages/${deletingPkg?.id}) from Firestore? It will immediately stop appearing in the Android app and storefront.`}
         confirmLabel="Delete Package"
         loading={Boolean(deletingPkg && busyId === deletingPkg.id)}
         onConfirm={handleConfirmDelete}
         onCancel={() => setDeletingPkg(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(revokingRecord)}
+        title="Revoke Enrollment & Release TrxID?"
+        description={`Revoke ${revokingRecord?.userEmail}'s enrollment in "${revokingRecord?.packageTitle}" and release Transaction ID ${revokingRecord?.normalizedTransactionId}?`}
+        confirmLabel="Revoke & Release"
+        loading={revokingBusy}
+        onConfirm={handleConfirmRevokeEnrollment}
+        onCancel={() => setRevokingRecord(null)}
       />
     </div>
   );

@@ -329,6 +329,16 @@ export const PACKAGE_ROUTE_OPTIONS: { value: PackageTargetRoute; label: string }
   { value: 'confusion_set', label: 'Confusion Set (confusion_set)' },
 ];
 
+export interface PackageBundleItem {
+  id: string;
+  type: 'course' | 'qb' | 'exam_course' | 'exam';
+  title: string;
+  subtitle?: string;
+  courseKey?: string;
+  driveFileId?: string;
+  parentCourseId?: string;
+}
+
 export interface PackageItem {
   id: string;
   bannerMode: PackageBannerMode;
@@ -341,6 +351,11 @@ export interface PackageItem {
   includeExams: boolean;
   includeBooks: boolean;
   includeArticles: boolean;
+  includedCourseIds: string[];
+  includedQbIds: string[];
+  includedExamCourseIds: string[];
+  includedExamIds: string[];
+  bundleItems: PackageBundleItem[];
   priceText: string;
   originalPriceText: string;
   accentColorHex: string;
@@ -353,6 +368,64 @@ export interface PackageItem {
   isActive: boolean;
   updatedAt: number;
   updatedBy?: string;
+}
+
+export interface PaymentAccountMethod {
+  id: string;
+  provider: string;
+  accountType: string;
+  number: string;
+  note?: string;
+}
+
+export interface PaymentConfig {
+  paymentMethods: PaymentAccountMethod[];
+  primaryNumber: string;
+  qrCodeImageUrl: string;
+  memorizerBackupFolderUrl: string;
+  paymentInstructions: string;
+  updatedBy?: string;
+  updatedAt?: FirestoreDateValue;
+}
+
+export const DEFAULT_PAYMENT_CONFIG: PaymentConfig = {
+  paymentMethods: [
+    {
+      id: 'bkash_primary',
+      provider: 'bKash',
+      accountType: 'Personal',
+      number: '',
+      note: 'Send Money',
+    },
+  ],
+  primaryNumber: '',
+  qrCodeImageUrl: '',
+  memorizerBackupFolderUrl: '',
+  paymentInstructions:
+    'নিচের নাম্বারে Send Money বা QR কোড স্ক্যান করে পেমেন্ট সম্পন্ন করুন। এরপর পেমেন্টের Transaction ID (TrxID) সাবমিট করে সাথে সাথে কোর্স আনলক করুন।',
+};
+
+export interface PackageEnrollmentRecord {
+  id: string;
+  packageId: string;
+  packageTitle: string;
+  priceText: string;
+  userId: string;
+  userEmail: string;
+  userName: string;
+  transactionId: string;
+  normalizedTransactionId: string;
+  paymentMethod: string;
+  senderPhone?: string;
+  matchedAmount?: number;
+  matchedFileName?: string;
+  includedCourseIds: string[];
+  includedQbIds: string[];
+  includedExamCourseIds: string[];
+  includedExamIds: string[];
+  bundleItems: PackageBundleItem[];
+  status: 'active' | 'revoked';
+  enrolledAt: number;
 }
 
 export type AdminSection =

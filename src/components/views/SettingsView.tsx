@@ -124,6 +124,11 @@ service cloud.firestore {
         allow read: if isOwner(userId) || isAdmin();
         allow write: if (isOwner(userId) && isNotSuspended(userId)) || isAdmin();
       }
+
+      match /enrolledPackages/{packageId} {
+        allow read: if isOwner(userId) || isAdmin();
+        allow write: if (isOwner(userId) && isNotSuspended(userId)) || isAdmin();
+      }
     }
 
     match /examLeaderboards/{examId}/entries/{userId} {
@@ -149,7 +154,7 @@ service cloud.firestore {
     }
 
     match /appConfig/{configId} {
-      allow read: if isSignedIn();
+      allow read: if configId == 'payment' || isSignedIn();
       allow write: if isAdmin();
     }
 
@@ -170,8 +175,33 @@ service cloud.firestore {
     }
 
     match /packages/{packageId} {
-      allow read: if isSignedIn();
+      allow read: if true;
       allow write: if isAdmin();
+    }
+
+    match /transactionClaims/{trxId} {
+      allow get: if isSignedIn();
+      allow list: if isAdmin();
+      allow create: if isSignedIn()
+        && request.resource.data.claimedByUid == request.auth.uid
+        && request.resource.data.claimedByEmail is string
+        && request.auth.token.email is string
+        && request.resource.data.claimedByEmail.lower() == request.auth.token.email.lower()
+        && request.resource.data.transactionId is string
+        && request.resource.data.packageId is string;
+      allow update, delete: if isAdmin();
+    }
+
+    match /packageEnrollments/{enrollmentId} {
+      allow get: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create, update: if (isSignedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.userEmail is string
+        && request.auth.token.email is string
+        && request.resource.data.userEmail.lower() == request.auth.token.email.lower()
+        && isNotSuspended(request.auth.uid)) || isAdmin();
+      allow delete: if isAdmin();
     }
 
     // Admin CollectionGroup Read Rules for Cross-User Analytics

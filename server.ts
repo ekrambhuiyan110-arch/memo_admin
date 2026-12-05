@@ -1,10 +1,15 @@
-import express from 'express';
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import express from 'express';
+import * as XLSX from 'xlsx';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+const FIREBASE_PROJECT_ID = 'memorizer-app-ddec5';
+const ADMIN_EMAILS = new Set(['mohammad.001ekram@gmail.com', 'ekram.bhuiyan110@gmail.com']);
 const DRIVE_ID_REGEX = /^[a-zA-Z0-9_-]{10,120}$/;
 const BROWSER_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
@@ -16,6 +21,261 @@ interface PublicDriveFileEntry {
   webViewLink: string;
 }
 
+interface VerifiedFirebaseUser {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  name?: string;
+}
+
+interface StoredTransactionClaim {
+  normalizedTransactionId: string;
+  transactionId: string;
+  claimedByUid: string;
+  claimedByEmail: string;
+  packageId: string;
+  packageTitle: string;
+  paymentMethod: string;
+  senderPhone?: string;
+  matchedAmount?: number;
+  matchedFileName?: string;
+  claimedAt: number;
+}
+
+interface ParsedDriveTrxRecord {
+  trxId: string;
+  normalizedTrxId: string;
+  amount?: number;
+  email?: string;
+  status?: string;
+  method?: string;
+  sender?: string;
+  fileName: string;
+  sheetName?: string;
+}
+
+/* ============================================================
+ * Firebase ID Token Verification (Google public x509 certs)
+ * ============================================================ */
+let cachedCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
+
+async function getFirebasePublicCerts(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (cachedCerts && now < cachedCerts.expiresAt) {
+    return cachedCerts.certs;
+  }
+  const res = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com',
+    { signal: AbortSignal.timeout(10000) }
+  );
+  if (!res.ok) {
+    throw new Error('Unable to fetch Firebase verification certificates.');
+  }
+  const certs = (await res.json()) as Record<string, string>;
+  const cacheControl = res.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const maxAgeSec = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) : 3600;
+  cachedCerts = { certs, expiresAt: now + maxAgeSec * 1000 };
+  return certs;
+}
+
+function decodeBase64UrlJson(segment: string): Record<string, unknown> {
+  const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+  return JSON.parse(Buffer.from(padded, 'base64').toString('utf8')) as Record<string, unknown>;
+}
+
+async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseUser> {
+  const parts = idToken.split('.');
+  if (parts.length !== 3) {
+    throw new Error('Invalid Firebase ID token.');
+  }
+  const [headerB64, payloadB64, sigB64] = parts;
+  const header = decodeBase64UrlJson(headerB64);
+  const payload = decodeBase64UrlJson(payloadB64);
+
+  const kid = typeof header.kid === 'string' ? header.kid : '';
+  if (header.alg !== 'RS256' || !kid) {
+    throw new Error('Unsupported authentication token algorithm.');
+  }
+
+  const certs = await getFirebasePublicCerts();
+  const certPem = certs[kid];
+  if (!certPem) {
+    cachedCerts = null;
+    const freshCerts = await getFirebasePublicCerts();
+    if (!freshCerts[kid]) {
+      throw new Error('Authentication certificate not found.');
+    }
+  }
+  const activeCert = (await getFirebasePublicCerts())[kid];
+
+  const sigNormalized = sigB64.replace(/-/g, '+').replace(/_/g, '/');
+  const sigBuf = Buffer.from(sigNormalized + '='.repeat((4 - (sigNormalized.length % 4)) % 4), 'base64');
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${headerB64}.${payloadB64}`);
+  verifier.end();
+
+  if (!verifier.verify(activeCert, sigBuf)) {
+    throw new Error('Invalid authentication signature.');
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const exp = typeof payload.exp === 'number' ? payload.exp : 0;
+  const iat = typeof payload.iat === 'number' ? payload.iat : 0;
+  const aud = String(payload.aud ?? '');
+  const iss = String(payload.iss ?? '');
+  const sub = String(payload.sub ?? '').trim();
+  const email = String(payload.email ?? '').trim();
+  const emailVerified = payload.email_verified === true;
+
+  if (aud !== FIREBASE_PROJECT_ID || iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) {
+    throw new Error('Token project mismatch.');
+  }
+  if (!sub || exp <= nowSec || iat > nowSec + 300) {
+    throw new Error('Authentication token expired. Please sign in again.');
+  }
+  if (!email || !emailVerified) {
+    throw new Error('Verified Google Gmail account is required.');
+  }
+
+  return {
+    uid: sub,
+    email,
+    emailVerified,
+    name: typeof payload.name === 'string' ? payload.name : undefined,
+  };
+}
+
+/* ============================================================
+ * Firestore REST Helpers (authenticated with user's idToken)
+ * ============================================================ */
+function decodeFirestoreValue(val: unknown): unknown {
+  if (!val || typeof val !== 'object') return undefined;
+  const v = val as Record<string, unknown>;
+  if ('stringValue' in v) return String(v.stringValue ?? '');
+  if ('booleanValue' in v) return Boolean(v.booleanValue);
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return Number(v.doubleValue);
+  if ('timestampValue' in v) return String(v.timestampValue ?? '');
+  if ('nullValue' in v) return null;
+  if ('arrayValue' in v) {
+    const arr = (v.arrayValue as { values?: unknown[] })?.values;
+    return Array.isArray(arr) ? arr.map(decodeFirestoreValue) : [];
+  }
+  if ('mapValue' in v) {
+    const fields = (v.mapValue as { fields?: Record<string, unknown> })?.fields || {};
+    const out: Record<string, unknown> = {};
+    Object.entries(fields).forEach(([k, child]) => {
+      out[k] = decodeFirestoreValue(child);
+    });
+    return out;
+  }
+  return undefined;
+}
+
+function decodeFirestoreFields(fields: Record<string, unknown> | undefined): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (!fields) return out;
+  Object.entries(fields).forEach(([k, v]) => {
+    out[k] = decodeFirestoreValue(v);
+  });
+  return out;
+}
+
+async function fetchFirestoreDocument(
+  docPath: string,
+  idToken: string
+): Promise<{ exists: boolean; status: number; data: Record<string, unknown> | null }> {
+  const cleanPath = docPath.replace(/^\/+/, '');
+  const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/${cleanPath}`;
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${idToken}` },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (res.status === 404) {
+    return { exists: false, status: 404, data: null };
+  }
+  if (!res.ok) {
+    return { exists: false, status: res.status, data: null };
+  }
+  const json = (await res.json()) as { fields?: Record<string, unknown> };
+  return { exists: true, status: res.status, data: decodeFirestoreFields(json.fields) };
+}
+
+async function createTransactionClaimInFirestore(
+  claim: StoredTransactionClaim,
+  idToken: string
+): Promise<'created' | 'already_exists' | 'permission_denied' | 'error'> {
+  const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/transactionClaims?documentId=${encodeURIComponent(
+    claim.normalizedTransactionId
+  )}`;
+  const body = {
+    fields: {
+      normalizedTransactionId: { stringValue: claim.normalizedTransactionId },
+      transactionId: { stringValue: claim.transactionId },
+      claimedByUid: { stringValue: claim.claimedByUid },
+      claimedByEmail: { stringValue: claim.claimedByEmail },
+      packageId: { stringValue: claim.packageId },
+      packageTitle: { stringValue: claim.packageTitle },
+      paymentMethod: { stringValue: claim.paymentMethod },
+      ...(claim.senderPhone ? { senderPhone: { stringValue: claim.senderPhone } } : {}),
+      ...(typeof claim.matchedAmount === 'number'
+        ? { matchedAmount: { doubleValue: claim.matchedAmount } }
+        : {}),
+      ...(claim.matchedFileName ? { matchedFileName: { stringValue: claim.matchedFileName } } : {}),
+      claimedAt: { integerValue: String(claim.claimedAt) },
+    },
+  };
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (res.ok) return 'created';
+    if (res.status === 409) return 'already_exists';
+    if (res.status === 403) return 'permission_denied';
+    return 'error';
+  } catch {
+    return 'error';
+  }
+}
+
+/* ============================================================
+ * Local Persistent Claim Store (.data/trx-claims.json)
+ * ============================================================ */
+const CLAIMS_FILE_PATH = path.resolve(__dirname, '.data', 'trx-claims.json');
+let claimsLockQueue: Promise<unknown> = Promise.resolve();
+
+function withClaimsLock<T>(task: () => Promise<T>): Promise<T> {
+  const run = claimsLockQueue.then(task, task);
+  claimsLockQueue = run.catch(() => undefined);
+  return run;
+}
+
+async function readLocalClaimsMap(): Promise<Record<string, StoredTransactionClaim>> {
+  try {
+    const raw = await fs.readFile(CLAIMS_FILE_PATH, 'utf8');
+    const parsed = JSON.parse(raw) as Record<string, StoredTransactionClaim>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+async function writeLocalClaimsMap(map: Record<string, StoredTransactionClaim>): Promise<void> {
+  await fs.mkdir(path.dirname(CLAIMS_FILE_PATH), { recursive: true });
+  await fs.writeFile(CLAIMS_FILE_PATH, JSON.stringify(map, null, 2), 'utf8');
+}
+
+/* ============================================================
+ * Google Drive Scanning & Backup File Parsing
+ * ============================================================ */
 function decodeHtmlEntities(input: string): string {
   return input
     .replace(/&amp;/g, '&')
@@ -34,6 +294,9 @@ function inferMimeTypeFromEntry(name: string, chunk: string): string {
   const lowerName = name.toLowerCase();
   const lowerChunk = chunk.toLowerCase();
 
+  if (lowerName.endsWith('.json')) {
+    return 'application/json';
+  }
   if (lowerName.endsWith('.xlsx')) {
     return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
   }
@@ -118,12 +381,19 @@ function parseEmbeddedFolderHtml(html: string, folderId: string): PublicDriveFil
     if (!fileId || fileId === folderId || seenIds.has(fileId)) continue;
 
     const startIdx = match.index ?? 0;
-    const endIdx = i + 1 < matches.length ? (matches[i + 1].index ?? html.length) : Math.min(html.length, startIdx + 3500);
+    const endIdx =
+      i + 1 < matches.length
+        ? (matches[i + 1].index ?? html.length)
+        : Math.min(html.length, startIdx + 3500);
     const chunk = html.slice(startIdx, endIdx);
 
-    const titleMatch = chunk.match(/class=["'][^"']*flip-entry-title[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+    const titleMatch = chunk.match(
+      /class=["'][^"']*flip-entry-title[^"']*["'][^>]*>([\s\S]*?)<\/div>/i
+    );
     const strippedTagTitle = titleMatch?.[1]?.replace(/<[^>]+>/g, '').trim() || '';
-    const fallbackMatch = chunk.match(/class=["'][^"']*flip-entry-title[^"']*["'][^>]*>([^<]+)</i);
+    const fallbackMatch = chunk.match(
+      /class=["'][^"']*flip-entry-title[^"']*["'][^>]*>([^<]+)</i
+    );
     const rawTitle = strippedTagTitle || fallbackMatch?.[1]?.trim() || '';
     const cleanTitle = decodeHtmlEntities(rawTitle).trim();
     if (!cleanTitle) continue;
@@ -152,9 +422,416 @@ function parseEmbeddedFolderHtml(html: string, folderId: string): PublicDriveFil
   return entries.sort((a, b) => a.name.localeCompare(b.name));
 }
 
+function extractDriveFolderIdServer(urlOrId: string): string | null {
+  const trimmed = urlOrId.trim();
+  if (!trimmed) return null;
+  const folderMatch = trimmed.match(/\/folders\/([a-zA-Z0-9_-]+)/);
+  if (folderMatch?.[1]) return folderMatch[1];
+  const idParamMatch = trimmed.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  if (idParamMatch?.[1]) return idParamMatch[1];
+  if (DRIVE_ID_REGEX.test(trimmed)) return trimmed;
+  return null;
+}
+
+async function listDriveFolderServer(
+  folderId: string,
+  driveAccessToken?: string
+): Promise<PublicDriveFileEntry[]> {
+  if (driveAccessToken) {
+    try {
+      const query = encodeURIComponent(`'${folderId}' in parents and trashed=false`);
+      const fields = encodeURIComponent('files(id,name,mimeType,webViewLink)');
+      const apiRes = await fetch(
+        `https://www.googleapis.com/drive/v3/files?q=${query}&fields=${fields}&pageSize=200`,
+        {
+          headers: { Authorization: `Bearer ${driveAccessToken}` },
+          signal: AbortSignal.timeout(12000),
+        }
+      );
+      if (apiRes.ok) {
+        const payload = (await apiRes.json()) as { files?: PublicDriveFileEntry[] };
+        if (Array.isArray(payload.files)) {
+          return payload.files;
+        }
+      }
+    } catch {
+      // Fallback to public embeddedfolderview
+    }
+  }
+
+  const targetUrl = `https://drive.google.com/embeddedfolderview?id=${encodeURIComponent(folderId)}`;
+  const upstream = await fetch(targetUrl, {
+    headers: {
+      'User-Agent': BROWSER_USER_AGENT,
+      Accept: 'text/html,application/xhtml+xml',
+      'Cache-Control': 'no-cache',
+      Pragma: 'no-cache',
+    },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!upstream.ok) {
+    throw new Error(`Google Drive folder returned HTTP ${upstream.status}. Ensure sharing is "Anyone with the link can view".`);
+  }
+  const html = await upstream.text();
+  if (
+    html.includes('accounts.google.com/ServiceLogin') ||
+    html.includes('Sign in - Google Accounts')
+  ) {
+    throw new Error('Google Drive memorizer backup folder is private. Set sharing to "Anyone with the link can view".');
+  }
+  return parseEmbeddedFolderHtml(html, folderId);
+}
+
+async function downloadDriveFileServer(
+  fileId: string,
+  mimeType: string,
+  driveAccessToken?: string
+): Promise<Buffer> {
+  const isGoogleSheet = mimeType === 'application/vnd.google-apps.spreadsheet';
+  if (driveAccessToken) {
+    try {
+      const apiUrl = isGoogleSheet
+        ? `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+            fileId
+          )}/export?mimeType=${encodeURIComponent(
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+          )}`
+        : `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`;
+      const res = await fetch(apiUrl, {
+        headers: { Authorization: `Bearer ${driveAccessToken}` },
+        signal: AbortSignal.timeout(15000),
+      });
+      if (res.ok) {
+        return Buffer.from(await res.arrayBuffer());
+      }
+    } catch {
+      // Fallback to public download URLs
+    }
+  }
+
+  const candidateUrls = isGoogleSheet
+    ? [
+        `https://docs.google.com/spreadsheets/d/${encodeURIComponent(fileId)}/export?format=xlsx`,
+        `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`,
+      ]
+    : [
+        `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`,
+        `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}&confirm=t`,
+        `https://docs.google.com/spreadsheets/d/${encodeURIComponent(fileId)}/export?format=xlsx`,
+      ];
+
+  for (const url of candidateUrls) {
+    try {
+      const upstream = await fetch(url, {
+        headers: { 'User-Agent': BROWSER_USER_AGENT },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!upstream.ok) continue;
+      const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
+      const buffer = Buffer.from(await upstream.arrayBuffer());
+      if (contentType.includes('text/html')) {
+        const preview = buffer.subarray(0, 512).toString('utf8').toLowerCase();
+        if (preview.includes('<html') || preview.includes('<!doctype')) {
+          continue;
+        }
+      }
+      return buffer;
+    } catch {
+      // Try next URL
+    }
+  }
+  throw new Error(`Could not download Drive file ${fileId}.`);
+}
+
+function normalizeTrxId(raw: string): string {
+  return raw.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+}
+
+function parseNumericAmount(val: unknown): number | undefined {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string') {
+    const cleaned = val.replace(/[৳$,\sBDTtkTK]/gi, '').trim();
+    if (/^\d+(?:\.\d+)?$/.test(cleaned)) {
+      const n = Number(cleaned);
+      if (Number.isFinite(n)) return n;
+    }
+  }
+  return undefined;
+}
+
+function extractRecordsFromObjectArray(
+  rows: unknown[],
+  fileName: string,
+  sheetName?: string
+): ParsedDriveTrxRecord[] {
+  const out: ParsedDriveTrxRecord[] = [];
+  for (const item of rows) {
+    if (typeof item === 'string' || typeof item === 'number') {
+      const raw = String(item).trim();
+      const norm = normalizeTrxId(raw);
+      if (norm.length >= 4) {
+        out.push({ trxId: raw, normalizedTrxId: norm, fileName, sheetName });
+      }
+      continue;
+    }
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const normMap: Record<string, unknown> = {};
+    Object.entries(obj).forEach(([k, v]) => {
+      normMap[k.trim().toLowerCase().replace(/[\s_-]+/g, '')] = v;
+    });
+
+    const rawTrx = [
+      'transactionid',
+      'trxid',
+      'txnid',
+      'txid',
+      'tid',
+      'trx',
+      'transaction',
+      'paymentid',
+      'reference',
+      'ref',
+      'code',
+      'id',
+    ]
+      .map((k) => normMap[k])
+      .find((v) => v !== undefined && v !== null && String(v).trim() !== '');
+
+    if (rawTrx === undefined) continue;
+    const trxStr = String(rawTrx).trim();
+    const normTrx = normalizeTrxId(trxStr);
+    if (normTrx.length < 4) continue;
+
+    const rawAmount = ['amount', 'paidamount', 'price', 'fee', 'tk', 'taka']
+      .map((k) => normMap[k])
+      .find((v) => v !== undefined && v !== null && String(v).trim() !== '');
+    const rawEmail = ['gmail', 'email', 'useremail', 'studentemail', 'account']
+      .map((k) => normMap[k])
+      .find((v) => v !== undefined && v !== null && String(v).trim() !== '');
+    const rawStatus = ['status', 'state', 'verified']
+      .map((k) => normMap[k])
+      .find((v) => v !== undefined && v !== null && String(v).trim() !== '');
+    const rawMethod = ['method', 'provider', 'gateway', 'channel', 'via']
+      .map((k) => normMap[k])
+      .find((v) => v !== undefined && v !== null && String(v).trim() !== '');
+    const rawSender = ['sender', 'senderphone', 'phone', 'mobile', 'from', 'number']
+      .map((k) => normMap[k])
+      .find((v) => v !== undefined && v !== null && String(v).trim() !== '');
+
+    out.push({
+      trxId: trxStr,
+      normalizedTrxId: normTrx,
+      amount: parseNumericAmount(rawAmount),
+      email: rawEmail ? String(rawEmail).trim() : undefined,
+      status: rawStatus ? String(rawStatus).trim() : undefined,
+      method: rawMethod ? String(rawMethod).trim() : undefined,
+      sender: rawSender ? String(rawSender).trim() : undefined,
+      fileName,
+      sheetName,
+    });
+  }
+  return out;
+}
+
+function isTransactionBackupFile(entry: PublicDriveFileEntry): boolean {
+  if (entry.mimeType === 'application/vnd.google-apps.folder') return false;
+  const lower = entry.name.toLowerCase();
+  const mime = entry.mimeType.toLowerCase();
+  return (
+    mime === 'application/json' ||
+    mime === 'application/vnd.google-apps.spreadsheet' ||
+    lower.endsWith('.json') ||
+    lower.endsWith('.xlsx') ||
+    lower.endsWith('.xls') ||
+    lower.endsWith('.csv') ||
+    lower.endsWith('.tsv') ||
+    (!lower.includes('.') && mime === 'application/octet-stream')
+  );
+}
+
+function parseTransactionBuffer(
+  fileName: string,
+  mimeType: string,
+  buffer: Buffer
+): ParsedDriveTrxRecord[] {
+  const lower = fileName.toLowerCase();
+  const isJson = mimeType === 'application/json' || lower.endsWith('.json');
+  const trimmedText = buffer.toString('utf8').replace(/^\uFEFF/, '').trim();
+
+  if (isJson || trimmedText.startsWith('[') || trimmedText.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmedText) as unknown;
+      if (Array.isArray(parsed)) {
+        return extractRecordsFromObjectArray(parsed, fileName);
+      }
+      if (parsed && typeof parsed === 'object') {
+        const obj = parsed as Record<string, unknown>;
+        for (const arrayKey of [
+          'transactions',
+          'records',
+          'payments',
+          'data',
+          'items',
+          'rows',
+          'list',
+          'trxIds',
+          'trx_ids',
+        ]) {
+          if (Array.isArray(obj[arrayKey])) {
+            return extractRecordsFromObjectArray(obj[arrayKey] as unknown[], fileName);
+          }
+        }
+        // Key-value map: { "TRX123": { amount: 499, gmail: "..." }, "TRX456": true }
+        const records: ParsedDriveTrxRecord[] = [];
+        Object.entries(obj).forEach(([key, val]) => {
+          const norm = normalizeTrxId(key);
+          if (norm.length < 4) return;
+          if (val && typeof val === 'object' && !Array.isArray(val)) {
+            const sub = extractRecordsFromObjectArray([{ trxId: key, ...(val as object) }], fileName);
+            if (sub.length > 0) records.push(...sub);
+          } else if (val) {
+            records.push({ trxId: key, normalizedTrxId: norm, fileName });
+          }
+        });
+        return records;
+      }
+    } catch {
+      if (isJson) {
+        throw new Error(`Invalid JSON syntax in ${fileName}`);
+      }
+    }
+  }
+
+  // Fallback to Excel / CSV / TSV / Google Sheet workbook parsing
+  const workbook = XLSX.read(buffer, { type: 'buffer' });
+  const records: ParsedDriveTrxRecord[] = [];
+  for (const sheetName of workbook.SheetNames) {
+    const ws = workbook.Sheets[sheetName];
+    if (!ws) continue;
+    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: '' });
+    if (rows.length > 0) {
+      const parsedRows = extractRecordsFromObjectArray(rows, fileName, sheetName);
+      if (parsedRows.length > 0) {
+        records.push(...parsedRows);
+        continue;
+      }
+    }
+    // Single-column headerless list fallback
+    const matrix = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: '' });
+    matrix.forEach((row) => {
+      if (!Array.isArray(row)) return;
+      row.forEach((cell) => {
+        const s = String(cell ?? '').trim();
+        const norm = normalizeTrxId(s);
+        if (norm.length >= 6 && !/^(TRANSACTION|TRX|AMOUNT|EMAIL|GMAIL|STATUS|DATE)/i.test(norm)) {
+          records.push({ trxId: s, normalizedTrxId: norm, fileName, sheetName });
+        }
+      });
+    });
+  }
+  return records;
+}
+
+async function scanMemorizerBackupTransactions(
+  folderUrlOrId: string,
+  driveAccessToken?: string
+): Promise<{
+  records: ParsedDriveTrxRecord[];
+  fileSummaries: Array<{
+    id: string;
+    name: string;
+    mimeType: string;
+    recordCount: number;
+    error?: string;
+  }>;
+}> {
+  const folderId = extractDriveFolderIdServer(folderUrlOrId);
+  if (!folderId) {
+    throw new Error('Invalid Google Drive memorizer backup folder URL.');
+  }
+
+  const rootEntries = await listDriveFolderServer(folderId, driveAccessToken);
+  const filesById = new Map<string, PublicDriveFileEntry>();
+  const subfolderIds: string[] = [];
+
+  rootEntries.forEach((entry) => {
+    if (entry.mimeType === 'application/vnd.google-apps.folder') {
+      subfolderIds.push(entry.id);
+    } else if (isTransactionBackupFile(entry)) {
+      filesById.set(entry.id, entry);
+    }
+  });
+
+  // Scan up to 10 immediate subfolders (e.g., if user organizes transactions by month/folder)
+  for (const subId of subfolderIds.slice(0, 10)) {
+    try {
+      const children = await listDriveFolderServer(subId, driveAccessToken);
+      children.forEach((child) => {
+        if (isTransactionBackupFile(child) && !filesById.has(child.id)) {
+          filesById.set(child.id, child);
+        }
+      });
+    } catch {
+      // Skip inaccessible subfolder
+    }
+  }
+
+  const targetFiles = Array.from(filesById.values());
+  const records: ParsedDriveTrxRecord[] = [];
+  const fileSummaries: Array<{
+    id: string;
+    name: string;
+    mimeType: string;
+    recordCount: number;
+    error?: string;
+  }> = [];
+
+  for (const file of targetFiles) {
+    try {
+      const buffer = await downloadDriveFileServer(file.id, file.mimeType, driveAccessToken);
+      const parsed = parseTransactionBuffer(file.name, file.mimeType, buffer);
+      records.push(...parsed);
+      fileSummaries.push({
+        id: file.id,
+        name: file.name,
+        mimeType: file.mimeType,
+        recordCount: parsed.length,
+      });
+    } catch (err) {
+      fileSummaries.push({
+        id: file.id,
+        name: file.name,
+        mimeType: file.mimeType,
+        recordCount: 0,
+        error: err instanceof Error ? err.message : 'Parse error',
+      });
+    }
+  }
+
+  return { records, fileSummaries };
+}
+
+function parseNumericPriceText(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  const s = String(raw ?? '').replace(/[৳$,\s]/g, '').trim();
+  if (/^\d+(?:\.\d+)?$/.test(s)) {
+    const n = Number(s);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+/* ============================================================
+ * Express App Setup
+ * ============================================================ */
 async function createServer() {
   const app = express();
   const PORT = 3000;
+
+  app.use(express.json({ limit: '1mb' }));
 
   // Public Google Drive folder scanner (uses embeddedfolderview for shared "Anyone with the link" folders)
   app.get('/api/drive/public-folder', async (req, res) => {
@@ -190,7 +867,8 @@ async function createServer() {
         html.includes('Sign in - Google Accounts')
       ) {
         res.status(403).json({
-          error: 'Google Drive folder is private. Set sharing to "Anyone with the link can view" or reconnect Google Drive.',
+          error:
+            'Google Drive folder is private. Set sharing to "Anyone with the link can view" or reconnect Google Drive.',
         });
         return;
       }
@@ -199,7 +877,8 @@ async function createServer() {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.json({ files });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to scan public Google Drive folder.';
+      const message =
+        err instanceof Error ? err.message : 'Failed to scan public Google Drive folder.';
       res.status(502).json({ error: message });
     }
   });
@@ -262,8 +941,361 @@ async function createServer() {
     }
 
     res.status(403).json({
-      error: 'Could not download public Drive file. Ensure the file is shared as "Anyone with the link can view" or reconnect Google Drive.',
+      error:
+        'Could not download public Drive file. Ensure the file is shared as "Anyone with the link can view" or reconnect Google Drive.',
     });
+  });
+
+  // Verify student payment Transaction ID against Drive "memorizer backup" folder & lock 1 TrxID = 1 Gmail
+  app.post('/api/payments/verify-transaction', async (req, res) => {
+    const authHeader = String(req.headers.authorization || '');
+    const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!idToken) {
+      res.status(401).json({ error: 'অনুগ্রহ করে আপনার Gmail অ্যাকাউন্ট দিয়ে সাইন ইন করুন।' });
+      return;
+    }
+
+    let verifiedUser: VerifiedFirebaseUser;
+    try {
+      verifiedUser = await verifyFirebaseIdToken(idToken);
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Authentication verification failed.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const rawTrxId = typeof body.transactionId === 'string' ? body.transactionId.trim() : '';
+    const packageId = typeof body.packageId === 'string' ? body.packageId.trim() : '';
+    const paymentMethod =
+      typeof body.paymentMethod === 'string' && body.paymentMethod.trim()
+        ? body.paymentMethod.trim()
+        : 'bKash';
+    const senderPhone = typeof body.senderPhone === 'string' ? body.senderPhone.trim() : '';
+
+    const normalizedTrx = normalizeTrxId(rawTrxId);
+    if (normalizedTrx.length < 4 || normalizedTrx.length > 80) {
+      res.status(400).json({ error: 'সঠিক Transaction ID লিখুন (৪ থেকে ৮০ অক্ষরের মধ্যে)।' });
+      return;
+    }
+    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(packageId)) {
+      res.status(400).json({ error: 'Invalid package selected.' });
+      return;
+    }
+
+    // Read authoritative Payment Config & Package doc from Firestore using the caller's verified token
+    const [paymentConfigDoc, packageDoc] = await Promise.all([
+      fetchFirestoreDocument('appConfig/payment', idToken),
+      fetchFirestoreDocument(`packages/${packageId}`, idToken),
+    ]);
+
+    if (!packageDoc.exists || !packageDoc.data) {
+      res.status(404).json({ error: 'প্যাকেজটি পাওয়া যায়নি।' });
+      return;
+    }
+    if (packageDoc.data.isActive === false) {
+      res.status(400).json({ error: 'এই প্যাকেজটি বর্তমানে সক্রিয় নয়।' });
+      return;
+    }
+
+    const backupFolderUrl = String(paymentConfigDoc.data?.memorizerBackupFolderUrl ?? '').trim();
+    if (!backupFolderUrl) {
+      res.status(400).json({
+        error:
+          'অ্যাডমিন প্যানেল থেকে এখনো memorizer backup ড্রাইভ ফোল্ডার সেট করা হয়নি। অনুগ্রহ করে অ্যাডমিনের সাথে যোগাযোগ করুন।',
+      });
+      return;
+    }
+
+    const packageTitle = String(packageDoc.data.title ?? packageId);
+    const packagePrice = parseNumericPriceText(packageDoc.data.priceText);
+    const callerEmailLower = verifiedUser.email.toLowerCase();
+
+    try {
+      const outcome = await withClaimsLock(async () => {
+        const claimsMap = await readLocalClaimsMap();
+        const existingLocal = claimsMap[normalizedTrx];
+
+        // Check Firestore transactionClaims/{normalizedTrx} if rules allow reading
+        const remoteClaimDoc = await fetchFirestoreDocument(
+          `transactionClaims/${normalizedTrx}`,
+          idToken
+        );
+        const existingRemoteEmail =
+          remoteClaimDoc.exists && remoteClaimDoc.data?.claimedByEmail
+            ? String(remoteClaimDoc.data.claimedByEmail).trim().toLowerCase()
+            : null;
+        const existingRemotePackage =
+          remoteClaimDoc.exists && remoteClaimDoc.data?.packageId
+            ? String(remoteClaimDoc.data.packageId).trim()
+            : null;
+
+        if (existingLocal && existingLocal.claimedByEmail.toLowerCase() !== callerEmailLower) {
+          return {
+            status: 409 as const,
+            error:
+              'এই Transaction ID টি ইতিমধ্যে অন্য একটি Gmail অ্যাকাউন্টের সাথে ম্যাচ হয়ে গেছে। একটি Transaction ID শুধুমাত্র একটি Gmail-এ ব্যবহার করা যাবে।',
+          };
+        }
+
+        if (existingRemoteEmail && existingRemoteEmail !== callerEmailLower) {
+          return {
+            status: 409 as const,
+            error:
+              'এই Transaction ID টি ইতিমধ্যে অন্য একটি Gmail অ্যাকাউন্টের সাথে ম্যাচ হয়ে গেছে। একটি Transaction ID শুধুমাত্র একটি Gmail-এ ব্যবহার করা যাবে।',
+          };
+        }
+
+        if (
+          (existingLocal && existingLocal.packageId !== packageId) ||
+          (existingRemotePackage && existingRemotePackage !== packageId)
+        ) {
+          return {
+            status: 409 as const,
+            error: 'এই Transaction ID টি ইতিমধ্যে অন্য একটি প্যাকেজে ব্যবহার করা হয়েছে।',
+          };
+        }
+
+        if (existingLocal && existingLocal.claimedByEmail.toLowerCase() === callerEmailLower) {
+          return {
+            status: 200 as const,
+            alreadyClaimedByUser: true,
+            claim: existingLocal,
+            matchedRecord: {
+              amount: existingLocal.matchedAmount,
+              fileName: existingLocal.matchedFileName,
+            },
+          };
+        }
+
+        if (existingRemoteEmail && existingRemoteEmail === callerEmailLower) {
+          const syncedClaim: StoredTransactionClaim = {
+            normalizedTransactionId: normalizedTrx,
+            transactionId: rawTrxId,
+            claimedByUid: verifiedUser.uid,
+            claimedByEmail: verifiedUser.email,
+            packageId,
+            packageTitle,
+            paymentMethod,
+            senderPhone: senderPhone || undefined,
+            matchedAmount:
+              typeof remoteClaimDoc.data?.matchedAmount === 'number'
+                ? remoteClaimDoc.data.matchedAmount
+                : undefined,
+            matchedFileName: remoteClaimDoc.data?.matchedFileName
+              ? String(remoteClaimDoc.data.matchedFileName)
+              : undefined,
+            claimedAt:
+              typeof remoteClaimDoc.data?.claimedAt === 'number'
+                ? remoteClaimDoc.data.claimedAt
+                : Date.now(),
+          };
+          claimsMap[normalizedTrx] = syncedClaim;
+          await writeLocalClaimsMap(claimsMap);
+          return {
+            status: 200 as const,
+            alreadyClaimedByUser: true,
+            claim: syncedClaim,
+            matchedRecord: {
+              amount: syncedClaim.matchedAmount,
+              fileName: syncedClaim.matchedFileName,
+            },
+          };
+        }
+
+        // Scan Google Drive memorizer backup folder
+        const scanResult = await scanMemorizerBackupTransactions(backupFolderUrl);
+        if (scanResult.fileSummaries.length === 0) {
+          return {
+            status: 400 as const,
+            error:
+              'memorizer backup ড্রাইভ ফোল্ডারে কোনো JSON বা Excel/CSV ট্রানজেকশন ফাইল পাওয়া যায়নি।',
+          };
+        }
+
+        const matched = scanResult.records.find((r) => r.normalizedTrxId === normalizedTrx);
+        if (!matched) {
+          return {
+            status: 404 as const,
+            error:
+              'ড্রাইভের memorizer backup ফাইলে এই Transaction ID টি পাওয়া যায়নি। অনুগ্রহ করে সঠিক TrxID যাচাই করে আবার চেষ্টা করুন।',
+          };
+        }
+
+        if (
+          matched.status &&
+          ['rejected', 'failed', 'cancelled', 'canceled', 'refunded', 'invalid', 'void', 'false'].includes(
+            matched.status.toLowerCase()
+          )
+        ) {
+          return {
+            status: 400 as const,
+            error: `এই Transaction ID টি ফাইলে "${matched.status}" অবস্থায় রয়েছে এবং ব্যবহারযোগ্য নয়।`,
+          };
+        }
+
+        if (matched.email && matched.email.toLowerCase() !== callerEmailLower) {
+          return {
+            status: 403 as const,
+            error:
+              'ড্রাইভের রেকর্ডে এই Transaction ID টি অন্য একটি Gmail-এর জন্য নির্ধারিত রয়েছে।',
+          };
+        }
+
+        if (
+          packagePrice !== null &&
+          packagePrice > 0 &&
+          typeof matched.amount === 'number' &&
+          matched.amount > 0 &&
+          matched.amount < packagePrice
+        ) {
+          return {
+            status: 400 as const,
+            error: `পরিশোধিত পরিমাণ (৳${matched.amount}) প্যাকেজের মূল্য (৳${packagePrice}) এর চেয়ে কম।`,
+          };
+        }
+
+        const newClaim: StoredTransactionClaim = {
+          normalizedTransactionId: normalizedTrx,
+          transactionId: rawTrxId,
+          claimedByUid: verifiedUser.uid,
+          claimedByEmail: verifiedUser.email,
+          packageId,
+          packageTitle,
+          paymentMethod: matched.method || paymentMethod,
+          senderPhone: senderPhone || matched.sender || undefined,
+          matchedAmount: matched.amount,
+          matchedFileName: matched.fileName,
+          claimedAt: Date.now(),
+        };
+
+        const firestoreResult = await createTransactionClaimInFirestore(newClaim, idToken);
+        if (firestoreResult === 'already_exists') {
+          return {
+            status: 409 as const,
+            error:
+              'এই Transaction ID টি ইতিমধ্যে অন্য একটি Gmail অ্যাকাউন্টের সাথে ম্যাচ হয়ে গেছে।',
+          };
+        }
+
+        claimsMap[normalizedTrx] = newClaim;
+        await writeLocalClaimsMap(claimsMap);
+
+        return {
+          status: 200 as const,
+          alreadyClaimedByUser: false,
+          claim: newClaim,
+          matchedRecord: {
+            amount: matched.amount,
+            fileName: matched.fileName,
+          },
+          firestoreClaimPersisted: firestoreResult === 'created',
+        };
+      });
+
+      if (outcome.status !== 200) {
+        res.status(outcome.status).json({ error: outcome.error });
+        return;
+      }
+
+      res.json({
+        verified: true,
+        alreadyClaimedByUser: outcome.alreadyClaimedByUser,
+        claim: outcome.claim,
+        matchedRecord: outcome.matchedRecord,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Transaction verification failed.';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  // Admin-only endpoint to test scanning memorizer backup Drive folder
+  app.post('/api/payments/test-backup-scan', async (req, res) => {
+    const authHeader = String(req.headers.authorization || '');
+    const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!idToken) {
+      res.status(401).json({ error: 'Administrator sign-in required.' });
+      return;
+    }
+
+    let verifiedUser: VerifiedFirebaseUser;
+    try {
+      verifiedUser = await verifyFirebaseIdToken(idToken);
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Invalid authentication token.',
+      });
+      return;
+    }
+
+    if (!ADMIN_EMAILS.has(verifiedUser.email.toLowerCase())) {
+      res.status(403).json({ error: 'Administrator permission required.' });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const backupFolderUrl =
+      typeof body.backupFolderUrl === 'string' ? body.backupFolderUrl.trim() : '';
+    const driveAccessToken =
+      typeof body.driveAccessToken === 'string' ? body.driveAccessToken.trim() : undefined;
+
+    if (!backupFolderUrl) {
+      res.status(400).json({ error: 'Enter the memorizer backup folder URL first.' });
+      return;
+    }
+
+    try {
+      const result = await scanMemorizerBackupTransactions(backupFolderUrl, driveAccessToken);
+      res.json({
+        filesCount: result.fileSummaries.length,
+        totalRecords: result.records.length,
+        files: result.fileSummaries,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to scan backup folder.',
+      });
+    }
+  });
+
+  // Admin-only endpoint to release a server-side claim lock when revoking an enrollment
+  app.delete('/api/payments/claims/:trxId', async (req, res) => {
+    const authHeader = String(req.headers.authorization || '');
+    const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!idToken) {
+      res.status(401).json({ error: 'Administrator sign-in required.' });
+      return;
+    }
+
+    let verifiedUser: VerifiedFirebaseUser;
+    try {
+      verifiedUser = await verifyFirebaseIdToken(idToken);
+    } catch {
+      res.status(401).json({ error: 'Invalid authentication token.' });
+      return;
+    }
+
+    if (!ADMIN_EMAILS.has(verifiedUser.email.toLowerCase())) {
+      res.status(403).json({ error: 'Administrator permission required.' });
+      return;
+    }
+
+    const norm = normalizeTrxId(String(req.params.trxId || ''));
+    if (!norm) {
+      res.status(400).json({ error: 'Invalid transaction ID.' });
+      return;
+    }
+
+    await withClaimsLock(async () => {
+      const map = await readLocalClaimsMap();
+      delete map[norm];
+      await writeLocalClaimsMap(map);
+    });
+
+    res.json({ released: true, normalizedTransactionId: norm });
   });
 
   if (process.env.NODE_ENV !== 'production') {

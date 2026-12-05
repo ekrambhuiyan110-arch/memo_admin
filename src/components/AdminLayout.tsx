@@ -18,6 +18,7 @@ import {
   Package,
   RefreshCw,
   Settings,
+  Store,
   Sun,
   Trophy,
   Users,
@@ -56,6 +57,7 @@ interface AdminLayoutProps {
   onSelectSection: (section: AdminSection) => void;
   onRefreshAll: () => void;
   isRefreshing: boolean;
+  onOpenStorefront?: () => void;
   children: React.ReactNode;
 }
 
@@ -65,6 +67,7 @@ export function AdminLayout({
   onSelectSection,
   onRefreshAll,
   isRefreshing,
+  onOpenStorefront,
   children,
 }: AdminLayoutProps) {
   const { user, signOutUser, driveAccessToken, reconnectGoogleDrive, reconnectingDrive } =
@@ -297,6 +300,18 @@ export function AdminLayout({
                 <HardDrive className="h-3 w-3" />
                 Drive Connected
               </span>
+            )}
+
+            {onOpenStorefront && (
+              <button
+                type="button"
+                onClick={onOpenStorefront}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                title="Open Student Packages Storefront"
+              >
+                <Store className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                <span className="hidden lg:inline">Storefront</span>
+              </button>
             )}
 
             <button
