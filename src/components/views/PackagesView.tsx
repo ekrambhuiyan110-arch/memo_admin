@@ -25,6 +25,8 @@ import {
   RefreshCw,
   Save,
   Search,
+  ShieldCheck,
+  Smartphone,
   Sparkles,
   Store,
   Trash2,
@@ -32,6 +34,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import firestoreRulesRaw from '../../../firestore.rules?raw';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import {
@@ -102,10 +105,72 @@ interface PackagesViewProps {
   onOpenStorefront: (packageId?: string) => void;
 }
 
-type AdminPackagesTab = 'packages' | 'payment' | 'enrollments';
+type AdminPackagesTab = 'packages' | 'payment' | 'enrollments' | 'setup';
 type StatusFilter = 'all' | 'active' | 'hidden';
 type ModeFilter = 'all' | PackageBannerMode;
 type ComboPickerTab = 'course' | 'qb' | 'exam';
+
+const ANDROID_SYNC_KOTLIN_SNIPPET = `// 1) Read Package Entitlements on Login / Home Resume / Sync Button
+suspend fun syncPackageEntitlements(uid: String, db: FirebaseFirestore) {
+    val syncDoc = db.collection("users").document(uid)
+        .collection("sync").document("packageEntitlements")
+        .get().await()
+
+    val unlockedCourseIds = (syncDoc.get("unlockedCourseIds") as? List<*>)?.mapNotNull { it?.toString() }?.toSet() ?: emptySet()
+    val unlockedCourseKeys = (syncDoc.get("unlockedCourseKeys") as? List<*>)?.mapNotNull { it?.toString()?.lowercase() }?.toSet() ?: emptySet()
+    val unlockedDriveIds = (syncDoc.get("unlockedCourseDriveFileIds") as? List<*>)?.mapNotNull { it?.toString() }?.toSet() ?: emptySet()
+    val unlockedQbIds = (syncDoc.get("unlockedQbIds") as? List<*>)?.mapNotNull { it?.toString() }?.toSet() ?: emptySet()
+    val unlockedQbDriveIds = (syncDoc.get("unlockedQbDriveFileIds") as? List<*>)?.mapNotNull { it?.toString() }?.toSet() ?: emptySet()
+    val unlockedExamCourseIds = (syncDoc.get("unlockedExamCourseIds") as? List<*>)?.mapNotNull { it?.toString() }?.toSet() ?: emptySet()
+    val unlockedExamIds = (syncDoc.get("unlockedExamIds") as? List<*>)?.mapNotNull { it?.toString() }?.toSet() ?: emptySet()
+
+    // Also read users/{uid}/courses where isEnrolled == true
+    val enrolledCourseDocs = db.collection("users").document(uid)
+        .collection("courses").whereEqualTo("isEnrolled", true)
+        .get().await()
+    val directCourseIds = enrolledCourseDocs.documents.map { it.id }.toSet()
+
+    // Use helper in Course / QB / Exam adapters:
+    // isCourseUnlocked = course.id in unlockedCourseIds || course.id in directCourseIds ||
+    //                    course.driveFileId in unlockedDriveIds || course.courseKey.lowercase() in unlockedCourseKeys
+    // isQbUnlocked     = qb.id in unlockedQbIds || qb.driveFileId in unlockedQbDriveIds
+    // isExamUnlocked   = exam.courseId in unlockedExamCourseIds || exam.id in unlockedExamIds
+}
+
+// 2) Handle "Free Access" directly inside Android App (when priceText is Free and actionUrl is blank)
+suspend fun activateFreePackageInApp(pkg: PackageDto, uid: String, email: String, db: FirebaseFirestore) {
+    val now = System.currentTimeMillis()
+    val batch = db.batch()
+    pkg.includedCourseIds.forEach { courseId ->
+        batch.set(
+            db.collection("users").document(uid).collection("courses").document(courseId),
+            mapOf("id" to courseId, "courseId" to courseId, "isEnrolled" to true, "enrolledViaPackageId" to pkg.id, "enrolledAt" to now),
+            SetOptions.merge()
+        )
+    }
+    pkg.includedExamCourseIds.forEach { ecId ->
+        batch.set(
+            db.collection("users").document(uid).collection("examEnrollments").document(ecId),
+            mapOf("id" to ecId, "courseId" to ecId, "isEnrolled" to true, "enrolledViaPackageId" to pkg.id, "enrolledAt" to now),
+            SetOptions.merge()
+        )
+    }
+    val summary = mapOf(
+        "userId" to uid,
+        "userEmail" to email,
+        "lastVerifiedPackageId" to pkg.id,
+        "lastVerifiedTransactionId" to "FREE_\${pkg.id}_\${uid.take(12)}",
+        "activePackageIds" to FieldValue.arrayUnion(pkg.id),
+        "unlockedCourseIds" to FieldValue.arrayUnion(*pkg.includedCourseIds.toTypedArray()),
+        "unlockedQbIds" to FieldValue.arrayUnion(*pkg.includedQbIds.toTypedArray()),
+        "unlockedExamCourseIds" to FieldValue.arrayUnion(*pkg.includedExamCourseIds.toTypedArray()),
+        "unlockedExamIds" to FieldValue.arrayUnion(*pkg.includedExamIds.toTypedArray()),
+        "updatedAt" to now
+    )
+    batch.set(db.collection("users").document(uid).collection("sync").document("packageEntitlements"), summary, SetOptions.merge())
+    batch.set(db.collection("users").document(uid).collection("packageEntitlements").document("summary"), summary, SetOptions.merge())
+    batch.commit().await()
+}`;
 
 const ACCENT_COLOR_PRESETS = [
   '#4F46E5',
@@ -1156,6 +1221,7 @@ export function PackagesView({
               { id: 'packages', label: `Packages (${counts.all})`, icon: Package },
               { id: 'payment', label: 'Payment & Backup Drive', icon: CreditCard },
               { id: 'enrollments', label: 'Enrollments & TrxIDs', icon: Users },
+              { id: 'setup', label: 'Rules & App Sync', icon: ShieldCheck },
             ] as const
           ).map((tab) => {
             const Icon = tab.icon;
@@ -1966,6 +2032,91 @@ export function PackagesView({
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {/* ============================================================
+          TAB 4: FIREBASE RULES & ANDROID APP SYNC GUIDE
+         ============================================================ */}
+      {activeTab === 'setup' && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          {/* Left: Updated Firestore Rules */}
+          <section className="space-y-3 rounded-lg border border-zinc-200 bg-white p-4 lg:col-span-6 dark:border-zinc-800 dark:bg-zinc-900">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-100 pb-3 dark:border-zinc-800">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                <div>
+                  <h3 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                    Updated Firestore Security Rules
+                  </h3>
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    Firebase Console &rarr; Firestore Database &rarr; Rules-এ পেস্ট করে Publish করুন।
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleCopyText(firestoreRulesRaw, 'Updated firestore.rules')}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                Copy Rules
+              </button>
+            </div>
+
+            <div className="rounded-md border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
+              নতুন রুলসে <span className="font-mono">isFreePackageDoc(packageId)</span> যোগ করা হয়েছে—ফলে Free প্যাকেজের ক্ষেত্রে ইউজার সরাসরি মোবাইল অ্যাপ বা ওয়েবসাইট থেকে <span className="font-mono">packageEntitlements</span> ও <span className="font-mono">enrolledPackages</span> লিখতে পারবে।
+            </div>
+
+            <pre className="max-h-96 overflow-auto rounded-md border border-zinc-200 bg-zinc-950 p-3 font-mono text-[11px] leading-relaxed text-zinc-100 dark:border-zinc-800">
+              <code>{firestoreRulesRaw}</code>
+            </pre>
+          </section>
+
+          {/* Right: Android App Integration Structure */}
+          <section className="space-y-3 rounded-lg border border-zinc-200 bg-white p-4 lg:col-span-6 dark:border-zinc-800 dark:bg-zinc-900">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-100 pb-3 dark:border-zinc-800">
+              <div className="flex items-center gap-2">
+                <Smartphone className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                <div>
+                  <h3 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                    Android App Sync &amp; Free Access Code
+                  </h3>
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    Memorizer Android অ্যাপ প্রজেক্টে এনটাইটেলমেন্ট সিঙ্ক ও ডাইরেক্ট ফ্রি আনলক যুক্ত করুন।
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleCopyText(ANDROID_SYNC_KOTLIN_SNIPPET, 'Android Kotlin snippet')}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                Copy Kotlin Code
+              </button>
+            </div>
+
+            <ul className="space-y-1.5 text-[11px] text-zinc-700 dark:text-zinc-300">
+              <li>
+                • <span className="font-semibold">App Launch / Sync:</span>{' '}
+                <span className="font-mono">users/{'{uid}'}/sync/packageEntitlements</span> থেকে{' '}
+                <span className="font-mono">unlockedCourseIds</span>,{' '}
+                <span className="font-mono">unlockedCourseKeys</span>,{' '}
+                <span className="font-mono">unlockedCourseDriveFileIds</span>,{' '}
+                <span className="font-mono">unlockedQbIds</span>, এবং{' '}
+                <span className="font-mono">unlockedExamCourseIds</span> পড়ে কোর্স আনলক করুন।
+              </li>
+              <li>
+                • <span className="font-semibold">Free Package Tap:</span> প্যাকেজের{' '}
+                <span className="font-mono">priceText</span> <span className="font-mono">&quot;Free&quot;</span> হলে ব্রাউজারে না পাঠিয়ে অ্যাপ থেকেই সরাসরি এনরোলমেন্ট সেভ করুন।
+              </li>
+            </ul>
+
+            <pre className="max-h-80 overflow-auto rounded-md border border-zinc-200 bg-zinc-950 p-3 font-mono text-[11px] leading-relaxed text-zinc-100 dark:border-zinc-800">
+              <code>{ANDROID_SYNC_KOTLIN_SNIPPET}</code>
+            </pre>
+          </section>
         </div>
       )}
 

@@ -3494,13 +3494,48 @@ async function persistPackageEntitlements(params: {
   );
   const unlockedExamIds = Array.from(new Set(mergedEnrollments.flatMap((e) => e.includedExamIds)));
 
+  const unlockedCourseKeys = Array.from(
+    new Set(
+      mergedEnrollments.flatMap((e) =>
+        e.bundleItems
+          .filter((b) => b.type === 'course')
+          .map((b) => (b.courseKey || normalizeCourseKey(b.title)).trim())
+          .filter(Boolean)
+      )
+    )
+  );
+  const unlockedCourseDriveFileIds = Array.from(
+    new Set(
+      mergedEnrollments.flatMap((e) =>
+        e.bundleItems
+          .filter((b) => b.type === 'course' && b.driveFileId)
+          .map((b) => String(b.driveFileId).trim())
+          .filter(Boolean)
+      )
+    )
+  );
+  const unlockedQbDriveFileIds = Array.from(
+    new Set(
+      mergedEnrollments.flatMap((e) =>
+        e.bundleItems
+          .filter((b) => b.type === 'qb' && b.driveFileId)
+          .map((b) => String(b.driveFileId).trim())
+          .filter(Boolean)
+      )
+    )
+  );
+
   const entitlementsSummaryPayload = {
     userId: uid,
     userEmail,
     lastVerifiedTransactionId: normalizedTransactionId,
+    lastVerifiedPackageId: pkg.id,
     activePackageIds: mergedEnrollments.map((e) => e.packageId),
     unlockedCourseIds,
+    unlockedCourseKeys,
+    unlockedCourseDriveFileIds,
     unlockedQbIds,
+    unlockedQbDriveFileIds,
     unlockedExamCourseIds,
     unlockedExamIds,
     enrollments: mergedEnrollments,

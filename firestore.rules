@@ -32,6 +32,17 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/transactionClaims/$(trxId)).data.claimedByUid == userId;
     }
 
+    function isFreePackageDoc(packageId) {
+      return packageId is string
+        && packageId.size() > 0
+        && exists(/databases/$(database)/documents/packages/$(packageId))
+        && get(/databases/$(database)/documents/packages/$(packageId)).data.isActive == true
+        && get(/databases/$(database)/documents/packages/$(packageId)).data.priceText in [
+          'Free', 'free', 'FREE', 'Free Access', 'free access', 'ফ্রি',
+          '0', '0.0', '0.00', '৳0', '৳ 0', 'BDT 0', '0 TK'
+        ];
+    }
+
     function isValidUserDoc(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'authMethod', 'role', 'isAdmin', 'isSuspended'])
         && data.uid is string
@@ -84,7 +95,13 @@ service cloud.firestore {
         allow write: if isAdmin() || (
           isOwner(userId)
           && isNotSuspended(userId)
-          && hasVerifiedTransactionClaim(userId, request.resource.data.lastVerifiedTransactionId)
+          && (
+            hasVerifiedTransactionClaim(userId, request.resource.data.lastVerifiedTransactionId)
+            || (
+              'lastVerifiedPackageId' in request.resource.data
+              && isFreePackageDoc(request.resource.data.lastVerifiedPackageId)
+            )
+          )
         );
       }
 
@@ -128,8 +145,11 @@ service cloud.firestore {
         allow write: if isAdmin() || (
           isOwner(userId)
           && isNotSuspended(userId)
-          && hasVerifiedTransactionClaim(userId, request.resource.data.normalizedTransactionId)
           && request.resource.data.packageId == packageId
+          && (
+            hasVerifiedTransactionClaim(userId, request.resource.data.normalizedTransactionId)
+            || isFreePackageDoc(packageId)
+          )
         );
       }
     }
