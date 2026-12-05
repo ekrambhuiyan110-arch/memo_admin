@@ -25,6 +25,13 @@ service cloud.firestore {
         || get(/databases/$(database)/documents/users/$(userId)).data.isSuspended != true;
     }
 
+    function hasVerifiedTransactionClaim(userId, trxId) {
+      return trxId is string
+        && trxId.size() >= 4
+        && exists(/databases/$(database)/documents/transactionClaims/$(trxId))
+        && get(/databases/$(database)/documents/transactionClaims/$(trxId)).data.claimedByUid == userId;
+    }
+
     function isValidUserDoc(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'authMethod', 'role', 'isAdmin', 'isSuspended'])
         && data.uid is string
@@ -72,6 +79,15 @@ service cloud.firestore {
         allow write: if (isOwner(userId) && isNotSuspended(userId)) || isAdmin();
       }
 
+      match /packageEntitlements/{docId} {
+        allow read: if isOwner(userId) || isAdmin();
+        allow write: if isAdmin() || (
+          isOwner(userId)
+          && isNotSuspended(userId)
+          && hasVerifiedTransactionClaim(userId, request.resource.data.lastVerifiedTransactionId)
+        );
+      }
+
       match /courses/{courseId} {
         allow read: if isOwner(userId) || isAdmin();
         allow write: if (isOwner(userId) && isNotSuspended(userId)) || isAdmin();
@@ -109,7 +125,12 @@ service cloud.firestore {
 
       match /enrolledPackages/{packageId} {
         allow read: if isOwner(userId) || isAdmin();
-        allow write: if (isOwner(userId) && isNotSuspended(userId)) || isAdmin();
+        allow write: if isAdmin() || (
+          isOwner(userId)
+          && isNotSuspended(userId)
+          && hasVerifiedTransactionClaim(userId, request.resource.data.normalizedTransactionId)
+          && request.resource.data.packageId == packageId
+        );
       }
     }
 

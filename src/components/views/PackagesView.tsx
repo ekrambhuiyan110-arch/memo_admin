@@ -137,9 +137,20 @@ export function resolvePreviewImageUrl(rawUrl: string): string {
   return trimmed;
 }
 
+export function isFreePackagePrice(raw: string): boolean {
+  const normalized = raw.trim().toLowerCase();
+  return (
+    normalized === 'free' ||
+    normalized === '0' ||
+    normalized === '৳0' ||
+    normalized === '৳ 0'
+  );
+}
+
 function formatPreviewPrice(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
+  if (isFreePackagePrice(trimmed)) return 'Free';
   return /^\d+(?:\.\d+)?$/.test(trimmed) ? `৳${trimmed}` : trimmed;
 }
 
@@ -334,6 +345,41 @@ export function PackagesView({
     return map;
   }, [examControls]);
 
+  const activeExamsCountByCourseId = useMemo(() => {
+    const map = new Map<string, number>();
+    examCourses.forEach((ec) => {
+      const childExams = examsByCourseId.get(ec.courseId) ?? [];
+      const activeFromControls = childExams.filter((ex) => ex.isPublished !== false).length;
+      const resolved = activeFromControls > 0 ? activeFromControls : (ec.examCount ?? 0);
+      map.set(ec.courseId, resolved);
+    });
+    return map;
+  }, [examCourses, examsByCourseId]);
+
+  const computeAccurateExamCount = (
+    pkg: Pick<PackageItem, 'includedExamCourseIds' | 'includedExamIds' | 'bundleItems'>
+  ): number => {
+    const selectedCourseSet = new Set(pkg.includedExamCourseIds);
+    let total = 0;
+    pkg.includedExamCourseIds.forEach((ecId) => {
+      const fromMap = activeExamsCountByCourseId.get(ecId);
+      const fromBundle = pkg.bundleItems.find(
+        (b) => b.type === 'exam_course' && b.id === ecId
+      )?.examCount;
+      total += fromMap ?? fromBundle ?? 1;
+    });
+    const examById = new Map(examControls.map((ex) => [ex.examId, ex]));
+    pkg.includedExamIds.forEach((exId) => {
+      const ex = examById.get(exId);
+      const bundleEx = pkg.bundleItems.find((b) => b.type === 'exam' && b.id === exId);
+      const parentCourseId = ex?.courseId || bundleEx?.parentCourseId;
+      if (!parentCourseId || !selectedCourseSet.has(parentCourseId)) {
+        total += 1;
+      }
+    });
+    return total;
+  };
+
   const sortedPackages = useMemo(
     () =>
       [...packages].sort(
@@ -423,12 +469,16 @@ export function PackagesView({
     nextExamCourseIds.forEach((ecId) => {
       const ec = examCourseById.get(ecId);
       const existing = form.bundleItems.find((b) => b.type === 'exam_course' && b.id === ecId);
+      const ecExamCount =
+        activeExamsCountByCourseId.get(ecId) ?? ec?.examCount ?? existing?.examCount ?? 0;
       items.push({
         id: ecId,
         type: 'exam_course',
         title: ec?.title || existing?.title || ecId,
-        subtitle: ec?.subtitle || existing?.subtitle,
+        subtitle:
+          ec?.subtitle || (ecExamCount > 0 ? `${ecExamCount} Exams` : existing?.subtitle),
         driveFileId: ec?.driveFileId || existing?.driveFileId,
+        examCount: ecExamCount,
       });
     });
 
@@ -565,6 +615,34 @@ export function PackagesView({
     setPreviewTab('card');
     setPreviewImageFailed(false);
     setForm(buildEmptyPackageForm(maxOrder + 1));
+    setModalOpen(true);
+  };
+
+  const openCreateFreeStarterModal = () => {
+    setEditingId(null);
+    setIdTouched(true);
+    setActionUrlTouched(false);
+    setCustomFeatureInput('');
+    setComboTab('course');
+    setComboSearch('');
+    setPreviewTab('card');
+    setPreviewImageFailed(false);
+    setForm({
+      ...buildEmptyPackageForm(1),
+      id: 'free_starter',
+      title: 'Free Starter Bundle',
+      subtitle: 'নতুন ইউজারদের জন্য ফ্রি কোর্স, প্রশ্নব্যাংক ও মডেল টেস্ট',
+      badgeText: 'FREE',
+      priceText: 'Free',
+      originalPriceText: '',
+      accentColorHex: '#059669',
+      ctaLabel: 'Free Access',
+      description:
+        'অ্যাপে নতুন যুক্ত হওয়া শিক্ষার্থীদের জন্য ফ্রি স্টার্টার প্যাকেজ — এখান থেকে বাছাইকৃত কোর্স, QB ও এক্সাম আনলক থাকবে।',
+      actionUrl: buildWebsiteEnrollUrl('free_starter'),
+      displayOrder: 1,
+      isActive: true,
+    });
     setModalOpen(true);
   };
 
@@ -705,10 +783,17 @@ export function PackagesView({
 
     setSaving(true);
     try {
+      const refreshedBundleItems = rebuildBundleItemsFromIds(
+        form.includedCourseIds,
+        form.includedQbIds,
+        form.includedExamCourseIds,
+        form.includedExamIds
+      );
       const saved = await savePackageItem(
         {
           ...form,
           id: finalId,
+          bundleItems: refreshedBundleItems,
           actionUrl: finalActionUrl,
         },
         user.email
@@ -1091,6 +1176,28 @@ export function PackagesView({
          ============================================================ */}
       {activeTab === 'packages' && (
         <>
+          {!loading &&
+            !sortedPackages.some((p) => p.isActive && isFreePackagePrice(p.priceText)) && (
+              <div className="flex flex-col gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between dark:border-emerald-900/50 dark:bg-emerald-950/30">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-emerald-950 dark:text-emerald-100">
+                    Free Starter Package Missing
+                  </p>
+                  <p className="text-[11px] text-emerald-800 dark:text-emerald-300">
+                    নতুন ইউজাররা যেন অন্তত একটি ফ্রি প্যাকেজ (<span className="font-mono">priceText: &quot;Free&quot;</span>) থেকে কোর্স/QB/এক্সাম শুরু করতে পারে সেজন্য কমপক্ষে ১টি ফ্রি প্যাকেজ <span className="font-semibold">Active</span> রাখুন।
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={openCreateFreeStarterModal}
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-emerald-600 px-3 text-xs font-medium text-white hover:bg-emerald-700 whitespace-nowrap"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Create Free Starter Package
+                </button>
+              </div>
+            )}
+
           <div className="flex flex-col gap-2.5 rounded-lg border border-zinc-200 bg-white p-3 lg:flex-row lg:items-center lg:justify-between dark:border-zinc-800 dark:bg-zinc-900">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:flex-1">
               <div className="relative flex-1 sm:max-w-xs">
@@ -1190,7 +1297,7 @@ export function PackagesView({
                       const imgPreview = resolvePreviewImageUrl(pkg.imageUrl);
                       const courseCount = pkg.includedCourseIds.length;
                       const qbCount = pkg.includedQbIds.length;
-                      const examCount = pkg.includedExamCourseIds.length + pkg.includedExamIds.length;
+                      const examCount = computeAccurateExamCount(pkg);
                       const enrollUrl = buildWebsiteEnrollUrl(pkg.id);
 
                       return (
@@ -1282,11 +1389,11 @@ export function PackagesView({
 
                           <td className={`${EXCEL_TD} whitespace-nowrap`}>
                             <div className="font-mono text-xs font-semibold text-zinc-900 tabular-nums dark:text-zinc-100">
-                              {pkg.priceText || '—'}
+                              {formatPreviewPrice(pkg.priceText) || '—'}
                             </div>
                             {pkg.originalPriceText && (
                               <div className="font-mono text-[10px] text-zinc-400 line-through tabular-nums dark:text-zinc-500">
-                                {pkg.originalPriceText}
+                                {formatPreviewPrice(pkg.originalPriceText)}
                               </div>
                             )}
                           </td>
@@ -2199,14 +2306,34 @@ export function PackagesView({
                 {/* Pricing, Accent Color, CTA Label */}
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <div>
-                    <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
-                      Price (priceText)
-                    </label>
+                    <div className="flex items-center justify-between gap-1">
+                      <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                        Price (priceText)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setForm((prev) => ({
+                            ...prev,
+                            priceText: 'Free',
+                            originalPriceText: '',
+                            badgeText: prev.badgeText === 'BEST VALUE' || !prev.badgeText ? 'FREE' : prev.badgeText,
+                            ctaLabel:
+                              !prev.ctaLabel || prev.ctaLabel === 'Enroll Now'
+                                ? 'Free Access'
+                                : prev.ctaLabel,
+                          }))
+                        }
+                        className="text-[10px] font-semibold text-emerald-600 hover:underline dark:text-emerald-400"
+                      >
+                        Set Free
+                      </button>
+                    </div>
                     <input
                       type="text"
                       value={form.priceText}
                       onChange={(e) => setForm({ ...form, priceText: e.target.value })}
-                      placeholder="৳499"
+                      placeholder="৳499 or Free"
                       className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                     />
                   </div>
@@ -2600,26 +2727,39 @@ export function PackagesView({
                         </p>
                       )}
 
-                      {form.bundleItems.length > 0 && (
-                        <div className="mt-3 rounded-md border border-zinc-200 bg-zinc-50 p-2.5 dark:border-zinc-800 dark:bg-zinc-950">
-                          <p className="text-[11px] font-semibold text-zinc-800 dark:text-zinc-200">
-                            Included Drive Content ({form.bundleItems.length}):
-                          </p>
-                          <ul className="mt-1.5 max-h-28 space-y-1 overflow-y-auto">
-                            {form.bundleItems.map((b) => (
-                              <li
-                                key={`${b.type}:${b.id}`}
-                                className="flex items-center justify-between gap-2 text-[11px] text-zinc-700 dark:text-zinc-300"
-                              >
-                                <span className="truncate">{b.title}</span>
-                                <span className="shrink-0 font-mono text-[10px] text-zinc-400 uppercase">
-                                  {b.type === 'exam_course' ? 'Exam Course' : b.type}
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
+                      {form.bundleItems.length > 0 && (() => {
+                        const visiblePreviewItems = form.bundleItems.filter(
+                          (b) =>
+                            b.type !== 'exam' ||
+                            !b.parentCourseId ||
+                            !form.includedExamCourseIds.includes(b.parentCourseId)
+                        );
+                        return (
+                          <div className="mt-3 rounded-md border border-zinc-200 bg-zinc-50 p-2.5 dark:border-zinc-800 dark:bg-zinc-950">
+                            <p className="text-[11px] font-semibold text-zinc-800 dark:text-zinc-200">
+                              Included Drive Content ({visiblePreviewItems.length}):
+                            </p>
+                            <ul className="mt-1.5 max-h-28 space-y-1 overflow-y-auto">
+                              {visiblePreviewItems.map((b) => (
+                                <li
+                                  key={`${b.type}:${b.id}`}
+                                  className="flex items-center justify-between gap-2 text-[11px] text-zinc-700 dark:text-zinc-300"
+                                >
+                                  <span className="truncate">
+                                    {b.title}
+                                    {b.type === 'exam_course' && typeof b.examCount === 'number' && b.examCount > 0
+                                      ? ` (${b.examCount} Exams)`
+                                      : ''}
+                                  </span>
+                                  <span className="shrink-0 font-mono text-[10px] text-zinc-400 uppercase">
+                                    {b.type === 'exam_course' ? 'Exam Course' : b.type}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        );
+                      })()}
 
                       <div className="mt-4 flex justify-end">
                         <span
@@ -2640,7 +2780,7 @@ export function PackagesView({
                   </div>
                   <div>
                     Bundle: {form.includedCourseIds.length} Courses · {form.includedQbIds.length} QB ·{' '}
-                    {form.includedExamCourseIds.length} Exam Courses · {form.includedExamIds.length} Exams
+                    {form.includedExamCourseIds.length} Exam Courses ({computeAccurateExamCount(form)} Exams)
                   </div>
                 </div>
               </div>
@@ -2715,21 +2855,36 @@ export function PackagesView({
                 </div>
               )}
 
-              {quickPreviewPkg.bundleItems.length > 0 && (
-                <div className="rounded-md border border-zinc-200 bg-zinc-50 p-2.5 dark:border-zinc-800 dark:bg-zinc-950">
-                  <p className="text-[11px] font-semibold text-zinc-800 dark:text-zinc-200">
-                    Drive Bundle Items ({quickPreviewPkg.bundleItems.length})
-                  </p>
-                  <ul className="mt-1 max-h-32 space-y-1 overflow-y-auto text-xs text-zinc-700 dark:text-zinc-300">
-                    {quickPreviewPkg.bundleItems.map((b) => (
-                      <li key={`${b.type}:${b.id}`} className="flex items-center justify-between gap-2">
-                        <span className="truncate">{b.title}</span>
-                        <span className="font-mono text-[10px] text-zinc-400 uppercase">{b.type}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
+              {quickPreviewPkg.bundleItems.length > 0 && (() => {
+                const visibleQuickItems = quickPreviewPkg.bundleItems.filter(
+                  (b) =>
+                    b.type !== 'exam' ||
+                    !b.parentCourseId ||
+                    !quickPreviewPkg.includedExamCourseIds.includes(b.parentCourseId)
+                );
+                return (
+                  <div className="rounded-md border border-zinc-200 bg-zinc-50 p-2.5 dark:border-zinc-800 dark:bg-zinc-950">
+                    <p className="text-[11px] font-semibold text-zinc-800 dark:text-zinc-200">
+                      Drive Bundle Items ({visibleQuickItems.length})
+                    </p>
+                    <ul className="mt-1 max-h-32 space-y-1 overflow-y-auto text-xs text-zinc-700 dark:text-zinc-300">
+                      {visibleQuickItems.map((b) => (
+                        <li key={`${b.type}:${b.id}`} className="flex items-center justify-between gap-2">
+                          <span className="truncate">
+                            {b.title}
+                            {b.type === 'exam_course' && typeof b.examCount === 'number' && b.examCount > 0
+                              ? ` (${b.examCount} Exams)`
+                              : ''}
+                          </span>
+                          <span className="shrink-0 font-mono text-[10px] text-zinc-400 uppercase">
+                            {b.type === 'exam_course' ? 'Exam Course' : b.type}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                );
+              })()}
 
               <div className="flex items-center justify-between border-t border-zinc-100 pt-2.5 font-mono text-[10px] text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
                 <button

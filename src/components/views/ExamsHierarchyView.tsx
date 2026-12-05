@@ -43,6 +43,7 @@ import {
   saveExamControl,
   saveExamCourse,
   syncDailyExamStatuses,
+  syncExamCourseCounts,
   toggleCourseDefaultEnrolled,
   toggleCoursePublished,
   toggleExamControlPublished,
@@ -203,6 +204,7 @@ export function ExamsHierarchyView({
   const [syncingFolderAll, setSyncingFolderAll] = useState(false);
   const [previewCourse, setPreviewCourse] = useState<ExamCourseCatalogItem | null>(null);
   const autoScannedFolderRef = useRef<string>('');
+  const syncedCountsSignatureRef = useRef<string>('');
 
   const boundExamUrls = useMemo(
     () =>
@@ -230,6 +232,34 @@ export function ExamsHierarchyView({
       return matched;
     };
   }, [courses]);
+
+  const syncCourseExamCountsSafe = async (
+    targetCourses: ExamCourseCatalogItem[],
+    nextExams: ExamControlItem[],
+    actorEmail: string
+  ) => {
+    try {
+      const synced = await syncExamCourseCounts(targetCourses, nextExams, actorEmail);
+      const changed = synced.some((c, idx) => c.examCount !== targetCourses[idx]?.examCount);
+      if (changed) {
+        onCoursesChange(synced);
+      }
+    } catch {
+      // Non-blocking background count sync
+    }
+  };
+
+  useEffect(() => {
+    if (loading || !user?.email || courses.length === 0) return;
+    const signature = [
+      courses.map((c) => `${c.courseId}:${c.examCount ?? 'u'}`).join(','),
+      examControls.map((e) => `${e.examId}:${e.courseId}:${e.isPublished ? 1 : 0}`).join(','),
+    ].join('|');
+    if (syncedCountsSignatureRef.current === signature) return;
+    syncedCountsSignatureRef.current = signature;
+    void syncCourseExamCountsSafe(courses, examControls, user.email);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, user?.email, courses, examControls]);
 
   const courseIdsSet = useMemo(() => new Set(courses.map((c) => c.courseId)), [courses]);
   const coursesMissingSourceUrl = useMemo(
@@ -318,8 +348,16 @@ export function ExamsHierarchyView({
 
     setSavingCourse(true);
     try {
+      const activeExamCount = examControls.filter(
+        (ex) =>
+          ex.isPublished !== false &&
+          (ex.courseId === sanitized || resolveExamCourseId(ex.courseId) === sanitized)
+      ).length;
       const { courseId: savedId, nextVersion } = await saveExamCourse(
-        courseForm,
+        {
+          ...courseForm,
+          examCount: activeExamCount,
+        },
         user.email,
         user.uid
       );
@@ -330,6 +368,7 @@ export function ExamsHierarchyView({
         subtitle: courseForm.subtitle.trim(),
         description: courseForm.description.trim(),
         sourceUrl: courseForm.sourceUrl.trim(),
+        examCount: activeExamCount,
         updatedBy: user.email,
       };
       const exists = courses.some((c) => c.courseId === savedId);
@@ -505,11 +544,11 @@ export function ExamsHierarchyView({
       const updated = exists
         ? examControls.map((c) => (c.examId === savedId ? nextItem : c))
         : [...examControls, nextItem];
-      onExamControlsChange(
-        updated.sort(
-          (a, b) => a.courseId.localeCompare(b.courseId) || a.serialNumber - b.serialNumber
-        )
+      const sortedNextExams = updated.sort(
+        (a, b) => a.courseId.localeCompare(b.courseId) || a.serialNumber - b.serialNumber
       );
+      onExamControlsChange(sortedNextExams);
+      void syncCourseExamCountsSafe(courses, sortedNextExams, user.email);
       onCatalogVersionBumped(nextVersion);
       showToast(exists ? 'Exam updated' : 'Exam added', 'success', `Status: ${savedStatus}`);
       setControlModalOpen(false);
@@ -679,11 +718,11 @@ export function ExamsHierarchyView({
         user.email,
         user.uid
       );
-      onExamControlsChange(
-        examControls.map((c) =>
-          c.examId === item.examId ? { ...c, isPublished: nextPublished } : c
-        )
+      const nextExams = examControls.map((c) =>
+        c.examId === item.examId ? { ...c, isPublished: nextPublished } : c
       );
+      onExamControlsChange(nextExams);
+      void syncCourseExamCountsSafe(courses, nextExams, user.email);
       onCatalogVersionBumped(nextVersion);
       showToast(
         nextPublished ? 'Exam activated' : 'Exam deactivated',
@@ -779,7 +818,11 @@ export function ExamsHierarchyView({
     setBusyId(deletingControl.examId);
     try {
       const nextVersion = await deleteExamControl(deletingControl.examId, user.uid);
-      onExamControlsChange(examControls.filter((c) => c.examId !== deletingControl.examId));
+      const nextExams = examControls.filter((c) => c.examId !== deletingControl.examId);
+      onExamControlsChange(nextExams);
+      if (user.email) {
+        void syncCourseExamCountsSafe(courses, nextExams, user.email);
+      }
       onCatalogVersionBumped(nextVersion);
       showToast('Exam deleted', 'success', deletingControl.title);
       setDeletingControl(null);
@@ -893,22 +936,38 @@ export function ExamsHierarchyView({
       }
 
       if (parsedCoursesBatch.length > 0 || parsedExamsBatch.length > 0) {
+        const allMergedCourses = Array.from(mergedCoursesMap.values());
+        const allMergedExams = Array.from(mergedExamsMap.values());
+        const countsByCourse = new Map<string, number>();
+        allMergedCourses.forEach((c) => countsByCourse.set(c.courseId, 0));
+        allMergedExams.forEach((ex) => {
+          if (ex.isPublished === false) return;
+          const resolvedCid =
+            resolveCourseIdMatch(ex.courseId, allMergedCourses) || ex.courseId;
+          countsByCourse.set(resolvedCid, (countsByCourse.get(resolvedCid) ?? 0) + 1);
+        });
+
         lastNextVersion = await importParsedExamWorkbook(
           parsedCoursesBatch,
           parsedExamsBatch,
           user.email,
-          user.uid
+          user.uid,
+          countsByCourse
         );
-        onCoursesChange(
-          Array.from(mergedCoursesMap.values()).sort(
-            (a, b) => a.sortOrder - b.sortOrder || a.title.localeCompare(b.title)
-          )
+
+        const nextCoursesSorted = allMergedCourses
+          .map((c) => ({
+            ...c,
+            examCount: countsByCourse.get(c.courseId) ?? c.examCount ?? 0,
+          }))
+          .sort((a, b) => a.sortOrder - b.sortOrder || a.title.localeCompare(b.title));
+        const nextExamsSorted = allMergedExams.sort(
+          (a, b) => a.courseId.localeCompare(b.courseId) || a.serialNumber - b.serialNumber
         );
-        onExamControlsChange(
-          Array.from(mergedExamsMap.values()).sort(
-            (a, b) => a.courseId.localeCompare(b.courseId) || a.serialNumber - b.serialNumber
-          )
-        );
+
+        onCoursesChange(nextCoursesSorted);
+        onExamControlsChange(nextExamsSorted);
+        void syncCourseExamCountsSafe(nextCoursesSorted, nextExamsSorted, user.email);
         onCatalogVersionBumped(lastNextVersion);
         showToast(
           `Synced ${workbooksToParse.length} Exam workbook(s)`,
@@ -1050,33 +1109,48 @@ export function ExamsHierarchyView({
     if (!parsedResult || !user?.email || !user?.uid) return;
     setImportingToFirestore(true);
     try {
-      const nextVersion = await importParsedExamWorkbook(
-        parsedResult.courses,
-        parsedResult.exams,
-        user.email,
-        user.uid
-      );
-
-      // Merge locally
+      // Merge locally first so we can compute exact active exam counts per course
       const courseMap = new Map(courses.map((c) => [c.courseId, c]));
       parsedResult.courses.forEach((c) => {
         courseMap.set(c.courseId, { ...c, updatedBy: user.email! });
       });
-      onCoursesChange(
-        Array.from(courseMap.values()).sort(
-          (a, b) => a.sortOrder - b.sortOrder || a.title.localeCompare(b.title)
-        )
-      );
 
       const examMap = new Map(examControls.map((ex) => [ex.examId, ex]));
       parsedResult.exams.forEach((ex) => {
         examMap.set(ex.examId, { ...ex, updatedBy: user.email! });
       });
-      onExamControlsChange(
-        Array.from(examMap.values()).sort(
-          (a, b) => a.courseId.localeCompare(b.courseId) || a.serialNumber - b.serialNumber
-        )
+
+      const allCourses = Array.from(courseMap.values());
+      const allExams = Array.from(examMap.values());
+      const countsByCourse = new Map<string, number>();
+      allCourses.forEach((c) => countsByCourse.set(c.courseId, 0));
+      allExams.forEach((ex) => {
+        if (ex.isPublished === false) return;
+        const resolvedCid = resolveCourseIdMatch(ex.courseId, allCourses) || ex.courseId;
+        countsByCourse.set(resolvedCid, (countsByCourse.get(resolvedCid) ?? 0) + 1);
+      });
+
+      const nextVersion = await importParsedExamWorkbook(
+        parsedResult.courses,
+        parsedResult.exams,
+        user.email,
+        user.uid,
+        countsByCourse
       );
+
+      const nextCoursesSorted = allCourses
+        .map((c) => ({
+          ...c,
+          examCount: countsByCourse.get(c.courseId) ?? c.examCount ?? 0,
+        }))
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.title.localeCompare(b.title));
+      const nextExamsSorted = allExams.sort(
+        (a, b) => a.courseId.localeCompare(b.courseId) || a.serialNumber - b.serialNumber
+      );
+
+      onCoursesChange(nextCoursesSorted);
+      onExamControlsChange(nextExamsSorted);
+      void syncCourseExamCountsSafe(nextCoursesSorted, nextExamsSorted, user.email);
 
       onCatalogVersionBumped(nextVersion);
       showToast(
@@ -1716,7 +1790,10 @@ export function ExamsHierarchyView({
                           label={course.isPublished ? 'Active' : 'Inactive'}
                         />
                         <span className="font-mono text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
-                          {courseExams.length} exam(s) · {course.courseId}
+                          {courseExams.length === totalCourseExamsCount
+                            ? `${totalCourseExamsCount} exam(s)`
+                            : `${courseExams.length}/${totalCourseExamsCount} exam(s)`}{' '}
+                          · {course.courseId}
                         </span>
                       </div>
                     </div>

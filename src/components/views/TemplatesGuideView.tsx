@@ -12,6 +12,7 @@ import {
   FolderKanban,
   HelpCircle,
   ListChecks,
+  ShieldCheck,
 } from 'lucide-react';
 import { useToast } from '../../contexts/ToastContext';
 import {
@@ -41,7 +42,7 @@ import {
 } from '../../utils/excelStyles';
 import { isSafeHttpUrl } from '../../utils/firestore';
 
-export type TemplateGuideTab = 'course' | 'qb' | 'exam' | 'book' | 'workflow';
+export type TemplateGuideTab = 'course' | 'qb' | 'exam' | 'book' | 'workflow' | 'guidelines';
 
 interface TemplatesGuideViewProps {
   sources: ContentSourcesConfig;
@@ -67,6 +68,7 @@ const TABS: {
   { id: 'exam', label: 'Exam Workbook', icon: CalendarClock },
   { id: 'book', label: 'E-Book Guidelines', icon: BookMarked },
   { id: 'workflow', label: 'Drive & Workflow', icon: ListChecks },
+  { id: 'guidelines', label: 'Admin Guidelines', icon: ShieldCheck },
 ];
 
 const COURSE_SPECS: ColumnSpecRow[] = [
@@ -743,6 +745,99 @@ export function TemplatesGuideView({
                 </tr>
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 6: Admin Guidelines — Content, eBook Linking & Packages */}
+      {activeTab === 'guidelines' && (
+        <div className="space-y-3.5">
+          <div className="rounded-lg border border-zinc-200 bg-white p-4 sm:p-5 dark:border-zinc-800 dark:bg-zinc-900">
+            <div className="flex flex-col gap-2 border-b border-zinc-100 pb-3 sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                <h3 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  Admin Guidelines — Content, eBook Linking &amp; Packages
+                </h3>
+              </div>
+              <span className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                Catalog v{sources.catalogVersion}
+              </span>
+            </div>
+
+            <div className="mt-4 space-y-3.5">
+              <div className="rounded-lg border border-indigo-200/80 bg-indigo-50/40 p-3.5 dark:border-indigo-900/50 dark:bg-indigo-950/25">
+                <h4 className="text-xs font-semibold text-indigo-950 dark:text-indigo-200">
+                  1. Question Bank ↔ eBook Linking
+                </h4>
+                <p className="mt-1 text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
+                  যেকোনো Question Bank (<span className="font-mono">type == &quot;qb&quot;</span>) এডিট করার সময়{' '}
+                  <span className="font-semibold">Linked eBooks</span> থেকে অ্যাক্টিভ বইগুলো সিলেক্ট করুন। ফাইলের নামের ভেতরে আর{' '}
+                  <span className="font-mono">id-</span> লেখা বা আলাদা কোনো কোড যোগ করার প্রয়োজন নেই — সেভ করলেই অ্যাপে সরাসরি প্রশ্নব্যাংকের সাথে সংশ্লিষ্ট বইগুলো লিঙ্কড দেখাবে।
+                </p>
+                <div className="mt-2.5 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('qb_catalog')}
+                    className="inline-flex h-7 items-center rounded border border-indigo-200 bg-white px-2.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-300"
+                  >
+                    Open Question Bank
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('books_catalog')}
+                    className="inline-flex h-7 items-center rounded border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                  >
+                    Open Books
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-emerald-200/80 bg-emerald-50/40 p-3.5 dark:border-emerald-900/50 dark:bg-emerald-950/25">
+                <h4 className="text-xs font-semibold text-emerald-950 dark:text-emerald-200">
+                  2. Free &amp; Paid Package Visibility
+                </h4>
+                <p className="mt-1 text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
+                  অন্তত একটি ফ্রি প্যাকেজ (<span className="font-mono">priceText: &quot;Free&quot;</span> বা{' '}
+                  <span className="font-mono">&quot;0&quot;</span>) <span className="font-semibold">Active</span> রাখুন এবং সেখানে নতুন ইউজারদের জন্য কোন কোন কোর্স, QB ও এক্সাম ফ্রি থাকবে তা সিলেক্ট করুন। ফ্রি প্যাকেজে সিলেক্ট করা কনটেন্টের বাইরের সব প্রিমিয়াম কনটেন্ট পেইড প্যাকেজগুলোতে রাখলে নতুন ও প্রিমিয়াম উভয় ইউজার অ্যাপে পরিষ্কারভাবে নিজেদের কনটেন্ট আলাদা দেখতে পাবে।
+                </p>
+                <div className="mt-2.5 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('packages')}
+                    className="inline-flex h-7 items-center rounded border border-emerald-200 bg-white px-2.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-zinc-900 dark:text-emerald-300"
+                  >
+                    Manage Packages
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-amber-200/80 bg-amber-50/40 p-3.5 dark:border-amber-900/50 dark:bg-amber-950/25">
+                <h4 className="text-xs font-semibold text-amber-950 dark:text-amber-200">
+                  3. Exam Count &amp; Package Breakdown
+                </h4>
+                <p className="mt-1 text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
+                  প্রতিটি Exam Course-এর মোট পরীক্ষার সংখ্যা (<span className="font-mono">examCount</span>) অটো-সেভ রাখা হয়েছে যাতে প্যাকেজ কার্ডে কয়টি কোর্স, কয়টি QB ও মোট কয়টি এক্সাম আছে তা নিখুঁতভাবে দেখায় (যেমন{' '}
+                  <span className="font-mono font-semibold">17 Exams</span>)।
+                </p>
+                <div className="mt-2.5 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('exams')}
+                    className="inline-flex h-7 items-center rounded border border-amber-200 bg-white px-2.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-zinc-900 dark:text-amber-300"
+                  >
+                    Open Exams
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('settings')}
+                    className="inline-flex h-7 items-center rounded border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                  >
+                    View Security Rules
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       )}

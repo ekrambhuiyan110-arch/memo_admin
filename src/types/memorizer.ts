@@ -79,6 +79,8 @@ export interface ContentCatalogItem {
   courseKey?: string;
   splitBySheet?: boolean;
   sortOrder: number;
+  linkedBookIds?: string[];
+  linkedBookTitles?: string[];
   updatedBy?: string;
   updatedAt?: FirestoreDateValue;
 }
@@ -172,6 +174,7 @@ export interface ExamCourseCatalogItem {
   fileName?: string;
   isPublished: boolean;
   defaultEnrolled: boolean;
+  examCount?: number;
   sortOrder: number;
   updatedBy?: string;
   updatedAt?: FirestoreDateValue;
@@ -337,6 +340,7 @@ export interface PackageBundleItem {
   courseKey?: string;
   driveFileId?: string;
   parentCourseId?: string;
+  examCount?: number;
 }
 
 export interface PackageItem {

@@ -172,6 +172,7 @@ export function DriveCatalogView({
     permanent: boolean;
   } | null>(null);
 
+  const [bookSearchQuery, setBookSearchQuery] = useState('');
   const [form, setForm] = useState<Omit<ContentCatalogItem, 'updatedAt' | 'updatedBy'>>({
     id: '',
     type,
@@ -183,6 +184,8 @@ export function DriveCatalogView({
     isDeleted: false,
     sheetName: '',
     courseKey: '',
+    linkedBookIds: [],
+    linkedBookTitles: [],
     sortOrder: 1,
   });
 
@@ -206,6 +209,47 @@ export function DriveCatalogView({
     () => itemsOfType.filter((i) => !i.isDeleted),
     [itemsOfType]
   );
+
+  const activeBooks = useMemo(
+    () =>
+      items
+        .filter((i) => i.type === 'book' && !i.isDeleted && i.isPublished)
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.title.localeCompare(b.title)),
+    [items]
+  );
+
+  const selectableBooks = useMemo(() => {
+    const byId = new Map(activeBooks.map((b) => [b.id, b]));
+    const selectedIdsList = form.linkedBookIds ?? [];
+    const selectedTitlesList = form.linkedBookTitles ?? [];
+    const merged: Array<{ id: string; title: string; category: string; inactive?: boolean }> =
+      activeBooks.map((b) => ({
+        id: b.id,
+        title: b.title,
+        category: b.category || 'Book',
+      }));
+
+    selectedIdsList.forEach((bookId, idx) => {
+      if (!byId.has(bookId)) {
+        const existingBook = items.find((i) => i.type === 'book' && i.id === bookId);
+        merged.push({
+          id: bookId,
+          title: existingBook?.title || selectedTitlesList[idx] || bookId,
+          category: existingBook?.category || 'Inactive / Missing',
+          inactive: true,
+        });
+      }
+    });
+
+    const q = bookSearchQuery.trim().toLowerCase();
+    if (!q) return merged;
+    return merged.filter(
+      (b) =>
+        b.title.toLowerCase().includes(q) ||
+        b.category.toLowerCase().includes(q) ||
+        b.id.toLowerCase().includes(q)
+    );
+  }, [activeBooks, form.linkedBookIds, form.linkedBookTitles, items, bookSearchQuery]);
 
   const duplicateIds = useMemo(() => getCatalogDuplicateIds(type, items), [type, items]);
   const brokenFolderItems = useMemo(
@@ -746,6 +790,7 @@ export function DriveCatalogView({
 
   const openAddModal = () => {
     setEditingId(null);
+    setBookSearchQuery('');
     setForm({
       id: `${type}_${Date.now().toString(36)}`,
       type,
@@ -757,6 +802,8 @@ export function DriveCatalogView({
       isDeleted: false,
       sheetName: '',
       courseKey: '',
+      linkedBookIds: [],
+      linkedBookTitles: [],
       sortOrder: activeCatalogItems.length + 1,
     });
     setModalOpen(true);
@@ -764,6 +811,7 @@ export function DriveCatalogView({
 
   const openEditModal = (item: ContentCatalogItem) => {
     setEditingId(item.id);
+    setBookSearchQuery('');
     setForm({
       id: item.id,
       type: item.type,
@@ -778,9 +826,52 @@ export function DriveCatalogView({
       sheetName: item.sheetName || '',
       courseKey: item.courseKey || normalizeCourseKey(item.title),
       splitBySheet: item.splitBySheet,
+      linkedBookIds: item.linkedBookIds ? [...item.linkedBookIds] : [],
+      linkedBookTitles: item.linkedBookTitles ? [...item.linkedBookTitles] : [],
       sortOrder: item.sortOrder,
     });
     setModalOpen(true);
+  };
+
+  const toggleLinkedBook = (bookId: string, bookTitle: string) => {
+    setForm((prev) => {
+      const currentIds = prev.linkedBookIds ?? [];
+      const currentTitles = prev.linkedBookTitles ?? [];
+      const exists = currentIds.includes(bookId);
+      if (exists) {
+        const nextIds: string[] = [];
+        const nextTitles: string[] = [];
+        currentIds.forEach((idVal, idx) => {
+          if (idVal !== bookId) {
+            nextIds.push(idVal);
+            if (currentTitles[idx]) {
+              nextTitles.push(currentTitles[idx]);
+            }
+          }
+        });
+        // Re-resolve titles from selectable/all books when available
+        const cleanTitles = nextIds.map((idVal, idx) => {
+          const match = items.find((it) => it.type === 'book' && it.id === idVal);
+          return match?.title || nextTitles[idx] || idVal;
+        });
+        return {
+          ...prev,
+          linkedBookIds: nextIds,
+          linkedBookTitles: cleanTitles,
+        };
+      }
+      const nextIds = [...currentIds, bookId];
+      const nextTitles = nextIds.map((idVal, idx) => {
+        if (idVal === bookId) return bookTitle;
+        const match = items.find((it) => it.type === 'book' && it.id === idVal);
+        return match?.title || currentTitles[idx] || idVal;
+      });
+      return {
+        ...prev,
+        linkedBookIds: nextIds,
+        linkedBookTitles: nextTitles,
+      };
+    });
   };
 
   const handleSaveModal = async (e: React.FormEvent) => {
@@ -799,6 +890,10 @@ export function DriveCatalogView({
     setSavingModal(true);
     try {
       const { id, nextVersion } = await saveContentCatalogItem(form, user.email, user.uid);
+      const nextLinkedBookIds =
+        type === 'qb' ? (form.linkedBookIds ?? []).filter(Boolean) : undefined;
+      const nextLinkedBookTitles =
+        type === 'qb' ? (form.linkedBookTitles ?? []).filter(Boolean) : undefined;
       const nextItem: ContentCatalogItem = {
         ...form,
         id,
@@ -808,6 +903,12 @@ export function DriveCatalogView({
         sourceUrl: form.sourceUrl.trim(),
         sheetName: form.sheetName?.trim() || undefined,
         courseKey: form.courseKey?.trim() || normalizeCourseKey(form.title),
+        ...(type === 'qb'
+          ? {
+              linkedBookIds: nextLinkedBookIds,
+              linkedBookTitles: nextLinkedBookTitles,
+            }
+          : {}),
         updatedBy: user.email,
       };
       const exists = items.some((it) => it.id === id);
@@ -1209,6 +1310,11 @@ export function DriveCatalogView({
                             {item.subtitle || item.id}
                             {item.sheetName ? ` · ${item.sheetName}` : ''}
                           </p>
+                          {type === 'qb' && (item.linkedBookTitles?.length ?? 0) > 0 && (
+                            <p className="mt-0.5 truncate text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
+                              Linked eBooks: {item.linkedBookTitles?.join(', ')}
+                            </p>
+                          )}
                         </button>
                       </td>
                       <td
@@ -1501,6 +1607,87 @@ export function DriveCatalogView({
                       placeholder="Auto-normalized from title"
                       className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                     />
+                  </div>
+                </div>
+              )}
+
+              {type === 'qb' && (
+                <div className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-zinc-800 dark:text-zinc-200">
+                        Linked eBooks ({form.linkedBookIds?.length ?? 0} selected)
+                      </label>
+                      <p className="text-[10px] text-zinc-500 dark:text-zinc-400">
+                        অ্যাক্টিভ বই সিলেক্ট করুন (<span className="font-mono">linkedBookIds</span> ও{' '}
+                        <span className="font-mono">linkedBookTitles</span> সেভ হবে)।
+                      </p>
+                    </div>
+                    {(form.linkedBookIds?.length ?? 0) > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setForm((prev) => ({
+                            ...prev,
+                            linkedBookIds: [],
+                            linkedBookTitles: [],
+                          }))
+                        }
+                        className="text-[11px] font-medium text-red-600 hover:underline dark:text-red-400"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="relative mt-2">
+                    <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-zinc-400" />
+                    <input
+                      type="search"
+                      value={bookSearchQuery}
+                      onChange={(e) => setBookSearchQuery(e.target.value)}
+                      placeholder="Search active books..."
+                      className="h-7 w-full rounded border border-zinc-200 bg-white pl-6 pr-2 text-[11px] text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                    />
+                  </div>
+
+                  <div className="mt-2 max-h-36 overflow-y-auto rounded-md border border-zinc-200 bg-white p-1 dark:border-zinc-800 dark:bg-zinc-900">
+                    {selectableBooks.length === 0 ? (
+                      <p className="py-3 text-center text-[11px] text-zinc-500 dark:text-zinc-400">
+                        {activeBooks.length === 0
+                          ? 'No active books found in contentCatalog.'
+                          : 'No books match your search.'}
+                      </p>
+                    ) : (
+                      <div className="space-y-0.5">
+                        {selectableBooks.map((book) => {
+                          const checked = (form.linkedBookIds ?? []).includes(book.id);
+                          return (
+                            <label
+                              key={book.id}
+                              className={`flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1.5 text-xs transition-colors ${
+                                checked
+                                  ? 'bg-indigo-50/80 text-indigo-950 dark:bg-indigo-950/40 dark:text-indigo-200'
+                                  : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/60'
+                              }`}
+                            >
+                              <div className="flex min-w-0 items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleLinkedBook(book.id, book.title)}
+                                  className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 focus:ring-indigo-500"
+                                />
+                                <span className="truncate font-medium">{book.title}</span>
+                              </div>
+                              <span className="shrink-0 font-mono text-[10px] text-zinc-400">
+                                {book.inactive ? 'Inactive' : book.category}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 </div>
               )}

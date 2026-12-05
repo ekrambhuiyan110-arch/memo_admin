@@ -40,7 +40,7 @@ import {
   type PaymentConfig,
 } from '../../types/memorizer';
 import { formatDateTime } from '../../utils/firestore';
-import { resolvePreviewImageUrl } from '../views/PackagesView';
+import { isFreePackagePrice, resolvePreviewImageUrl } from '../views/PackagesView';
 
 interface PackageStorefrontViewProps {
   initialPackageId?: string | null;
@@ -55,14 +55,51 @@ type CategoryFilter = 'all' | 'course' | 'qb' | 'exam';
 function formatPriceDisplay(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
+  if (isFreePackagePrice(trimmed)) return 'Free';
   return /^\d+(?:\.\d+)?$/.test(trimmed) ? `৳${trimmed}` : trimmed;
+}
+
+function getAccurateExamCount(pkg: PackageItem): number {
+  const selectedCourseSet = new Set(pkg.includedExamCourseIds);
+  const examCourseBundles = pkg.bundleItems.filter((b) => b.type === 'exam_course');
+  if (examCourseBundles.length > 0 || pkg.includedExamCourseIds.length > 0) {
+    let total = 0;
+    const handledCourseIds = new Set<string>();
+    examCourseBundles.forEach((b) => {
+      handledCourseIds.add(b.id);
+      if (typeof b.examCount === 'number' && b.examCount > 0) {
+        total += b.examCount;
+      } else {
+        const nestedCount = pkg.bundleItems.filter(
+          (ex) => ex.type === 'exam' && ex.parentCourseId === b.id
+        ).length;
+        total += nestedCount > 0 ? nestedCount : 1;
+      }
+    });
+    pkg.includedExamCourseIds.forEach((cid) => {
+      if (!handledCourseIds.has(cid)) {
+        total += 1;
+      }
+    });
+    pkg.bundleItems
+      .filter(
+        (b) =>
+          b.type === 'exam' &&
+          (!b.parentCourseId || !selectedCourseSet.has(b.parentCourseId))
+      )
+      .forEach(() => {
+        total += 1;
+      });
+    return total;
+  }
+  return pkg.includedExamIds.length;
 }
 
 function summarizePackageBundle(pkg: PackageItem): string {
   const parts: string[] = [];
   const courseCount = pkg.includedCourseIds.length;
   const qbCount = pkg.includedQbIds.length;
-  const examTotal = pkg.includedExamCourseIds.length + pkg.includedExamIds.length;
+  const examTotal = getAccurateExamCount(pkg);
   if (courseCount > 0) parts.push(`${courseCount} Course${courseCount === 1 ? '' : 's'}`);
   else if (pkg.includeCourses) parts.push('Courses');
   if (qbCount > 0) parts.push(`${qbCount} QB`);
@@ -77,13 +114,29 @@ function summarizePackageBundle(pkg: PackageItem): string {
 function groupBundleItems(items: PackageBundleItem[]) {
   const courses: PackageBundleItem[] = [];
   const qbs: PackageBundleItem[] = [];
-  const exams: PackageBundleItem[] = [];
+  const examCourses: PackageBundleItem[] = [];
+  const standaloneExams: PackageBundleItem[] = [];
+  const examCourseIds = new Set<string>();
+
+  items.forEach((item) => {
+    if (item.type === 'exam_course') {
+      examCourses.push(item);
+      examCourseIds.add(item.id);
+    }
+  });
+
   items.forEach((item) => {
     if (item.type === 'course') courses.push(item);
     else if (item.type === 'qb') qbs.push(item);
-    else exams.push(item);
+    else if (item.type === 'exam') {
+      if (!item.parentCourseId || !examCourseIds.has(item.parentCourseId)) {
+        standaloneExams.push(item);
+      }
+    }
   });
-  return { courses, qbs, exams };
+
+  const exams = [...examCourses, ...standaloneExams];
+  return { courses, qbs, examCourses, standaloneExams, exams };
 }
 
 export function PackageStorefrontView({
@@ -602,7 +655,12 @@ export function PackageStorefrontView({
                           {grouped.exams.map((item) => (
                             <div key={`e_${item.id}`} className="flex items-center gap-2">
                               <CalendarClock className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                              <span className="truncate">{item.title}</span>
+                              <span className="truncate">
+                                {item.title}
+                                {item.type === 'exam_course' && typeof item.examCount === 'number' && item.examCount > 0
+                                  ? ` (${item.examCount} Exams)`
+                                  : ''}
+                              </span>
                             </div>
                           ))}
                           {rec.bundleItems.length === 0 && (
@@ -767,13 +825,18 @@ export function PackageStorefrontView({
                                 <div>
                                   <p className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
                                     <CalendarClock className="h-3.5 w-3.5" />
-                                    Exams ({grouped.exams.length})
+                                    Exam Courses ({grouped.exams.length} · {getAccurateExamCount(selectedPackage)} Exams)
                                   </p>
                                   <ul className="mt-1.5 space-y-1 text-zinc-700 dark:text-zinc-300">
                                     {grouped.exams.map((item) => (
                                       <li key={item.id} className="flex items-center gap-2">
                                         <Check className="h-3 w-3 shrink-0 text-emerald-500" />
-                                        <span className="truncate">{item.title}</span>
+                                        <span className="truncate">
+                                          {item.title}
+                                          {item.type === 'exam_course' && typeof item.examCount === 'number' && item.examCount > 0
+                                            ? ` (${item.examCount} Exams)`
+                                            : ''}
+                                        </span>
                                       </li>
                                     ))}
                                   </ul>
@@ -898,6 +961,33 @@ export function PackageStorefrontView({
                             Browse Other Packages
                           </button>
                         </div>
+                      </div>
+                    </div>
+                  </div>
+                ) : isFreePackagePrice(selectedPackage.priceText) ? (
+                  <div className="rounded-xl border border-emerald-200 bg-white p-6 dark:border-emerald-900/60 dark:bg-zinc-900">
+                    <div className="flex items-start gap-3">
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400">
+                        <CheckCircle2 className="h-5 w-5" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                          Free Starter Package
+                        </span>
+                        <h2 className="mt-0.5 font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                          কোনো পেমেন্ট বা Transaction ID লাগবে না
+                        </h2>
+                        <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                          এটি একটি ফ্রি স্টার্টার প্যাকেজ (<span className="font-mono">Free</span>)। Memorizer Android অ্যাপে লগইন করলেই এই প্যাকেজের নির্দিষ্ট কোর্স, প্রশ্নব্যাংক ও এক্সামগুলো নতুন ইউজারদের জন্য স্বয়ংক্রিয়ভাবে আনলক থাকবে।
+                        </p>
+                        <button
+                          type="button"
+                          onClick={handleBackToCatalog}
+                          className="mt-4 inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                        >
+                          <ArrowLeft className="h-3.5 w-3.5" />
+                          Browse Paid Bundles
+                        </button>
                       </div>
                     </div>
                   </div>
@@ -1246,19 +1336,39 @@ export function PackageStorefrontView({
 
                         <div className="mt-3 flex-1 space-y-1.5 border-t border-zinc-100 pt-3 text-xs text-zinc-700 dark:border-zinc-800 dark:text-zinc-300">
                           {pkg.bundleItems.length > 0 ? (
-                            <>
-                              {pkg.bundleItems.slice(0, 4).map((item) => (
-                                <div key={`${item.type}_${item.id}`} className="flex items-center gap-2">
-                                  <Check className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                                  <span className="truncate">{item.title}</span>
-                                </div>
-                              ))}
-                              {pkg.bundleItems.length > 4 && (
-                                <p className="pl-5 text-[11px] text-zinc-500 dark:text-zinc-400">
-                                  +{pkg.bundleItems.length - 4} more included items
-                                </p>
-                              )}
-                            </>
+                            (() => {
+                              const groupedCard = groupBundleItems(pkg.bundleItems);
+                              const topItems = [
+                                ...groupedCard.courses,
+                                ...groupedCard.qbs,
+                                ...groupedCard.exams,
+                              ];
+                              return (
+                                <>
+                                  {topItems.slice(0, 4).map((item) => (
+                                    <div
+                                      key={`${item.type}_${item.id}`}
+                                      className="flex items-center gap-2"
+                                    >
+                                      <Check className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                                      <span className="truncate">
+                                        {item.title}
+                                        {item.type === 'exam_course' &&
+                                        typeof item.examCount === 'number' &&
+                                        item.examCount > 0
+                                          ? ` (${item.examCount} Exams)`
+                                          : ''}
+                                      </span>
+                                    </div>
+                                  ))}
+                                  {topItems.length > 4 && (
+                                    <p className="pl-5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                                      +{topItems.length - 4} more included items
+                                    </p>
+                                  )}
+                                </>
+                              );
+                            })()
                           ) : (
                             pkg.features.slice(0, 4).map((feat) => (
                               <div key={feat} className="flex items-center gap-2">

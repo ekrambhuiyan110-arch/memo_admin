@@ -362,6 +362,18 @@ export async function fetchContentCatalog(): Promise<ContentCatalogItem[]> {
             : normalizeCourseKey(String(data.title ?? d.id)),
         splitBySheet: Boolean(data.splitBySheet),
         sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : 0,
+        linkedBookIds: Array.isArray(data.linkedBookIds)
+          ? Array.from(
+              new Set(data.linkedBookIds.map((v: unknown) => String(v ?? '').trim()).filter(Boolean))
+            )
+          : undefined,
+        linkedBookTitles: Array.isArray(data.linkedBookTitles)
+          ? Array.from(
+              new Set(
+                data.linkedBookTitles.map((v: unknown) => String(v ?? '').trim()).filter(Boolean)
+              )
+            )
+          : undefined,
         updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
         updatedAt: data.updatedAt ?? null,
       };
@@ -394,6 +406,13 @@ export async function saveContentCatalogItem(
       ? input.subtitle.trim()
       : '');
   const courseKey = input.courseKey?.trim() || normalizeCourseKey(input.title || docId);
+  const linkedBookIds = Array.isArray(input.linkedBookIds)
+    ? Array.from(new Set(input.linkedBookIds.map((id) => id.trim()).filter(Boolean)))
+    : [];
+  const linkedBookTitles = Array.isArray(input.linkedBookTitles)
+    ? Array.from(new Set(input.linkedBookTitles.map((t) => t.trim()).filter(Boolean)))
+    : [];
+
   const path = `contentCatalog/${docId}`;
   try {
     await setDoc(
@@ -413,6 +432,9 @@ export async function saveContentCatalogItem(
         courseKey,
         splitBySheet: Boolean(input.splitBySheet),
         sortOrder: Number.isFinite(input.sortOrder) ? input.sortOrder : 0,
+        ...(input.type === 'qb' || linkedBookIds.length > 0 || linkedBookTitles.length > 0
+          ? { linkedBookIds, linkedBookTitles }
+          : {}),
         updatedBy: adminActor,
         updatedAt: serverTimestamp(),
       },
@@ -1314,6 +1336,10 @@ export async function fetchExamCourseCatalog(): Promise<ExamCourseCatalogItem[]>
         fileName: typeof data.fileName === 'string' && data.fileName.trim() ? data.fileName.trim() : undefined,
         isPublished: Boolean(data.isPublished),
         defaultEnrolled: Boolean(data.defaultEnrolled),
+        examCount:
+          typeof data.examCount === 'number' && Number.isFinite(data.examCount)
+            ? data.examCount
+            : undefined,
         sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : 0,
         updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
         updatedAt: data.updatedAt ?? null,
@@ -1353,6 +1379,9 @@ export async function saveExamCourse(
         fileName: input.fileName?.trim() || null,
         isPublished: Boolean(input.isPublished),
         defaultEnrolled: Boolean(input.defaultEnrolled),
+        ...(typeof input.examCount === 'number' && Number.isFinite(input.examCount)
+          ? { examCount: Math.max(0, Math.round(input.examCount)) }
+          : {}),
         sortOrder: Number.isFinite(input.sortOrder) ? input.sortOrder : 0,
         updatedBy: adminEmail,
         updatedAt: serverTimestamp(),
@@ -1631,11 +1660,76 @@ export async function deleteExamControl(examId: string, adminUid: string): Promi
   }
 }
 
+export async function syncExamCourseCounts(
+  courses: ExamCourseCatalogItem[],
+  examControls: ExamControlItem[],
+  adminEmail: string
+): Promise<ExamCourseCatalogItem[]> {
+  if (courses.length === 0) return courses;
+  const firestore = requireDb();
+
+  const normalizeKey = (raw: string) =>
+    raw
+      .trim()
+      .toLowerCase()
+      .replace(/^exam_course_/, '')
+      .replace(/[^a-z0-9\u0980-\u09FF]+/g, '');
+
+  const courseLookup = new Map<string, string>();
+  courses.forEach((c) => {
+    courseLookup.set(c.courseId, c.courseId);
+    courseLookup.set(c.courseId.toLowerCase(), c.courseId);
+    const nk = normalizeKey(c.courseId);
+    if (nk) courseLookup.set(nk, c.courseId);
+    const nt = normalizeKey(c.title);
+    if (nt && !courseLookup.has(nt)) courseLookup.set(nt, c.courseId);
+  });
+
+  const activeCounts = new Map<string, number>();
+  courses.forEach((c) => activeCounts.set(c.courseId, 0));
+
+  examControls.forEach((ex) => {
+    if (ex.isPublished === false) return;
+    const raw = ex.courseId.trim();
+    const resolved =
+      courseLookup.get(raw) ||
+      courseLookup.get(raw.toLowerCase()) ||
+      courseLookup.get(normalizeKey(raw));
+    if (resolved) {
+      activeCounts.set(resolved, (activeCounts.get(resolved) ?? 0) + 1);
+    }
+  });
+
+  const staleCourses = courses.filter((c) => c.examCount !== (activeCounts.get(c.courseId) ?? 0));
+  if (staleCourses.length === 0) return courses;
+
+  const batch = writeBatch(firestore);
+  staleCourses.forEach((c) => {
+    const nextCount = activeCounts.get(c.courseId) ?? 0;
+    batch.set(
+      doc(firestore, 'examCourseCatalog', sanitizeDocId(c.courseId)),
+      {
+        examCount: nextCount,
+        updatedBy: adminEmail,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  });
+  await batch.commit();
+
+  return courses.map((c) => ({
+    ...c,
+    examCount: activeCounts.get(c.courseId) ?? 0,
+  }));
+}
+
 export async function importParsedExamWorkbook(
   parsedCourses: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'>[],
   parsedExams: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'>[],
   adminEmail: string,
-  adminUid: string
+  adminUid: string,
+  examCountsByCourse?: Map<string, number>
 ): Promise<number | null> {
   const firestore = requireDb();
   const path = 'examCourseCatalog & examControls';
@@ -1644,6 +1738,15 @@ export async function importParsedExamWorkbook(
       ref: ReturnType<typeof doc>;
       data: Record<string, unknown>;
     }> = [];
+
+    const fallbackCounts = new Map<string, number>();
+    parsedExams.forEach((ex) => {
+      if (ex.isPublished === false) return;
+      const cid = sanitizeDocId(ex.courseId);
+      if (cid) {
+        fallbackCounts.set(cid, (fallbackCounts.get(cid) ?? 0) + 1);
+      }
+    });
 
     parsedCourses.forEach((course) => {
       const cid = sanitizeDocId(course.courseId);
@@ -1654,6 +1757,7 @@ export async function importParsedExamWorkbook(
         (cleanUrl && !cleanUrl.includes('/drive/folders/')
           ? (extractDriveFileId(cleanUrl) ?? '')
           : '');
+      const computedCount = examCountsByCourse?.get(cid) ?? fallbackCounts.get(cid);
       writes.push({
         ref: doc(firestore, 'examCourseCatalog', cid),
         data: {
@@ -1666,6 +1770,7 @@ export async function importParsedExamWorkbook(
           fileName: course.fileName?.trim() || null,
           isPublished: Boolean(course.isPublished),
           defaultEnrolled: Boolean(course.defaultEnrolled),
+          ...(typeof computedCount === 'number' ? { examCount: computedCount } : {}),
           sortOrder: Number.isFinite(course.sortOrder) ? course.sortOrder : 1,
           updatedBy: adminEmail,
           updatedAt: serverTimestamp(),
@@ -2657,6 +2762,8 @@ const VALID_PACKAGE_ROUTES = new Set<PackageTargetRoute>([
 function normalizePackagePriceText(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
+  if (trimmed.toLowerCase() === 'free') return 'Free';
+  if (trimmed === '0') return '0';
   if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
     return `৳${trimmed}`;
   }
@@ -2694,6 +2801,9 @@ function normalizeBundleItems(raw: unknown): PackageBundleItem[] {
       ...(obj.courseKey ? { courseKey: String(obj.courseKey) } : {}),
       ...(obj.driveFileId ? { driveFileId: String(obj.driveFileId) } : {}),
       ...(obj.parentCourseId ? { parentCourseId: String(obj.parentCourseId) } : {}),
+      ...(typeof obj.examCount === 'number' && Number.isFinite(obj.examCount)
+        ? { examCount: obj.examCount }
+        : {}),
     });
   });
   return list;
@@ -3109,11 +3219,15 @@ export async function fetchUserEnrolledPackages(uid: string): Promise<PackageEnr
   const firestore = requireDb();
   const byPkgId = new Map<string, PackageEnrollmentRecord>();
 
-  // 1. Read user's consolidated sync/packageEntitlements (always permitted for owner in deployed rules)
+  // 1. Read user's consolidated packageEntitlements/summary and sync/packageEntitlements
   try {
-    const syncSnap = await getDoc(doc(firestore, 'users', uid, 'sync', 'packageEntitlements'));
-    if (syncSnap.exists()) {
-      const data = syncSnap.data();
+    const [summarySnap, syncSnap] = await Promise.all([
+      getDoc(doc(firestore, 'users', uid, 'packageEntitlements', 'summary')),
+      getDoc(doc(firestore, 'users', uid, 'sync', 'packageEntitlements')),
+    ]);
+    [syncSnap, summarySnap].forEach((snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data();
       if (Array.isArray(data.enrollments)) {
         data.enrollments.forEach((raw) => {
           if (!raw || typeof raw !== 'object') return;
@@ -3126,7 +3240,7 @@ export async function fetchUserEnrolledPackages(uid: string): Promise<PackageEnr
           }
         });
       }
-    }
+    });
   } catch {
     // Continue to subcollection / top-level reads
   }
@@ -3346,27 +3460,35 @@ export async function verifyAndEnrollPackageWithTransaction(
   );
   const unlockedExamIds = Array.from(new Set(mergedEnrollments.flatMap((e) => e.includedExamIds)));
 
+  const entitlementsSummaryPayload = {
+    userId: uid,
+    userEmail,
+    lastVerifiedTransactionId: normalizedTrx,
+    activePackageIds: mergedEnrollments.map((e) => e.packageId),
+    unlockedCourseIds,
+    unlockedQbIds,
+    unlockedExamCourseIds,
+    unlockedExamIds,
+    enrollments: mergedEnrollments,
+    updatedAt: nowMs,
+  };
+
   batch.set(
     doc(firestore, 'users', uid, 'sync', 'packageEntitlements'),
-    {
-      userId: uid,
-      userEmail,
-      activePackageIds: mergedEnrollments.map((e) => e.packageId),
-      unlockedCourseIds,
-      unlockedQbIds,
-      unlockedExamCourseIds,
-      unlockedExamIds,
-      enrollments: mergedEnrollments,
-      updatedAt: nowMs,
-    },
+    entitlementsSummaryPayload,
     { merge: true }
   );
 
   await batch.commit();
 
-  // Best-effort write to enrolledPackages & packageEnrollments (covered by updated firestore.rules)
+  // Persist packageEntitlements/summary, enrolledPackages & packageEnrollments (covered by updated firestore.rules)
   try {
     await Promise.allSettled([
+      setDoc(
+        doc(firestore, 'users', uid, 'packageEntitlements', 'summary'),
+        entitlementsSummaryPayload,
+        { merge: true }
+      ),
       setDoc(
         doc(firestore, 'users', uid, 'enrolledPackages', sanitizeDocId(input.pkg.id)),
         {
