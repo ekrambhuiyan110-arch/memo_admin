@@ -8,6 +8,7 @@ import {
   BookOpen,
   CalendarClock,
   Check,
+  Clock,
   Copy,
   CreditCard,
   Download,
@@ -31,6 +32,7 @@ import {
   Store,
   Trash2,
   Upload,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -43,8 +45,11 @@ import {
   listDriveFolderFiles,
 } from '../../services/driveService';
 import {
+  approveOrGrantPackageEnrollment,
   deletePackageItem,
   fetchAllPackageEnrollments,
+  isApprovedEnrollmentStatus,
+  rejectPackageEnrollmentAdmin,
   revokePackageEnrollmentAdmin,
   savePackageItem,
   savePaymentConfig,
@@ -111,18 +116,37 @@ type ModeFilter = 'all' | PackageBannerMode;
 type ComboPickerTab = 'course' | 'qb' | 'exam';
 
 const ANDROID_SYNC_KOTLIN_SNIPPET = `// 1) Read Package Entitlements on Login / Home Resume / Sync Button
-suspend fun syncPackageEntitlements(uid: String, db: FirebaseFirestore) {
+// Reads BOTH users/{uid}/sync/packageEntitlements AND emailEntitlements/{emailLower}
+suspend fun syncPackageEntitlements(uid: String, email: String?, db: FirebaseFirestore) {
     val syncDoc = db.collection("users").document(uid)
         .collection("sync").document("packageEntitlements")
         .get().await()
 
-    val unlockedCourseIds = (syncDoc.get("unlockedCourseIds") as? List<*>)?.mapNotNull { it?.toString() }?.toSet() ?: emptySet()
-    val unlockedCourseKeys = (syncDoc.get("unlockedCourseKeys") as? List<*>)?.mapNotNull { it?.toString()?.lowercase() }?.toSet() ?: emptySet()
-    val unlockedDriveIds = (syncDoc.get("unlockedCourseDriveFileIds") as? List<*>)?.mapNotNull { it?.toString() }?.toSet() ?: emptySet()
-    val unlockedQbIds = (syncDoc.get("unlockedQbIds") as? List<*>)?.mapNotNull { it?.toString() }?.toSet() ?: emptySet()
-    val unlockedQbDriveIds = (syncDoc.get("unlockedQbDriveFileIds") as? List<*>)?.mapNotNull { it?.toString() }?.toSet() ?: emptySet()
-    val unlockedExamCourseIds = (syncDoc.get("unlockedExamCourseIds") as? List<*>)?.mapNotNull { it?.toString() }?.toSet() ?: emptySet()
-    val unlockedExamIds = (syncDoc.get("unlockedExamIds") as? List<*>)?.mapNotNull { it?.toString() }?.toSet() ?: emptySet()
+    val emailLower = email?.trim()?.lowercase().orEmpty()
+    val emailEntDoc = if (emailLower.isNotEmpty()) {
+        runCatching { db.collection("emailEntitlements").document(emailLower).get().await() }.getOrNull()
+    } else null
+
+    val isEmailEntActive = emailEntDoc != null &&
+        emailEntDoc.exists() &&
+        emailEntDoc.getBoolean("isActive") != false &&
+        (emailEntDoc.getString("status") ?: "approved").lowercase() in setOf("approved", "active")
+
+    fun collectSet(field: String, lower: Boolean = false): Set<String> {
+        val fromUid = (syncDoc.get(field) as? List<*>)?.mapNotNull { it?.toString()?.trim() } ?: emptyList()
+        val fromEmail = if (isEmailEntActive) {
+            (emailEntDoc?.get(field) as? List<*>)?.mapNotNull { it?.toString()?.trim() } ?: emptyList()
+        } else emptyList()
+        return (fromUid + fromEmail).filter { it.isNotEmpty() }.map { if (lower) it.lowercase() else it }.toSet()
+    }
+
+    val unlockedCourseIds = collectSet("unlockedCourseIds")
+    val unlockedCourseKeys = collectSet("unlockedCourseKeys", lower = true)
+    val unlockedDriveIds = collectSet("unlockedCourseDriveFileIds")
+    val unlockedQbIds = collectSet("unlockedQbIds")
+    val unlockedQbDriveIds = collectSet("unlockedQbDriveFileIds")
+    val unlockedExamCourseIds = collectSet("unlockedExamCourseIds")
+    val unlockedExamIds = collectSet("unlockedExamIds")
 
     // Also read users/{uid}/courses where isEnrolled == true
     val enrolledCourseDocs = db.collection("users").document(uid)
@@ -134,7 +158,7 @@ suspend fun syncPackageEntitlements(uid: String, db: FirebaseFirestore) {
     // isCourseUnlocked = course.id in unlockedCourseIds || course.id in directCourseIds ||
     //                    course.driveFileId in unlockedDriveIds || course.courseKey.lowercase() in unlockedCourseKeys
     // isQbUnlocked     = qb.id in unlockedQbIds || qb.driveFileId in unlockedQbDriveIds
-    // isExamUnlocked   = exam.courseId in unlockedExamCourseIds || exam.id in unlockedExamIds
+    // isExamUnlocked   = exam.courseId in unlockedExamCourseIds || exam.courseIds.any { it in unlockedExamCourseIds } || exam.id in unlockedExamIds
 }
 
 // 2) Handle "Free Access" directly inside Android App (when priceText is Free and actionUrl is blank)
@@ -351,16 +375,30 @@ export function PackagesView({
   const [backupTestResult, setBackupTestResult] = useState<BackupScanTestResult | null>(null);
   const [autoQrDataUrl, setAutoQrDataUrl] = useState<string>('');
 
-  // Enrollments tab state
+  // Enrollments & Pending Approvals tab state
   const [enrollments, setEnrollments] = useState<PackageEnrollmentRecord[]>([]);
   const [enrollmentsLoading, setEnrollmentsLoading] = useState(false);
   const [enrollmentSearch, setEnrollmentSearch] = useState('');
+  const [processingEnrollmentId, setProcessingEnrollmentId] = useState<string | null>(null);
   const [revokingRecord, setRevokingRecord] = useState<PackageEnrollmentRecord | null>(null);
   const [revokingBusy, setRevokingBusy] = useState(false);
+
+  // Manual Grant by Gmail form state
+  const [grantEmail, setGrantEmail] = useState('');
+  const [grantPackageId, setGrantPackageId] = useState('');
+  const [grantTrxId, setGrantTrxId] = useState('');
+  const [grantNote, setGrantNote] = useState('');
+  const [grantBusy, setGrantBusy] = useState(false);
 
   useEffect(() => {
     setPayForm(paymentConfig);
   }, [paymentConfig]);
+
+  useEffect(() => {
+    if (!grantPackageId && packages.length > 0) {
+      setGrantPackageId(packages[0].id);
+    }
+  }, [grantPackageId, packages]);
 
   useEffect(() => {
     const num = (payForm.primaryNumber || payForm.paymentMethods[0]?.number || '').trim();
@@ -394,6 +432,10 @@ export function PackagesView({
   };
 
   useEffect(() => {
+    loadEnrollments();
+  }, []);
+
+  useEffect(() => {
     if (activeTab === 'enrollments') {
       loadEnrollments();
     }
@@ -411,9 +453,16 @@ export function PackagesView({
   const examsByCourseId = useMemo(() => {
     const map = new Map<string, ExamControlItem[]>();
     examControls.forEach((ex) => {
-      const list = map.get(ex.courseId) ?? [];
-      list.push(ex);
-      map.set(ex.courseId, list);
+      const cids = ex.courseIds?.length ? ex.courseIds : [ex.courseId];
+      cids.forEach((rawCid) => {
+        const cid = rawCid.trim();
+        if (!cid) return;
+        const list = map.get(cid) ?? [];
+        if (!list.some((item) => item.examId === ex.examId)) {
+          list.push(ex);
+        }
+        map.set(cid, list);
+      });
     });
     map.forEach((list) => list.sort((a, b) => a.serialNumber - b.serialNumber));
     return map;
@@ -446,8 +495,15 @@ export function PackagesView({
     pkg.includedExamIds.forEach((exId) => {
       const ex = examById.get(exId);
       const bundleEx = pkg.bundleItems.find((b) => b.type === 'exam' && b.id === exId);
-      const parentCourseId = ex?.courseId || bundleEx?.parentCourseId;
-      if (!parentCourseId || !selectedCourseSet.has(parentCourseId)) {
+      const candidateCourses = ex?.courseIds?.length
+        ? ex.courseIds
+        : ex?.courseId
+          ? [ex.courseId]
+          : bundleEx?.parentCourseId
+            ? [bundleEx.parentCourseId]
+            : [];
+      const coveredByCourse = candidateCourses.some((cid) => selectedCourseSet.has(cid));
+      if (!coveredByCourse) {
         total += 1;
       }
     });
@@ -490,6 +546,11 @@ export function PackagesView({
     });
   }, [sortedPackages, statusFilter, modeFilter, searchQuery]);
 
+  const pendingEnrollments = useMemo(
+    () => enrollments.filter((rec) => rec.status === 'pending'),
+    [enrollments]
+  );
+
   const filteredEnrollments = useMemo(() => {
     const q = enrollmentSearch.trim().toLowerCase();
     if (!q) return enrollments;
@@ -498,9 +559,20 @@ export function PackagesView({
         rec.userEmail.toLowerCase().includes(q) ||
         rec.transactionId.toLowerCase().includes(q) ||
         rec.packageTitle.toLowerCase().includes(q) ||
-        rec.userName.toLowerCase().includes(q)
+        rec.userName.toLowerCase().includes(q) ||
+        (rec.note || '').toLowerCase().includes(q)
     );
   }, [enrollments, enrollmentSearch]);
+
+  const filteredPendingEnrollments = useMemo(
+    () => filteredEnrollments.filter((rec) => rec.status === 'pending'),
+    [filteredEnrollments]
+  );
+
+  const filteredHistoryEnrollments = useMemo(
+    () => filteredEnrollments.filter((rec) => rec.status !== 'pending'),
+    [filteredEnrollments]
+  );
 
   const rebuildBundleItemsFromIds = (
     nextCourseIds: string[],
@@ -849,6 +921,15 @@ export function PackagesView({
       }
     }
 
+    if (!form.priceText.trim()) {
+      showToast(
+        'Price (priceText) required',
+        'error',
+        'Enter "Free" (or 0) for free access, or a price like "৳499".'
+      );
+      return;
+    }
+
     const isFreePkg = isFreePackagePrice(form.priceText);
     const finalActionUrl = isFreePkg
       ? form.actionUrl.trim()
@@ -1123,18 +1204,124 @@ export function PackagesView({
     URL.revokeObjectURL(url);
   };
 
+  const handleApprovePendingEnrollment = async (rec: PackageEnrollmentRecord) => {
+    if (!user?.email) return;
+    const pkg = packages.find((p) => p.id === rec.packageId);
+    if (!pkg) {
+      showToast(
+        'Package definition not found',
+        'error',
+        `Package "${rec.packageId}" may have been deleted.`
+      );
+      return;
+    }
+
+    setProcessingEnrollmentId(rec.id);
+    try {
+      const approved = await approveOrGrantPackageEnrollment({
+        pkg,
+        userEmail: rec.userEmail,
+        adminEmail: user.email,
+        transactionId: rec.transactionId,
+        paymentMethod: rec.paymentMethod,
+        senderPhone: rec.senderPhone,
+        note: rec.note,
+        existingEnrollmentId: rec.id,
+        existingUserId: rec.userId,
+        contentCatalog,
+      });
+      setEnrollments((prev) =>
+        [approved, ...prev.filter((r) => r.id !== approved.id)].sort(
+          (a, b) => b.enrolledAt - a.enrolledAt
+        )
+      );
+      showToast(
+        'Enrollment Approved!',
+        'success',
+        `${approved.packageTitle} unlocked for ${approved.userEmail}`
+      );
+    } catch (err) {
+      showToast('Approval failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setProcessingEnrollmentId(null);
+    }
+  };
+
+  const handleRejectPendingEnrollment = async (rec: PackageEnrollmentRecord) => {
+    if (!user?.email) return;
+    setProcessingEnrollmentId(rec.id);
+    try {
+      await rejectPackageEnrollmentAdmin(rec, user.email);
+      setEnrollments((prev) =>
+        prev.map((r) => (r.id === rec.id ? { ...r, status: 'rejected', isActive: false } : r))
+      );
+      showToast('Request Rejected', 'success', `${rec.userEmail} · ${rec.transactionId}`);
+    } catch (err) {
+      showToast('Reject failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setProcessingEnrollmentId(null);
+    }
+  };
+
+  const handleManualGrantSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user?.email) return;
+    const trimmedEmail = grantEmail.trim();
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      showToast('Enter a valid student Gmail', 'error');
+      return;
+    }
+    const pkg = packages.find((p) => p.id === grantPackageId);
+    if (!pkg) {
+      showToast('Select a package first', 'error');
+      return;
+    }
+
+    setGrantBusy(true);
+    try {
+      const granted = await approveOrGrantPackageEnrollment({
+        pkg,
+        userEmail: trimmedEmail,
+        adminEmail: user.email,
+        transactionId: grantTrxId.trim() || undefined,
+        paymentMethod: 'Admin Manual Grant',
+        note: grantNote.trim() || undefined,
+        contentCatalog,
+      });
+      setEnrollments((prev) =>
+        [granted, ...prev.filter((r) => r.id !== granted.id)].sort(
+          (a, b) => b.enrolledAt - a.enrolledAt
+        )
+      );
+      setGrantEmail('');
+      setGrantTrxId('');
+      setGrantNote('');
+      showToast(
+        'Package Granted by Gmail!',
+        'success',
+        `${pkg.title} → ${granted.userEmailLower}`
+      );
+    } catch (err) {
+      showToast('Manual grant failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setGrantBusy(false);
+    }
+  };
+
   const handleConfirmRevokeEnrollment = async () => {
     if (!revokingRecord) return;
     setRevokingBusy(true);
     try {
       await revokePackageEnrollmentAdmin(revokingRecord);
       setEnrollments((prev) =>
-        prev.map((r) => (r.id === revokingRecord.id ? { ...r, status: 'revoked' } : r))
+        prev.map((r) =>
+          r.id === revokingRecord.id ? { ...r, status: 'revoked', isActive: false } : r
+        )
       );
       showToast(
-        'Enrollment revoked & TrxID released',
+        'Enrollment revoked & entitlement synced',
         'success',
-        revokingRecord.normalizedTransactionId
+        revokingRecord.userEmail
       );
       setRevokingRecord(null);
     } catch (err) {
@@ -1220,12 +1407,18 @@ export function PackagesView({
             [
               { id: 'packages', label: `Packages (${counts.all})`, icon: Package },
               { id: 'payment', label: 'Payment & Backup Drive', icon: CreditCard },
-              { id: 'enrollments', label: 'Enrollments & TrxIDs', icon: Users },
+              {
+                id: 'enrollments',
+                label: 'Approvals & Enrollments',
+                icon: Users,
+                badge: pendingEnrollments.length,
+              },
               { id: 'setup', label: 'Rules & App Sync', icon: ShieldCheck },
             ] as const
           ).map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
+            const badgeCount = 'badge' in tab ? tab.badge : 0;
             return (
               <button
                 key={tab.id}
@@ -1243,6 +1436,11 @@ export function PackagesView({
                   }`}
                 />
                 {tab.label}
+                {badgeCount > 0 && (
+                  <span className="rounded bg-amber-500 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-white tabular-nums">
+                    {badgeCount}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -1309,6 +1507,34 @@ export function PackagesView({
                   >
                     <Pencil className="h-3.5 w-3.5" />
                     Link Courses Now
+                  </button>
+                </div>
+              );
+            })()}
+          {!loading &&
+            (() => {
+              const missingPricePkg = sortedPackages.find((p) => !p.priceText.trim());
+              if (!missingPricePkg) return null;
+              return (
+                <div className="flex flex-col gap-2.5 rounded-lg border border-red-200 bg-red-50/80 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between dark:border-red-900/60 dark:bg-red-950/30">
+                  <div className="flex min-w-0 items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-red-950 dark:text-red-100">
+                        Price missing on &ldquo;{missingPricePkg.title || missingPricePkg.id}&rdquo;
+                      </p>
+                      <p className="text-[11px] text-red-800 dark:text-red-300">
+                        খালি <span className="font-mono">priceText</span> রাখা যাবে না—অ্যাপে যেন ভুল করে Free না দেখায় সেজন্য অবশ্যই প্রাইস (<span className="font-mono">৳499</span> বা <span className="font-mono">Free</span>) সেট করুন।
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openEditModal(missingPricePkg)}
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-red-600 px-3 text-xs font-medium text-white hover:bg-red-700 whitespace-nowrap"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    Set Price Now
                   </button>
                 </div>
               );
@@ -1924,10 +2150,101 @@ export function PackagesView({
       )}
 
       {/* ============================================================
-          TAB 3: VERIFIED ENROLLMENTS & TRX IDS
+          TAB 3: PENDING APPROVALS, MANUAL GRANT & ENROLLMENTS
          ============================================================ */}
       {activeTab === 'enrollments' && (
-        <div className="space-y-3">
+        <div className="space-y-4">
+          {/* Manual Grant by Gmail Form */}
+          <form
+            onSubmit={handleManualGrantSubmit}
+            className="rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-100 pb-3 dark:border-zinc-800">
+              <div className="flex items-center gap-2">
+                <UserPlus className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                <div>
+                  <h3 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                    Manual Grant by Student Gmail
+                  </h3>
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    সরাসরি যেকোনো স্টুডেন্টের Gmail-এ প্যাকেজ আনলক করুন। আগে লগইন না থাকলেও{' '}
+                    <span className="font-mono">emailEntitlements</span> সেভ থাকবে।
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-12">
+              <div className="sm:col-span-4">
+                <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                  Student Gmail *
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={grantEmail}
+                  onChange={(e) => setGrantEmail(e.target.value)}
+                  placeholder="student@gmail.com"
+                  className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                />
+              </div>
+
+              <div className="sm:col-span-3">
+                <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                  Select Package *
+                </label>
+                <select
+                  value={grantPackageId}
+                  onChange={(e) => setGrantPackageId(e.target.value)}
+                  className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                >
+                  {sortedPackages.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.title || p.id} ({formatPreviewPrice(p.priceText) || 'No price'})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                  TrxID (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={grantTrxId}
+                  onChange={(e) => setGrantTrxId(e.target.value)}
+                  placeholder="AUTO_GRANT"
+                  className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs uppercase text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                />
+              </div>
+
+              <div className="sm:col-span-3 flex items-end gap-2">
+                <div className="flex-1">
+                  <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                    Note (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={grantNote}
+                    onChange={(e) => setGrantNote(e.target.value)}
+                    placeholder="Cash / FB Inbox..."
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={grantBusy || sortedPackages.length === 0}
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60 whitespace-nowrap"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  {grantBusy ? 'Granting...' : 'Grant Access'}
+                </button>
+              </div>
+            </div>
+          </form>
+
+          {/* Search & Refresh Bar */}
           <div className="flex flex-col gap-2.5 rounded-lg border border-zinc-200 bg-white p-3 sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800 dark:bg-zinc-900">
             <div className="relative flex-1 sm:max-w-xs">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
@@ -1940,27 +2257,45 @@ export function PackagesView({
               />
             </div>
 
-            <button
-              type="button"
-              onClick={loadEnrollments}
-              disabled={enrollmentsLoading}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${enrollmentsLoading ? 'animate-spin' : ''}`} />
-              Refresh Enrollments
-            </button>
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                Pending: {pendingEnrollments.length} · Total: {enrollments.length}
+              </span>
+              <button
+                type="button"
+                onClick={loadEnrollments}
+                disabled={enrollmentsLoading}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${enrollmentsLoading ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
+            </div>
           </div>
 
+          {/* Pending Approvals Queue */}
           <div className={EXCEL_TABLE_WRAPPER}>
+            <div className="flex items-center justify-between border-b border-amber-200/70 bg-amber-50/70 px-3.5 py-2 dark:border-amber-900/40 dark:bg-amber-950/25">
+              <div className="flex items-center gap-2">
+                <Clock className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                <h3 className="font-display text-xs font-semibold text-amber-950 dark:text-amber-100">
+                  Pending Approval Queue ({filteredPendingEnrollments.length})
+                </h3>
+              </div>
+              <span className="text-[11px] text-amber-800 dark:text-amber-300">
+                Verify payment TrxID &amp; click Approve to unlock courses on student Gmail
+              </span>
+            </div>
+
             {enrollmentsLoading ? (
               <div className="space-y-2 p-4">
-                {Array.from({ length: 4 }).map((_, i) => (
+                {Array.from({ length: 2 }).map((_, i) => (
                   <div key={i} className="h-9 animate-pulse rounded bg-zinc-100 dark:bg-zinc-800" />
                 ))}
               </div>
-            ) : filteredEnrollments.length === 0 ? (
-              <div className="p-10 text-center text-xs text-zinc-500 dark:text-zinc-400">
-                No verified package enrollments recorded yet.
+            ) : filteredPendingEnrollments.length === 0 ? (
+              <div className="p-6 text-center text-xs text-zinc-500 dark:text-zinc-400">
+                No pending enrollment requests right now.
               </div>
             ) : (
               <div className="overflow-x-auto">
@@ -1971,62 +2306,174 @@ export function PackagesView({
                       <th className={EXCEL_TH}>Student Gmail</th>
                       <th className={EXCEL_TH}>Package</th>
                       <th className={EXCEL_TH}>Transaction ID</th>
-                      <th className={EXCEL_TH}>Method · Amount</th>
+                      <th className={EXCEL_TH}>Method · Sender</th>
+                      <th className={EXCEL_TH}>Submitted At</th>
+                      <th className={`${EXCEL_TH} text-right`}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className={EXCEL_TBODY}>
+                    {filteredPendingEnrollments.map((rec, idx) => {
+                      const busyRow = processingEnrollmentId === rec.id;
+                      return (
+                        <tr key={rec.id} className={EXCEL_TR}>
+                          <td className={EXCEL_TD_INDEX}>{idx + 1}</td>
+                          <td className={EXCEL_TD}>
+                            <p className="font-medium text-zinc-900 dark:text-zinc-100">
+                              {rec.userName || 'Student'}
+                            </p>
+                            <p className="font-mono text-[11px] text-zinc-600 dark:text-zinc-300">
+                              {rec.userEmail}
+                            </p>
+                          </td>
+                          <td className={EXCEL_TD}>
+                            <p className="font-medium text-zinc-900 dark:text-zinc-100">
+                              {rec.packageTitle}
+                            </p>
+                            <p className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                              {rec.priceText || rec.packageId}
+                            </p>
+                          </td>
+                          <td className={`${EXCEL_TD} font-mono text-xs font-semibold text-indigo-700 dark:text-indigo-300`}>
+                            {rec.normalizedTransactionId || rec.transactionId}
+                          </td>
+                          <td className={`${EXCEL_TD} font-mono text-xs`}>
+                            {rec.paymentMethod}
+                            {rec.senderPhone ? ` · ${rec.senderPhone}` : ''}
+                          </td>
+                          <td className={`${EXCEL_TD} font-mono text-[11px] text-zinc-500 tabular-nums`}>
+                            {formatDateTime(rec.enrolledAt)}
+                          </td>
+                          <td className={`${EXCEL_TD} text-right whitespace-nowrap`}>
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                disabled={busyRow}
+                                onClick={() => handleApprovePendingEnrollment(rec)}
+                                className="inline-flex h-7 items-center gap-1 rounded bg-emerald-600 px-2.5 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:opacity-60"
+                              >
+                                <Check className="h-3 w-3" />
+                                {busyRow ? 'Working...' : 'Approve'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyRow}
+                                onClick={() => handleRejectPendingEnrollment(rec)}
+                                className="inline-flex h-7 items-center gap-1 rounded border border-red-200 bg-red-50 px-2 text-[11px] font-medium text-red-700 hover:bg-red-100 disabled:opacity-60 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+                              >
+                                Reject
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Approved & Enrollment History */}
+          <div className={EXCEL_TABLE_WRAPPER}>
+            <div className="flex items-center justify-between border-b border-zinc-200 bg-zinc-50 px-3.5 py-2 dark:border-zinc-800 dark:bg-zinc-950">
+              <h3 className="font-display text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                Approved &amp; Past Enrollments ({filteredHistoryEnrollments.length})
+              </h3>
+            </div>
+
+            {enrollmentsLoading ? (
+              <div className="space-y-2 p-4">
+                {Array.from({ length: 3 }).map((_, i) => (
+                  <div key={i} className="h-9 animate-pulse rounded bg-zinc-100 dark:bg-zinc-800" />
+                ))}
+              </div>
+            ) : filteredHistoryEnrollments.length === 0 ? (
+              <div className="p-8 text-center text-xs text-zinc-500 dark:text-zinc-400">
+                No approved or past package enrollments recorded yet.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className={EXCEL_TABLE}>
+                  <thead>
+                    <tr className={EXCEL_THEAD_ROW}>
+                      <th className={EXCEL_TH_INDEX}>#</th>
+                      <th className={EXCEL_TH}>Student Gmail</th>
+                      <th className={EXCEL_TH}>Package</th>
+                      <th className={EXCEL_TH}>Transaction ID</th>
+                      <th className={EXCEL_TH}>Method · Info</th>
                       <th className={EXCEL_TH}>Status</th>
                       <th className={EXCEL_TH}>Enrolled At</th>
                       <th className={`${EXCEL_TH} text-right`}>Actions</th>
                     </tr>
                   </thead>
                   <tbody className={EXCEL_TBODY}>
-                    {filteredEnrollments.map((rec, idx) => (
-                      <tr key={rec.id} className={EXCEL_TR}>
-                        <td className={EXCEL_TD_INDEX}>{idx + 1}</td>
-                        <td className={EXCEL_TD}>
-                          <p className="font-medium text-zinc-900 dark:text-zinc-100">
-                            {rec.userName || 'Student'}
-                          </p>
-                          <p className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
-                            {rec.userEmail}
-                          </p>
-                        </td>
-                        <td className={EXCEL_TD}>
-                          <p className="font-medium text-zinc-900 dark:text-zinc-100">
-                            {rec.packageTitle}
-                          </p>
-                          <p className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
-                            {rec.includedCourseIds.length}C · {rec.includedQbIds.length}QB ·{' '}
-                            {rec.includedExamCourseIds.length + rec.includedExamIds.length}E
-                          </p>
-                        </td>
-                        <td className={`${EXCEL_TD} font-mono text-xs font-semibold text-indigo-700 dark:text-indigo-300`}>
-                          {rec.normalizedTransactionId || rec.transactionId}
-                        </td>
-                        <td className={`${EXCEL_TD} font-mono text-xs tabular-nums`}>
-                          {rec.paymentMethod}
-                          {rec.matchedAmount ? ` · ৳${rec.matchedAmount}` : rec.priceText ? ` · ${rec.priceText}` : ''}
-                        </td>
-                        <td className={EXCEL_TD}>
-                          <StatusBadge
-                            tone={rec.status === 'active' ? 'published' : 'suspended'}
-                            label={rec.status === 'active' ? 'Active' : 'Revoked'}
-                          />
-                        </td>
-                        <td className={`${EXCEL_TD} font-mono text-[11px] text-zinc-500 tabular-nums`}>
-                          {formatDateTime(rec.enrolledAt)}
-                        </td>
-                        <td className={`${EXCEL_TD} text-right`}>
-                          {rec.status === 'active' && (
-                            <button
-                              type="button"
-                              onClick={() => setRevokingRecord(rec)}
-                              className="h-7 rounded border border-red-200 bg-red-50 px-2 text-[11px] font-medium text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
-                            >
-                              Revoke
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                    {filteredHistoryEnrollments.map((rec, idx) => {
+                      const approved = isApprovedEnrollmentStatus(rec.status);
+                      return (
+                        <tr key={rec.id} className={EXCEL_TR}>
+                          <td className={EXCEL_TD_INDEX}>{idx + 1}</td>
+                          <td className={EXCEL_TD}>
+                            <p className="font-medium text-zinc-900 dark:text-zinc-100">
+                              {rec.userName || 'Student'}
+                            </p>
+                            <p className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                              {rec.userEmail}
+                            </p>
+                          </td>
+                          <td className={EXCEL_TD}>
+                            <p className="font-medium text-zinc-900 dark:text-zinc-100">
+                              {rec.packageTitle}
+                            </p>
+                            <p className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                              {rec.includedCourseIds.length}C · {rec.includedQbIds.length}QB ·{' '}
+                              {rec.includedExamCourseIds.length + rec.includedExamIds.length}E
+                            </p>
+                          </td>
+                          <td className={`${EXCEL_TD} font-mono text-xs font-semibold text-indigo-700 dark:text-indigo-300`}>
+                            {rec.normalizedTransactionId || rec.transactionId}
+                          </td>
+                          <td className={`${EXCEL_TD} font-mono text-xs tabular-nums`}>
+                            <span>{rec.paymentMethod}</span>
+                            {rec.matchedAmount
+                              ? ` · ৳${rec.matchedAmount}`
+                              : rec.priceText
+                                ? ` · ${rec.priceText}`
+                                : ''}
+                            {rec.note && (
+                              <p className="font-sans text-[10px] text-zinc-500 dark:text-zinc-400">
+                                {rec.note}
+                              </p>
+                            )}
+                          </td>
+                          <td className={EXCEL_TD}>
+                            <StatusBadge
+                              tone={approved ? 'published' : 'suspended'}
+                              label={
+                                approved
+                                  ? 'Approved'
+                                  : rec.status === 'rejected'
+                                    ? 'Rejected'
+                                    : 'Revoked'
+                              }
+                            />
+                          </td>
+                          <td className={`${EXCEL_TD} font-mono text-[11px] text-zinc-500 tabular-nums`}>
+                            {formatDateTime(rec.enrolledAt)}
+                          </td>
+                          <td className={`${EXCEL_TD} text-right`}>
+                            {approved && (
+                              <button
+                                type="button"
+                                onClick={() => setRevokingRecord(rec)}
+                                className="h-7 rounded border border-red-200 bg-red-50 px-2 text-[11px] font-medium text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+                              >
+                                Revoke
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -2537,7 +2984,7 @@ export function PackagesView({
                   <div>
                     <div className="flex items-center justify-between gap-1">
                       <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
-                        Price (priceText)
+                        Price (priceText) *
                       </label>
                       <button
                         type="button"
@@ -2561,6 +3008,7 @@ export function PackagesView({
                     </div>
                     <input
                       type="text"
+                      required
                       value={form.priceText}
                       onChange={(e) => setForm({ ...form, priceText: e.target.value })}
                       placeholder="৳499 or Free"

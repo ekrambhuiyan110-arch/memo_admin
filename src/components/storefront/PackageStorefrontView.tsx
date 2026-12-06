@@ -7,6 +7,7 @@ import {
   CalendarClock,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   CreditCard,
   HelpCircle,
@@ -30,7 +31,8 @@ import {
   fetchPackages,
   fetchPaymentConfig,
   fetchUserEnrolledPackages,
-  verifyAndEnrollPackageWithTransaction,
+  isApprovedEnrollmentStatus,
+  submitPendingPackageEnrollment,
   type VerifyAndEnrollResult,
 } from '../../services/memorizerService';
 import {
@@ -165,7 +167,8 @@ export function PackageStorefrontView({
   );
   const [initialApplied, setInitialApplied] = useState(false);
 
-  // Payment & verification state
+  // Payment & pending checkout state
+  const [checkoutEmail, setCheckoutEmail] = useState('');
   const [selectedMethod, setSelectedMethod] = useState('bKash');
   const [senderPhone, setSenderPhone] = useState('');
   const [transactionId, setTransactionId] = useState('');
@@ -173,10 +176,21 @@ export function PackageStorefrontView({
   const [activatingFree, setActivatingFree] = useState(false);
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const [justVerified, setJustVerified] = useState<VerifyAndEnrollResult | null>(null);
+  const [justSubmittedPending, setJustSubmittedPending] = useState<PackageEnrollmentRecord | null>(
+    null
+  );
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [fallbackQrDataUrl, setFallbackQrDataUrl] = useState<string>('');
   const [qrImgFailed, setQrImgFailed] = useState(false);
   const autoActivatedPkgIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (user?.email) {
+      setCheckoutEmail((prev) => prev || user.email || '');
+    } else {
+      setCheckoutEmail('');
+    }
+  }, [user?.email]);
 
   const loadStorefrontData = useCallback(async () => {
     setLoadingData(true);
@@ -187,7 +201,7 @@ export function PackageStorefrontView({
       const [pkgResult, payResult, userEnrollResult] = await Promise.allSettled([
         fetchPackages(),
         fetchPaymentConfig(),
-        user ? fetchUserEnrolledPackages(user.uid) : Promise.resolve([]),
+        user ? fetchUserEnrolledPackages(user.uid, user.email || undefined) : Promise.resolve([]),
       ]);
 
       if (pkgResult.status === 'fulfilled') {
@@ -270,12 +284,22 @@ export function PackageStorefrontView({
   const enrolledByPackageId = useMemo(() => {
     const map = new Map<string, PackageEnrollmentRecord>();
     enrollments.forEach((rec) => {
-      if (rec.status === 'active') {
+      if (isApprovedEnrollmentStatus(rec.status)) {
         map.set(rec.packageId, rec);
       }
     });
     return map;
   }, [enrollments]);
+
+  const pendingByPackageId = useMemo(() => {
+    const map = new Map<string, PackageEnrollmentRecord>();
+    enrollments.forEach((rec) => {
+      if (rec.status === 'pending' && !enrolledByPackageId.has(rec.packageId)) {
+        map.set(rec.packageId, rec);
+      }
+    });
+    return map;
+  }, [enrollments, enrolledByPackageId]);
 
   const selectedPackage = useMemo(
     () => packages.find((p) => p.id === selectedPackageId) ?? null,
@@ -284,6 +308,10 @@ export function PackageStorefrontView({
 
   const selectedEnrollment = selectedPackage
     ? enrolledByPackageId.get(selectedPackage.id) ?? null
+    : null;
+
+  const selectedPendingEnrollment = selectedPackage
+    ? pendingByPackageId.get(selectedPackage.id) ?? null
     : null;
 
   const filteredPackages = useMemo(() => {
@@ -318,6 +346,7 @@ export function PackageStorefrontView({
     setTab('catalog');
     setVerifyError(null);
     setJustVerified(null);
+    setJustSubmittedPending(null);
     setTransactionId('');
     const nextUrl = new URL(window.location.href);
     nextUrl.searchParams.set('enroll', pkg.id);
@@ -329,6 +358,7 @@ export function PackageStorefrontView({
     setSelectedPackageId(null);
     setVerifyError(null);
     setJustVerified(null);
+    setJustSubmittedPending(null);
     const nextUrl = new URL(window.location.href);
     nextUrl.searchParams.delete('enroll');
     nextUrl.searchParams.delete('package');
@@ -347,7 +377,7 @@ export function PackageStorefrontView({
     }
   };
 
-  const handleVerifyTransaction = async (e: FormEvent) => {
+  const handleSubmitPendingTransaction = async (e: FormEvent) => {
     e.preventDefault();
     if (!selectedPackage) return;
     if (!user) {
@@ -358,28 +388,30 @@ export function PackageStorefrontView({
     setVerifyError(null);
     setVerifying(true);
     try {
-      const result = await verifyAndEnrollPackageWithTransaction({
+      const pendingRec = await submitPendingPackageEnrollment({
         pkg: selectedPackage,
         transactionId,
         paymentMethod: selectedMethod,
         senderPhone,
+        userEmail: checkoutEmail.trim() || user.email || '',
       });
 
-      setJustVerified(result);
+      setJustSubmittedPending(pendingRec);
+      setTransactionId('');
       setEnrollments((prev) => [
-        result.enrollment,
-        ...prev.filter((item) => item.packageId !== result.enrollment.packageId),
+        pendingRec,
+        ...prev.filter((item) => item.id !== pendingRec.id),
       ]);
       showToast(
-        'Enrollment Confirmed!',
+        'Request Submitted!',
         'success',
-        `${selectedPackage.title} unlocked for ${user.email}`
+        `Pending Admin Approval for ${pendingRec.userEmail}`
       );
     } catch (err) {
       const message =
-        err instanceof Error ? err.message : 'Transaction ID verification failed.';
+        err instanceof Error ? err.message : 'Transaction ID জমা দেওয়া যায়নি।';
       setVerifyError(message);
-      showToast('Verification failed', 'error', message);
+      showToast('Submission failed', 'error', message);
     } finally {
       setVerifying(false);
     }
@@ -679,32 +711,56 @@ export function PackageStorefrontView({
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 {enrollments.map((rec) => {
                   const grouped = groupBundleItems(rec.bundleItems);
+                  const isApproved = isApprovedEnrollmentStatus(rec.status);
+                  const isPending = rec.status === 'pending';
                   return (
                     <div
                       key={rec.id}
-                      className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900"
+                      className={`rounded-xl border bg-white p-5 dark:bg-zinc-900 ${
+                        isPending
+                          ? 'border-amber-200 dark:border-amber-900/60'
+                          : 'border-zinc-200 dark:border-zinc-800'
+                      }`}
                     >
                       <div className="flex items-start justify-between gap-3">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {isApproved ? (
+                              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                            ) : (
+                              <Clock className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                            )}
                             <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                               {rec.packageTitle}
                             </h2>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                                isApproved
+                                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                  : isPending
+                                    ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                                    : 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300'
+                              }`}
+                            >
+                              {isApproved ? 'Approved' : isPending ? 'Pending Approval' : rec.status}
+                            </span>
                           </div>
                           <p className="mt-1 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
                             TrxID: {rec.transactionId} · {rec.paymentMethod}
                             {rec.priceText ? ` · ${formatPriceDisplay(rec.priceText)}` : ''}
                           </p>
+                          <p className="mt-0.5 font-mono text-[10px] text-zinc-400 dark:text-zinc-500">
+                            Gmail: {rec.userEmail}
+                          </p>
                         </div>
-                        <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                        <span className="shrink-0 text-[11px] text-zinc-500 dark:text-zinc-400">
                           {formatDateTime(rec.enrolledAt)}
                         </span>
                       </div>
 
                       <div className="mt-4 border-t border-zinc-100 pt-3 text-xs text-zinc-600 dark:border-zinc-800 dark:text-zinc-300">
                         <p className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
-                          Unlocked Combination
+                          {isApproved ? 'Unlocked Combination' : 'Requested Package Combination'}
                         </p>
                         <div className="mt-2 space-y-1.5">
                           {grouped.courses.map((item) => (
@@ -928,7 +984,7 @@ export function PackageStorefrontView({
                         Step 1 · Student Gmail Account
                       </span>
                       <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-                        একটি Transaction ID শুধুমাত্র একটি Gmail এর সাথে ম্যাচ হবে। অ্যাপে লগইন করা Gmail দিয়ে এখানে সাইন ইন করুন।
+                        অ্যাডমিন অ্যাপ্রুভ করার পর এই Gmail-এই প্যাকেজটি আনলক হবে। অ্যাপে লগইন করা Gmail দিয়ে সাইন ইন করুন।
                       </p>
                     </div>
                     {user ? (
@@ -939,7 +995,7 @@ export function PackageStorefrontView({
                             {user.email}
                           </p>
                           <p className="text-[10px] text-emerald-700 dark:text-emerald-300">
-                            Verified Gmail Ready
+                            Signed-in Gmail Ready
                           </p>
                         </div>
                       </div>
@@ -953,6 +1009,22 @@ export function PackageStorefrontView({
                       </button>
                     )}
                   </div>
+
+                  {user && !isFreePackagePrice(selectedPackage.priceText) && (
+                    <div className="mt-3 border-t border-zinc-100 pt-3 dark:border-zinc-800">
+                      <label className="mb-1 block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                        App Login Gmail for Unlock *
+                      </label>
+                      <input
+                        type="email"
+                        required
+                        value={checkoutEmail}
+                        onChange={(e) => setCheckoutEmail(e.target.value)}
+                        placeholder="student@gmail.com"
+                        className="h-9 w-full rounded-md border border-zinc-200 bg-zinc-50 px-3 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                      />
+                    </div>
+                  )}
                 </div>
 
                 {/* Confirmed / Enrolled State OR Payment Form */}
@@ -1219,95 +1291,193 @@ export function PackageStorefrontView({
                       </div>
                     </div>
 
-                    {/* Step 3: Submit Transaction ID */}
-                    <form
-                      onSubmit={handleVerifyTransaction}
-                      className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900"
-                    >
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
-                        Step 3 · Submit Transaction ID (TrxID)
-                      </span>
-                      <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-                        পেমেন্ট সম্পন্ন করে আপনার Transaction ID নিচে দিন। Google Drive-এর{' '}
-                        <span className="font-mono font-medium">memorizer backup</span> ফোল্ডারের ডেটার সাথে সাথে সাথে ম্যাচ করে এনরোল নিশ্চিত করা হবে।
-                      </p>
+                    {/* Step 3: Pending State OR Submit Transaction ID */}
+                    {justSubmittedPending || selectedPendingEnrollment ? (
+                      (() => {
+                        const activePending = justSubmittedPending || selectedPendingEnrollment!;
+                        return (
+                          <div className="rounded-xl border border-amber-200 bg-white p-6 dark:border-amber-900/60 dark:bg-zinc-900">
+                            <div className="flex items-start gap-3">
+                              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-amber-50 text-amber-600 dark:bg-amber-950/60 dark:text-amber-400">
+                                <Clock className="h-5 w-5" />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <span className="inline-block rounded bg-amber-100 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-amber-800 dark:bg-amber-950/80 dark:text-amber-300">
+                                  Pending Admin Approval
+                                </span>
+                                <h2 className="mt-1 font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                                  আপনার এনরোল রিকোয়েস্ট জমা হয়েছে
+                                </h2>
+                                <p className="mt-1 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                                  অ্যাডমিন আপনার পেমেন্ট ও Transaction ID ভেরিফাই করে Approve করলেই{' '}
+                                  <span className="font-mono font-semibold text-zinc-800 dark:text-zinc-200">
+                                    {activePending.userEmail}
+                                  </span>{' '}
+                                  অ্যাকাউন্টে অ্যাপের কোর্স, প্রশ্নব্যাংক ও এক্সামগুলো স্বয়ংক্রিয়ভাবে আনলক হয়ে যাবে।
+                                </p>
 
-                      {verifyError && (
-                        <div
-                          role="alert"
-                          className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:border-red-900/70 dark:bg-red-950/50 dark:text-red-300"
-                        >
-                          {verifyError}
-                        </div>
-                      )}
+                                <div className="mt-4 grid grid-cols-1 gap-2 rounded-lg border border-zinc-200 bg-zinc-50 p-3.5 text-xs sm:grid-cols-2 dark:border-zinc-800 dark:bg-zinc-950">
+                                  <div>
+                                    <span className="text-[10px] uppercase tracking-wider text-zinc-500">
+                                      Submitted TrxID
+                                    </span>
+                                    <p className="font-mono font-semibold text-zinc-900 dark:text-zinc-100">
+                                      {activePending.transactionId}
+                                    </p>
+                                  </div>
+                                  <div>
+                                    <span className="text-[10px] uppercase tracking-wider text-zinc-500">
+                                      Target Gmail
+                                    </span>
+                                    <p className="truncate font-mono text-zinc-800 dark:text-zinc-200">
+                                      {activePending.userEmail}
+                                    </p>
+                                  </div>
+                                  <div>
+                                    <span className="text-[10px] uppercase tracking-wider text-zinc-500">
+                                      Payment Method
+                                    </span>
+                                    <p className="font-medium text-zinc-800 dark:text-zinc-200">
+                                      {activePending.paymentMethod}
+                                      {activePending.senderPhone ? ` · ${activePending.senderPhone}` : ''}
+                                    </p>
+                                  </div>
+                                  <div>
+                                    <span className="text-[10px] uppercase tracking-wider text-zinc-500">
+                                      Status
+                                    </span>
+                                    <p className="font-semibold text-amber-700 dark:text-amber-300">
+                                      Waiting for Admin Approval
+                                    </p>
+                                  </div>
+                                </div>
 
-                      <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        <div>
-                          <label className="mb-1 block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
-                            Payment Method
-                          </label>
-                          <select
-                            value={selectedMethod}
-                            onChange={(e) => setSelectedMethod(e.target.value)}
-                            className="h-9 w-full rounded-md border border-zinc-200 bg-white px-3 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                                <div className="mt-4 flex flex-wrap gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setTab('enrollments');
+                                      setSelectedPackageId(null);
+                                    }}
+                                    className="inline-flex h-8 items-center gap-1.5 rounded-md bg-amber-600 px-3.5 text-xs font-medium text-white hover:bg-amber-700"
+                                  >
+                                    View My Enrollments
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={loadStorefrontData}
+                                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
+                                  >
+                                    <RefreshCw className="h-3.5 w-3.5" />
+                                    Check Approval Status
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setJustSubmittedPending(null);
+                                      setEnrollments((prev) =>
+                                        prev.filter((r) => r.id !== activePending.id)
+                                      );
+                                    }}
+                                    className="inline-flex h-8 items-center rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+                                  >
+                                    Submit New TrxID
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()
+                    ) : (
+                      <form
+                        onSubmit={handleSubmitPendingTransaction}
+                        className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900"
+                      >
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                          Step 3 · Submit Transaction ID (TrxID)
+                        </span>
+                        <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+                          পেমেন্ট সম্পন্ন করে আপনার Transaction ID নিচে সাবমিট করুন। অ্যাডমিন চেক করে অনুমোদন করলেই আপনার Gmail-এ প্যাকেজটি স্বয়ংক্রিয়ভাবে আনলক হবে।
+                        </p>
+
+                        {verifyError && (
+                          <div
+                            role="alert"
+                            className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:border-red-900/70 dark:bg-red-950/50 dark:text-red-300"
                           >
-                            {Array.from(
-                              new Set([
-                                ...paymentConfig.paymentMethods.map((m) => m.provider),
-                                'bKash',
-                                'Nagad',
-                                'Rocket',
-                                'Upay',
-                              ])
-                            ).map((provider) => (
-                              <option key={provider} value={provider}>
-                                {provider}
-                              </option>
-                            ))}
-                          </select>
+                            {verifyError}
+                          </div>
+                        )}
+
+                        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <div>
+                            <label className="mb-1 block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                              Payment Method
+                            </label>
+                            <select
+                              value={selectedMethod}
+                              onChange={(e) => setSelectedMethod(e.target.value)}
+                              className="h-9 w-full rounded-md border border-zinc-200 bg-white px-3 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                            >
+                              {Array.from(
+                                new Set([
+                                  ...paymentConfig.paymentMethods.map((m) => m.provider),
+                                  'bKash',
+                                  'Nagad',
+                                  'Rocket',
+                                  'Upay',
+                                ])
+                              ).map((provider) => (
+                                <option key={provider} value={provider}>
+                                  {provider}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="mb-1 block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                              Sender Mobile Number (Optional)
+                            </label>
+                            <input
+                              type="tel"
+                              value={senderPhone}
+                              onChange={(e) => setSenderPhone(e.target.value)}
+                              placeholder="01XXXXXXXXX"
+                              className="h-9 w-full rounded-md border border-zinc-200 bg-white px-3 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                            />
+                          </div>
                         </div>
 
-                        <div>
+                        <div className="mt-3">
                           <label className="mb-1 block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
-                            Sender Mobile Number (Optional)
+                            Transaction ID (TrxID) *
                           </label>
                           <input
-                            type="tel"
-                            value={senderPhone}
-                            onChange={(e) => setSenderPhone(e.target.value)}
-                            placeholder="01XXXXXXXXX"
-                            className="h-9 w-full rounded-md border border-zinc-200 bg-white px-3 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                            type="text"
+                            required
+                            value={transactionId}
+                            onChange={(e) => setTransactionId(e.target.value)}
+                            placeholder="e.g. BL94K7P2MX"
+                            className="h-10 w-full rounded-md border border-zinc-200 bg-white px-3 font-mono text-sm font-medium uppercase tracking-wide text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
                           />
                         </div>
-                      </div>
 
-                      <div className="mt-3">
-                        <label className="mb-1 block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
-                          Transaction ID (TrxID) *
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={transactionId}
-                          onChange={(e) => setTransactionId(e.target.value)}
-                          placeholder="e.g. BL94K7P2MX"
-                          className="h-10 w-full rounded-md border border-zinc-200 bg-white px-3 font-mono text-sm font-medium uppercase tracking-wide text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
-                        />
-                      </div>
-
-                      <button
-                        type="submit"
-                        disabled={verifying}
-                        className="mt-4 flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-60"
-                      >
-                        <CreditCard className="h-4 w-4" />
-                        {!user
-                          ? 'Sign in with Gmail & Verify TrxID'
-                          : verifying
-                            ? 'Verifying with Drive Backup...'
-                            : 'Verify Transaction ID & Confirm Enrollment'}
-                      </button>
-                    </form>
+                        <button
+                          type="submit"
+                          disabled={verifying}
+                          className="mt-4 flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-60"
+                        >
+                          <CreditCard className="h-4 w-4" />
+                          {!user
+                            ? 'Sign in with Gmail & Submit TrxID'
+                            : verifying
+                              ? 'Submitting Enrollment Request...'
+                              : 'Submit Transaction ID for Admin Approval'}
+                        </button>
+                      </form>
+                    )}
                   </>
                 )}
               </div>
@@ -1397,6 +1567,7 @@ export function PackageStorefrontView({
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
                 {filteredPackages.map((pkg) => {
                   const enrolled = enrolledByPackageId.has(pkg.id);
+                  const pending = !enrolled && pendingByPackageId.has(pkg.id);
                   const accent = pkg.accentColorHex || '#4F46E5';
                   return (
                     <article
@@ -1423,12 +1594,17 @@ export function PackageStorefrontView({
                             <span className="text-[10px] font-semibold uppercase tracking-wider text-white/85">
                               {pkg.badgeText || 'COURSE BUNDLE'}
                             </span>
-                            {enrolled && (
+                            {enrolled ? (
                               <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-300">
                                 <CheckCircle2 className="h-3 w-3" />
                                 Enrolled
                               </span>
-                            )}
+                            ) : pending ? (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-300">
+                                <Clock className="h-3 w-3" />
+                                Pending
+                              </span>
+                            ) : null}
                           </div>
                           <h2 className="mt-1.5 line-clamp-2 font-display text-base font-semibold leading-snug text-white">
                             {pkg.title}
@@ -1448,12 +1624,17 @@ export function PackageStorefrontView({
                               <h2 className="line-clamp-1 font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                                 {pkg.title}
                               </h2>
-                              {enrolled && (
+                              {enrolled ? (
                                 <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
                                   <CheckCircle2 className="h-3 w-3" />
                                   Enrolled
                                 </span>
-                              )}
+                              ) : pending ? (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                                  <Clock className="h-3 w-3" />
+                                  Pending
+                                </span>
+                              ) : null}
                             </div>
                             {pkg.subtitle && (
                               <p className="mt-0.5 line-clamp-1 text-xs text-zinc-500 dark:text-zinc-400">
@@ -1529,15 +1710,19 @@ export function PackageStorefrontView({
                           className={`mt-4 flex h-9 w-full items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors ${
                             enrolled
                               ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300'
-                              : isFreePackagePrice(pkg.priceText)
-                                ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                                : 'bg-indigo-600 text-white hover:bg-indigo-700'
+                              : pending
+                                ? 'border border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300'
+                                : isFreePackagePrice(pkg.priceText)
+                                  ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                                  : 'bg-indigo-600 text-white hover:bg-indigo-700'
                           }`}
                         >
                           {enrolled
                             ? 'Enrolled · View Details'
-                            : pkg.ctaLabel ||
-                              (isFreePackagePrice(pkg.priceText) ? 'Activate Free' : 'Enroll Now')}
+                            : pending
+                              ? 'Pending Approval · View'
+                              : pkg.ctaLabel ||
+                                (isFreePackagePrice(pkg.priceText) ? 'Activate Free' : 'Enroll Now')}
                         </button>
                       </div>
                     </article>

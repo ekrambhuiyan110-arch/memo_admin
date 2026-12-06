@@ -462,6 +462,9 @@ const KNOWN_EXAM_HEADER_KEYS = new Set([
   'option1',
   'subject',
   'syllabus',
+  'instruction',
+  'instructions',
+  'inst',
   'duration',
   'durationminutes',
   'title',
@@ -674,12 +677,16 @@ export function parseExamWorkbookBuffer(
       return candidates.some((c) => lower.includes(c));
     });
 
-  // Sheet 1 detection: explicit course sheet OR Sheet 1 with course headers (or non-question/non-exam-only Sheet 1 in multi-sheet workbook)
+  // Sheet 1 detection: explicit course sheet OR Sheet 1 with course headers (legacy 2-metadata format)
+  // Note: When Sheet 1 has ExamTitle + CourseID (single-file-per-exam-course format), do NOT misdetect it as Courses sheet.
   let coursesSheetName = sheetNames.find((name) => {
     const lower = name.trim().toLowerCase();
     if (!lower.includes('course')) return false;
     if (
-      (lower.includes('exam') || lower.includes('routine') || lower.includes('schedule')) &&
+      (lower.includes('exam') ||
+        lower.includes('routine') ||
+        lower.includes('schedule') ||
+        hasAnyHeader(name, ['examtitle', 'examname', 'examtittle'])) &&
       !hasAnyHeader(name, ['coursetitle', 'coursename', 'coursetittle'])
     ) {
       return false;
@@ -698,7 +705,7 @@ export function parseExamWorkbookBuffer(
     const firstRows = parsedSheets.get(first)?.rows ?? [];
     const firstIsPureQuestions = isQuestionSheet(first);
     const firstIsExamOnly =
-      hasAnyHeader(first, ['examtitle', 'examname', 'examtittle', 'examid', 'runningdate']) &&
+      hasAnyHeader(first, ['examtitle', 'examname', 'examtittle', 'examid', 'runningdate', 'sheetname']) &&
       !hasAnyHeader(first, ['coursetitle', 'coursename', 'coursetittle']);
 
     if (
@@ -886,12 +893,25 @@ export function parseExamWorkbookBuffer(
         'coursename'
       );
 
-      const matchedSheet1CourseId = resolveSheet1CourseId(rawCourseId);
+      const rawCourseTokens = rawCourseId
+        ? rawCourseId
+            .split(',')
+            .map((tok) => tok.trim())
+            .filter(Boolean)
+        : [];
+      const resolvedCourseIdsList = Array.from(
+        new Set(
+          rawCourseTokens
+            .map((tok) => resolveSheet1CourseId(tok) || toAndroidExamCourseId(tok))
+            .filter(Boolean)
+        )
+      );
       const courseId =
-        matchedSheet1CourseId ||
-        (rawCourseId
-          ? toAndroidExamCourseId(rawCourseId)
-          : courses[0]?.courseId || 'exam_course_general_exams');
+        resolvedCourseIdsList[0] ||
+        courses[0]?.courseId ||
+        'exam_course_general_exams';
+      const courseIds =
+        resolvedCourseIdsList.length > 0 ? resolvedCourseIdsList : [courseId];
 
       const rawExamRef = explicitExamId || title || sheetTabName || `${idx + 1}`;
       if (!title && !explicitExamId && !sheetTabName) return;
@@ -933,10 +953,12 @@ export function parseExamWorkbookBuffer(
       const durationMinutes = pickNum(n, 30, 'duration', 'durationminutes', 'time', 'minutes');
       const marksPerQuestion = pickNum(n, 1, 'marksperquestion', 'marks', 'mark', 'positive');
       const negativeMark = pickNum(n, 0, 'negativemark', 'negative', 'negativemarks', 'penalty');
+      const instruction = pickStr(n, 'instruction', 'instructions', 'inst');
 
       exams.push({
         examId,
         courseId,
+        courseIds,
         title: title || sheetTabName || examId,
         subject,
         serialNumber: pickNum(n, idx + 1, 'serialnumber', 'serial', 'sl', 'no', 'order'),
@@ -950,6 +972,7 @@ export function parseExamWorkbookBuffer(
         negativeMark,
         sheetName: sheetTabName || undefined,
         syllabus: pickStr(n, 'syllabus', 'topics', 'description'),
+        instruction: instruction || undefined,
         isPublished: pickBool(n, true, 'ispublished', 'published', 'active', 'isactive'),
       });
     });
@@ -1003,17 +1026,31 @@ export function parseExamWorkbookBuffer(
     }
   });
 
-  // Ensure any courseId referenced in exams has a corresponding course entry if Courses sheet wasn't present
+  // Ensure every courseId referenced in exams (including comma-separated courseIds) has a corresponding course entry if Courses sheet wasn't present
   if (courses.length === 0 && exams.length > 0) {
-    const uniqueCourseIds = Array.from(new Set(exams.map((e) => e.courseId).filter(Boolean)));
+    const uniqueCourseIds = Array.from(
+      new Set(
+        exams
+          .flatMap((e) => (e.courseIds && e.courseIds.length > 0 ? e.courseIds : [e.courseId]))
+          .filter(Boolean)
+      )
+    );
     uniqueCourseIds.forEach((cid, idx) => {
-      const fallbackTitle = fileName
-        ? stripFileExtension(fileName).replace(/[_-]+/g, ' ')
-        : cid.replace(/^exam_course_/, '').replace(/[_-]+/g, ' ');
+      const slugTitle = cid
+        .replace(/^exam_course_/, '')
+        .replace(/[_-]+/g, ' ')
+        .trim();
+      const fallbackTitle =
+        uniqueCourseIds.length === 1 && fileName
+          ? stripFileExtension(fileName).replace(/[_-]+/g, ' ')
+          : slugTitle.replace(/\b\w/g, (ch) => ch.toUpperCase()) || cid;
+      const matchingExamCount = exams.filter((e) =>
+        (e.courseIds && e.courseIds.length > 0 ? e.courseIds : [e.courseId]).includes(cid)
+      ).length;
       courses.push({
         courseId: cid,
         title: fallbackTitle,
-        subtitle: `${exams.filter((e) => e.courseId === cid).length} exams imported`,
+        subtitle: `${matchingExamCount} exams imported`,
         description: '',
         sourceUrl: fallbackSourceUrl,
         driveFileId: resolvedDriveId || undefined,

@@ -214,8 +214,9 @@ export const EXAM_ROUTINE_HEADERS = [
   'Duration',
   'MarksPerQuestion',
   'NegativeMark',
-  'Syllabus',
   'SheetName',
+  'Syllabus',
+  'instruction',
 ];
 
 export const EXAM_QUESTIONS_HEADERS = [
@@ -254,14 +255,6 @@ export function downloadExamMultiSheetTemplate() {
   const today = getTodayDateString();
   const upcomingDate = addDaysToDateString(today, 2);
 
-  const coursesRows = [
-    {
-      CourseId: 'bcs_47_preliminary',
-      CourseTitle: 'BCS 47th Preliminary Model Batch',
-      Description: 'Full routine covering English, Bangla, and General Knowledge.',
-    },
-  ];
-
   const routineRows = [
     {
       CourseID: 'bcs_47_preliminary',
@@ -271,19 +264,21 @@ export function downloadExamMultiSheetTemplate() {
       Duration: 30,
       MarksPerQuestion: 1,
       NegativeMark: 0.5,
-      Syllabus: 'Parts of Speech, Clauses, Voice, Narration, Idioms',
       SheetName: 'BCS_Eng_01',
+      Syllabus: 'Parts of Speech, Clauses, Voice, Narration, Idioms',
+      instruction: 'All questions are compulsory. 0.50 marks will be deducted for each wrong answer.',
     },
     {
-      CourseID: 'bcs_47_preliminary',
-      ExamTitle: 'BCS 47 বাংলা সাহিত্য ও ব্যাকরণ ০১',
+      CourseID: 'bcs_47_preliminary, bank_combined',
+      ExamTitle: 'Common Bangla & Literature Model Test 01',
       Subject: 'Bangla',
       RunningDate: upcomingDate,
       Duration: 30,
       MarksPerQuestion: 1,
       NegativeMark: 0.5,
-      Syllabus: 'সমাস, কারক, বাংলা বাগধারা ও বানান শুদ্ধি',
       SheetName: 'BCS_Ban_01',
+      Syllabus: 'সমাস, কারক, বাংলা বাগধারা ও বানান শুদ্ধি',
+      instruction: 'Use comma-separated CourseIDs (e.g. bcs_47_preliminary, bank_combined) to show an exam in multiple courses.',
     },
   ];
 
@@ -344,13 +339,8 @@ export function downloadExamMultiSheetTemplate() {
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(
     wb,
-    XLSX.utils.json_to_sheet(coursesRows, { header: EXAM_COURSES_HEADERS }),
-    'Courses'
-  );
-  XLSX.utils.book_append_sheet(
-    wb,
     XLSX.utils.json_to_sheet(routineRows, { header: EXAM_ROUTINE_HEADERS }),
-    'Routine'
+    'Exams'
   );
   XLSX.utils.book_append_sheet(
     wb,
@@ -363,7 +353,7 @@ export function downloadExamMultiSheetTemplate() {
     'BCS_Ban_01'
   );
 
-  downloadWorkbook(wb, 'Memorizer_Exam_Workbook_Template.xlsx');
+  downloadWorkbook(wb, 'Memorizer_Exam_Course_Template.xlsx');
 }
 
 export function downloadExamSingleSheetCsvTemplate() {

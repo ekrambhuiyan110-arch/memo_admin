@@ -22,7 +22,6 @@ import {
   downloadExamMultiSheetTemplate,
   downloadExamSingleSheetCsvTemplate,
   downloadQbTemplate,
-  EXAM_COURSES_HEADERS,
   EXAM_CSV_HEADERS,
   EXAM_QUESTIONS_HEADERS,
   EXAM_ROUTINE_HEADERS,
@@ -476,21 +475,36 @@ export function TemplatesGuideView({
             </div>
           </div>
 
+          <div className="rounded-lg border border-indigo-200/80 bg-indigo-50/40 p-3.5 text-xs leading-relaxed text-zinc-700 dark:border-indigo-900/50 dark:bg-indigo-950/25 dark:text-zinc-300">
+            <p className="font-semibold text-indigo-950 dark:text-indigo-200">
+              Single-File-Per-Exam-Course Structure
+            </p>
+            <ul className="mt-1 space-y-1">
+              <li>
+                • <span className="font-mono font-semibold">Sheet 1 (Exams):</span> শুধু এই এক্সাম ফাইলের সব পরীক্ষার তালিকা, সময়সূচি, মার্কিং এবং{' '}
+                <span className="font-mono">instruction</span> থাকবে (আলাদা <span className="font-mono">Courses</span> শিট লাগবে না)।
+              </li>
+              <li>
+                • <span className="font-semibold">Multiple Courses (Comma-separated):</span>{' '}
+                <span className="font-mono">CourseID</span> কলামে কমা দিয়ে একাধিক কোর্স লিখলে (যেমন{' '}
+                <span className="font-mono">bcs_47, bank_prep</span>) একটি পরীক্ষাই সব কোর্সের এক্সাম লিস্টে দেখাবে।
+              </li>
+              <li>
+                • <span className="font-mono font-semibold">Sheet 2+ (&lt;SheetName&gt;):</span> প্রতিটি পরীক্ষার প্রশ্নের শিট — নামের সাথে প্রথম শিটের{' '}
+                <span className="font-mono">SheetName</span> কলাম মিল থাকতে হবে।
+              </li>
+            </ul>
+          </div>
+
           <div className="space-y-2.5">
             <HeaderCopyStrip
-              label="Sheet 1 — Courses"
-              headers={EXAM_COURSES_HEADERS}
-              copiedKey={copiedKey}
-              onCopy={handleCopyHeaders}
-            />
-            <HeaderCopyStrip
-              label="Sheet 2 — Routine / Exams"
+              label="Sheet 1 — Exams (Routine, Multi-CourseID & Instruction)"
               headers={EXAM_ROUTINE_HEADERS}
               copiedKey={copiedKey}
               onCopy={handleCopyHeaders}
             />
             <HeaderCopyStrip
-              label="Sheet 3+ — Questions (<SheetName>)"
+              label="Sheet 2+ — Questions (<SheetName>)"
               headers={EXAM_QUESTIONS_HEADERS}
               copiedKey={copiedKey}
               onCopy={handleCopyHeaders}

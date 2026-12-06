@@ -192,6 +192,7 @@ export interface ParsedExamQuestion {
 export interface ExamControlItem {
   examId: string;
   courseId: string;
+  courseIds?: string[];
   title: string;
   subject: string;
   serialNumber: number;
@@ -207,6 +208,7 @@ export interface ExamControlItem {
   sheetName?: string;
   questionCount?: number;
   syllabus: string;
+  instruction?: string;
   isPublished: boolean;
   updatedBy?: string;
   updatedAt?: FirestoreDateValue;
@@ -409,6 +411,13 @@ export const DEFAULT_PAYMENT_CONFIG: PaymentConfig = {
     'নিচের নাম্বারে Send Money বা QR কোড স্ক্যান করে পেমেন্ট সম্পন্ন করুন। এরপর পেমেন্টের Transaction ID (TrxID) সাবমিট করে সাথে সাথে কোর্স আনলক করুন।',
 };
 
+export type PackageEnrollmentStatus =
+  | 'pending'
+  | 'approved'
+  | 'rejected'
+  | 'active'
+  | 'revoked';
+
 export interface PackageEnrollmentRecord {
   id: string;
   packageId: string;
@@ -416,6 +425,7 @@ export interface PackageEnrollmentRecord {
   priceText: string;
   userId: string;
   userEmail: string;
+  userEmailLower?: string;
   userName: string;
   transactionId: string;
   normalizedTransactionId: string;
@@ -423,12 +433,24 @@ export interface PackageEnrollmentRecord {
   senderPhone?: string;
   matchedAmount?: number;
   matchedFileName?: string;
+  note?: string;
   includedCourseIds: string[];
   includedQbIds: string[];
   includedExamCourseIds: string[];
   includedExamIds: string[];
   bundleItems: PackageBundleItem[];
-  status: 'active' | 'revoked';
+  unlockedCourseIds?: string[];
+  unlockedCourseKeys?: string[];
+  unlockedCourseDriveFileIds?: string[];
+  unlockedQbIds?: string[];
+  unlockedQbDriveFileIds?: string[];
+  unlockedExamCourseIds?: string[];
+  unlockedExamIds?: string[];
+  status: PackageEnrollmentStatus;
+  isActive?: boolean;
+  approvedBy?: string;
+  approvedAt?: number;
+  createdAt?: number;
   enrolledAt: number;
 }
 

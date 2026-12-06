@@ -111,6 +111,7 @@ const EMPTY_COURSE_FORM: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'> 
 const EMPTY_CONTROL_FORM: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
   examId: '',
   courseId: '',
+  courseIds: [],
   title: '',
   subject: 'General',
   serialNumber: 1,
@@ -125,6 +126,7 @@ const EMPTY_CONTROL_FORM: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
   sheetName: '',
   questionCount: 0,
   syllabus: '',
+  instruction: '',
   isPublished: true,
 };
 
@@ -187,6 +189,7 @@ export function ExamsHierarchyView({
     negativeMark: 0,
     sheetName: '',
     syllabus: '',
+    instruction: '',
     markArchive: false,
   });
 
@@ -233,6 +236,18 @@ export function ExamsHierarchyView({
     };
   }, [courses]);
 
+  const getExamCourseIdsList = (
+    ex: Pick<ExamControlItem, 'courseId' | 'courseIds'>
+  ): string[] => (ex.courseIds?.length ? ex.courseIds : ex.courseId ? [ex.courseId] : []);
+
+  const examBelongsToCourse = (
+    ex: Pick<ExamControlItem, 'courseId' | 'courseIds'>,
+    targetCourseId: string
+  ): boolean =>
+    getExamCourseIdsList(ex).some(
+      (cid) => cid === targetCourseId || resolveExamCourseId(cid) === targetCourseId
+    );
+
   const syncCourseExamCountsSafe = async (
     targetCourses: ExamCourseCatalogItem[],
     nextExams: ExamControlItem[],
@@ -253,7 +268,12 @@ export function ExamsHierarchyView({
     if (loading || !user?.email || courses.length === 0) return;
     const signature = [
       courses.map((c) => `${c.courseId}:${c.examCount ?? 'u'}`).join(','),
-      examControls.map((e) => `${e.examId}:${e.courseId}:${e.isPublished ? 1 : 0}`).join(','),
+      examControls
+        .map(
+          (e) =>
+            `${e.examId}:${e.courseIds?.join('+') || e.courseId}:${e.isPublished ? 1 : 0}`
+        )
+        .join(','),
     ].join('|');
     if (syncedCountsSignatureRef.current === signature) return;
     syncedCountsSignatureRef.current = signature;
@@ -280,14 +300,19 @@ export function ExamsHierarchyView({
         exam.title.toLowerCase().includes(q) ||
         exam.subject.toLowerCase().includes(q) ||
         exam.courseId.toLowerCase().includes(q) ||
+        (exam.courseIds || []).some((cid) => cid.toLowerCase().includes(q)) ||
+        (exam.instruction || '').toLowerCase().includes(q) ||
         exam.examId.toLowerCase().includes(q)
       );
     });
   }, [examControls, statusFilter, searchQuery]);
 
-  // Orphaned exams whose courseId does not match any course in examCourseCatalog
+  // Orphaned exams whose courseId(s) do not match any course in examCourseCatalog
   const orphanExams = useMemo(
-    () => filteredExams.filter((e) => !courseIdsSet.has(resolveExamCourseId(e.courseId))),
+    () =>
+      filteredExams.filter(
+        (e) => !getExamCourseIdsList(e).some((cid) => courseIdsSet.has(resolveExamCourseId(cid)))
+      ),
     [filteredExams, courseIdsSet, resolveExamCourseId]
   );
 
@@ -349,9 +374,7 @@ export function ExamsHierarchyView({
     setSavingCourse(true);
     try {
       const activeExamCount = examControls.filter(
-        (ex) =>
-          ex.isPublished !== false &&
-          (ex.courseId === sanitized || resolveExamCourseId(ex.courseId) === sanitized)
+        (ex) => ex.isPublished !== false && examBelongsToCourse(ex, sanitized)
       ).length;
       const { courseId: savedId, nextVersion } = await saveExamCourse(
         {
@@ -466,11 +489,12 @@ export function ExamsHierarchyView({
   const openAddControl = (defaultCourseId = '') => {
     setEditingExamId(null);
     const targetCourse = defaultCourseId || courses[0]?.courseId || '';
-    const countInCourse = examControls.filter((e) => e.courseId === targetCourse).length;
+    const countInCourse = examControls.filter((e) => examBelongsToCourse(e, targetCourse)).length;
     const today = getTodayDateString();
     setControlForm({
       ...EMPTY_CONTROL_FORM,
       courseId: targetCourse,
+      courseIds: targetCourse ? [targetCourse] : [],
       serialNumber: countInCourse + 1,
       runningDate: today,
       examDate: today,
@@ -482,9 +506,11 @@ export function ExamsHierarchyView({
   const openEditControl = (item: ExamControlItem) => {
     setEditingExamId(item.examId);
     const dateVal = normalizeIsoDate(item.runningDate || item.examDate);
+    const allCids = getExamCourseIdsList(item);
     setControlForm({
       examId: item.examId,
-      courseId: item.courseId,
+      courseId: allCids.join(', '),
+      courseIds: allCids,
       title: item.title,
       subject: item.subject || 'General',
       serialNumber: item.serialNumber,
@@ -499,6 +525,7 @@ export function ExamsHierarchyView({
       sheetName: item.sheetName ?? '',
       questionCount: item.questionCount ?? 0,
       syllabus: item.syllabus,
+      instruction: item.instruction ?? '',
       isPublished: item.isPublished,
     });
     setControlModalOpen(true);
@@ -508,7 +535,15 @@ export function ExamsHierarchyView({
     e.preventDefault();
     if (!user?.email || !user?.uid) return;
     const sanitizedExam = sanitizeDocId(controlForm.examId);
-    const sanitizedCourse = sanitizeDocId(controlForm.courseId);
+    const parsedCourseIds = Array.from(
+      new Set(
+        controlForm.courseId
+          .split(',')
+          .map((part) => sanitizeDocId(part.trim()))
+          .filter(Boolean)
+      )
+    );
+    const sanitizedCourse = parsedCourseIds[0] || '';
     if (!sanitizedExam || !controlForm.title.trim()) {
       showToast('Exam ID and title are required', 'error');
       return;
@@ -521,6 +556,9 @@ export function ExamsHierarchyView({
         await saveExamControl(
           {
             ...controlForm,
+            courseId: sanitizedCourse,
+            courseIds: parsedCourseIds,
+            instruction: controlForm.instruction?.trim() || undefined,
             runningDate: cleanDate,
             examDate: cleanDate,
           },
@@ -531,6 +569,7 @@ export function ExamsHierarchyView({
         ...controlForm,
         examId: savedId,
         courseId: sanitizedCourse,
+        courseIds: parsedCourseIds,
         title: controlForm.title.trim(),
         subject: controlForm.subject.trim() || 'General',
         status: savedStatus,
@@ -538,6 +577,7 @@ export function ExamsHierarchyView({
         runningDate: savedDate,
         examDate: savedDate,
         syllabus: controlForm.syllabus.trim(),
+        instruction: controlForm.instruction?.trim() || undefined,
         updatedBy: user.email,
       };
       const exists = examControls.some((c) => c.examId === savedId);
@@ -589,6 +629,7 @@ export function ExamsHierarchyView({
         const payload: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
           examId: item.examId,
           courseId: item.courseId,
+          courseIds: item.courseIds,
           title: item.title,
           subject: item.subject,
           serialNumber: item.serialNumber,
@@ -603,6 +644,7 @@ export function ExamsHierarchyView({
           sheetName: item.sheetName,
           questionCount: item.questionCount,
           syllabus: item.syllabus,
+          instruction: item.instruction,
           isPublished: item.isPublished,
         };
         const { nextVersion } = await saveExamControl(payload, user.email, user.uid);
@@ -646,6 +688,7 @@ export function ExamsHierarchyView({
       const payload: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
         examId: item.examId,
         courseId: item.courseId,
+        courseIds: item.courseIds,
         title: item.title,
         subject: item.subject,
         serialNumber: item.serialNumber,
@@ -660,6 +703,7 @@ export function ExamsHierarchyView({
         sheetName: item.sheetName,
         questionCount: item.questionCount,
         syllabus: item.syllabus,
+        instruction: item.instruction,
         isPublished: item.isPublished,
       };
       const { nextVersion } = await saveExamControl(payload, user.email, user.uid);
@@ -750,6 +794,7 @@ export function ExamsHierarchyView({
       negativeMark: item.negativeMark ?? 0,
       sheetName: item.sheetName ?? '',
       syllabus: item.syllabus,
+      instruction: item.instruction ?? '',
       markArchive: item.status === 'Archive' && (!cleanDate || getTodayDateString() <= cleanDate),
     });
   };
@@ -766,6 +811,7 @@ export function ExamsHierarchyView({
       const updatedInput: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
         examId: item.examId,
         courseId: item.courseId,
+        courseIds: item.courseIds,
         title: item.title,
         status: nextStatus,
         runningDate: cleanDate,
@@ -781,6 +827,7 @@ export function ExamsHierarchyView({
         sheetName: inlineDraft.sheetName.trim() || undefined,
         questionCount: item.questionCount,
         syllabus: inlineDraft.syllabus,
+        instruction: inlineDraft.instruction.trim() || undefined,
       };
       const { status: savedStatus, runningDate: savedDate, nextVersion } = await saveExamControl(
         updatedInput,
@@ -879,7 +926,7 @@ export function ExamsHierarchyView({
           );
           if (linkedCourses.length === 0) return true;
           const hasAnyLinkedExam = linkedCourses.some((lc) =>
-            examControls.some((ex) => resolveExamCourseId(ex.courseId) === lc.courseId)
+            examControls.some((ex) => examBelongsToCourse(ex, lc.courseId))
           );
           return !hasAnyLinkedExam;
         });
@@ -913,13 +960,20 @@ export function ExamsHierarchyView({
 
         const allKnownCourses = Array.from(mergedCoursesMap.values());
         parsed.exams.forEach((rawEx) => {
-          const resolvedCid =
-            resolveCourseIdMatch(rawEx.courseId, allKnownCourses) || rawEx.courseId;
+          const rawCourseIds = getExamCourseIdsList(rawEx);
+          const resolvedCourseIds = Array.from(
+            new Set(
+              rawCourseIds.map((cid) => resolveCourseIdMatch(cid, allKnownCourses) || cid)
+            )
+          );
+          const resolvedCid = resolvedCourseIds[0] || rawEx.courseId;
           let resolvedEid = rawEx.examId;
           const existingCollision = mergedExamsMap.get(resolvedEid);
           if (
             existingCollision &&
-            resolveCourseIdMatch(existingCollision.courseId, allKnownCourses) !== resolvedCid
+            !getExamCourseIdsList(existingCollision).some(
+              (cid) => (resolveCourseIdMatch(cid, allKnownCourses) || cid) === resolvedCid
+            )
           ) {
             const courseSlug = resolvedCid.replace(/^exam_course_/, '');
             const strippedEid = resolvedEid.replace(/^exam_/, '');
@@ -929,6 +983,7 @@ export function ExamsHierarchyView({
             ...rawEx,
             examId: resolvedEid,
             courseId: resolvedCid,
+            courseIds: resolvedCourseIds,
           };
           parsedExamsBatch.push(finalExam);
           mergedExamsMap.set(resolvedEid, { ...finalExam, updatedBy: user.email! });
@@ -942,9 +997,16 @@ export function ExamsHierarchyView({
         allMergedCourses.forEach((c) => countsByCourse.set(c.courseId, 0));
         allMergedExams.forEach((ex) => {
           if (ex.isPublished === false) return;
-          const resolvedCid =
-            resolveCourseIdMatch(ex.courseId, allMergedCourses) || ex.courseId;
-          countsByCourse.set(resolvedCid, (countsByCourse.get(resolvedCid) ?? 0) + 1);
+          const resolvedCids = Array.from(
+            new Set(
+              getExamCourseIdsList(ex).map(
+                (cid) => resolveCourseIdMatch(cid, allMergedCourses) || cid
+              )
+            )
+          );
+          resolvedCids.forEach((resolvedCid) => {
+            countsByCourse.set(resolvedCid, (countsByCourse.get(resolvedCid) ?? 0) + 1);
+          });
         });
 
         lastNextVersion = await importParsedExamWorkbook(
@@ -1126,8 +1188,14 @@ export function ExamsHierarchyView({
       allCourses.forEach((c) => countsByCourse.set(c.courseId, 0));
       allExams.forEach((ex) => {
         if (ex.isPublished === false) return;
-        const resolvedCid = resolveCourseIdMatch(ex.courseId, allCourses) || ex.courseId;
-        countsByCourse.set(resolvedCid, (countsByCourse.get(resolvedCid) ?? 0) + 1);
+        const resolvedCids = Array.from(
+          new Set(
+            getExamCourseIdsList(ex).map((cid) => resolveCourseIdMatch(cid, allCourses) || cid)
+          )
+        );
+        resolvedCids.forEach((resolvedCid) => {
+          countsByCourse.set(resolvedCid, (countsByCourse.get(resolvedCid) ?? 0) + 1);
+        });
       });
 
       const nextVersion = await importParsedExamWorkbook(
@@ -1199,11 +1267,23 @@ export function ExamsHierarchyView({
                       onClick={() => setAnalyticsTarget({ kind: 'exam', exam: item })}
                       className="min-w-0 text-left font-medium text-zinc-900 hover:text-indigo-600 dark:text-zinc-100 dark:hover:text-indigo-400"
                     >
-                      <span className="block truncate">{item.title}</span>
+                      <span className="block truncate">
+                        {item.title}
+                        {(item.courseIds?.length ?? 0) > 1 && (
+                          <span className="ml-1.5 rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                            {item.courseIds!.length} courses
+                          </span>
+                        )}
+                      </span>
                       <span className="block truncate font-mono text-[10px] font-normal text-zinc-500 dark:text-zinc-400">
                         {item.examId}
                         {item.syllabus ? ` · ${item.syllabus}` : ''}
                       </span>
+                      {item.instruction && (
+                        <span className="block truncate text-[10px] font-normal text-indigo-600 dark:text-indigo-400">
+                          Note: {item.instruction}
+                        </span>
+                      )}
                     </button>
                   </td>
                   <td
@@ -1479,7 +1559,7 @@ export function ExamsHierarchyView({
                               className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                             />
                           </div>
-                          <div className="sm:col-span-2">
+                          <div>
                             <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
                               Syllabus
                             </label>
@@ -1489,6 +1569,20 @@ export function ExamsHierarchyView({
                               onChange={(e) =>
                                 setInlineDraft((d) => ({ ...d, syllabus: e.target.value }))
                               }
+                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                              Instruction
+                            </label>
+                            <input
+                              type="text"
+                              value={inlineDraft.instruction}
+                              onChange={(e) =>
+                                setInlineDraft((d) => ({ ...d, instruction: e.target.value }))
+                              }
+                              placeholder="Exam notice / rule..."
                               className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                             />
                           </div>
@@ -1739,11 +1833,11 @@ export function ExamsHierarchyView({
       ) : (
         <div className="space-y-3.5">
           {courses.map((course) => {
-            const totalCourseExamsCount = examControls.filter(
-              (e) => resolveExamCourseId(e.courseId) === course.courseId
+            const totalCourseExamsCount = examControls.filter((e) =>
+              examBelongsToCourse(e, course.courseId)
             ).length;
-            const courseExams = filteredExams.filter(
-              (e) => resolveExamCourseId(e.courseId) === course.courseId
+            const courseExams = filteredExams.filter((e) =>
+              examBelongsToCourse(e, course.courseId)
             );
             const isCollapsed = collapsedCourses.has(course.courseId);
             const isBusy = busyId === course.courseId;
@@ -2393,13 +2487,14 @@ export function ExamsHierarchyView({
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
-                    Course Group ID
+                    Course Group ID(s) (comma-separated)
                   </label>
                   <input
                     type="text"
                     list="exam-group-ids"
                     value={controlForm.courseId}
                     onChange={(e) => setControlForm({ ...controlForm, courseId: e.target.value })}
+                    placeholder="e.g. bcs_47, bank_prep"
                     className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
                   <datalist id="exam-group-ids">
@@ -2594,6 +2689,19 @@ export function ExamsHierarchyView({
                   rows={2}
                   value={controlForm.syllabus}
                   onChange={(e) => setControlForm({ ...controlForm, syllabus: e.target.value })}
+                  className="mt-1 w-full rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                  Instruction (pre-exam notice / rules shown to students)
+                </label>
+                <textarea
+                  rows={2}
+                  value={controlForm.instruction || ''}
+                  onChange={(e) => setControlForm({ ...controlForm, instruction: e.target.value })}
+                  placeholder="e.g. প্রতিটি সঠিক উত্তরের জন্য ১ নম্বর, ভুল উত্তরে ০.২৫ কাটা যাবে..."
                   className="mt-1 w-full rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                 />
               </div>

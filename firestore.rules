@@ -215,16 +215,40 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
 
-    match /packageEnrollments/{enrollmentId} {
-      allow get: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
-      allow create, update: if (isSignedIn()
-        && request.resource.data.userId == request.auth.uid
-        && request.resource.data.userEmail is string
+    match /emailEntitlements/{emailLower} {
+      allow get: if isSignedIn()
         && request.auth.token.email is string
-        && request.resource.data.userEmail.lower() == request.auth.token.email.lower()
-        && isNotSuspended(request.auth.uid)) || isAdmin();
-      allow delete: if isAdmin();
+        && request.auth.token.email.lower() == emailLower;
+      allow list, create, update, delete: if isAdmin();
+    }
+
+    match /packageEnrollments/{enrollmentId} {
+      allow get, list: if isAdmin() || (
+        isSignedIn() && (
+          resource.data.userId == request.auth.uid
+          || (
+            request.auth.token.email is string
+            && (
+              resource.data.userEmailLower == request.auth.token.email.lower()
+              || (resource.data.userEmail is string && resource.data.userEmail.lower() == request.auth.token.email.lower())
+            )
+          )
+        )
+      );
+      allow create: if isAdmin() || (
+        isSignedIn()
+        && isNotSuspended(request.auth.uid)
+        && request.resource.data.status == 'pending'
+        && (
+          request.resource.data.userId == request.auth.uid
+          || (
+            request.auth.token.email is string
+            && request.resource.data.userEmailLower is string
+            && request.resource.data.userEmailLower == request.auth.token.email.lower()
+          )
+        )
+      );
+      allow update, delete: if isAdmin();
     }
 
     // Admin CollectionGroup Read Rules for Cross-User Analytics

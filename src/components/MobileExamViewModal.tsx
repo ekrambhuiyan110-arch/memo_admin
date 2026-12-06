@@ -75,11 +75,14 @@ export function MobileExamViewModal({
   const courseExams = useMemo(() => {
     if (!course) return [];
     return exams
-      .filter(
-        (e) =>
-          e.courseId === course.courseId ||
-          resolveCourseIdMatch(e.courseId, [course]) === course.courseId
-      )
+      .filter((e) => {
+        const cids = e.courseIds?.length ? e.courseIds : [e.courseId];
+        return cids.some(
+          (rawCid) =>
+            rawCid === course.courseId ||
+            resolveCourseIdMatch(rawCid, [course]) === course.courseId
+        );
+      })
       .sort((a, b) => a.serialNumber - b.serialNumber);
   }, [course, exams]);
 
@@ -343,6 +346,13 @@ export function MobileExamViewModal({
                   {Object.keys(answersByQid).length}/{questions.length}
                 </span>
               </div>
+
+              {selectedExam.instruction && (
+                <div className="rounded-lg border border-indigo-200/80 bg-indigo-50/70 px-3 py-2 text-[11px] leading-relaxed text-indigo-950 dark:border-indigo-900/60 dark:bg-indigo-950/35 dark:text-indigo-200">
+                  <span className="font-semibold">Instruction: </span>
+                  {selectedExam.instruction}
+                </div>
+              )}
 
               {questionsLoading && (
                 <div className="rounded-lg border border-zinc-200 bg-white py-10 text-center dark:border-zinc-800 dark:bg-zinc-900">
