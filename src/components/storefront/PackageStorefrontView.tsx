@@ -563,6 +563,8 @@ export function PackageStorefrontView({
             <button
               type="button"
               onClick={toggleTheme}
+              data-tip={theme === 'dark' ? 'Light Mode' : 'Dark Mode'}
+              data-tip-pos="bottom"
               className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
               aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
             >
@@ -575,7 +577,7 @@ export function PackageStorefrontView({
                   <p className="max-w-[140px] truncate text-[11px] font-medium text-zinc-900 dark:text-zinc-100">
                     {user.displayName || 'Student'}
                   </p>
-                  <p className="max-w-[140px] truncate font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                  <p className="max-w-[140px] truncate text-[10px] text-zinc-500 dark:text-zinc-400">
                     {user.email}
                   </p>
                 </div>
@@ -643,10 +645,11 @@ export function PackageStorefrontView({
             <button
               type="button"
               onClick={loadStorefrontData}
-              className="mt-3 inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              data-tip="Retry"
+              aria-label="Retry"
+              className="mt-3 inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              Retry
             </button>
           </div>
         ) : tab === 'enrollments' ? (
@@ -745,11 +748,11 @@ export function PackageStorefrontView({
                               {isApproved ? 'Approved' : isPending ? 'Pending Approval' : rec.status}
                             </span>
                           </div>
-                          <p className="mt-1 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                          <p className="mt-1 text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
                             TrxID: {rec.transactionId} · {rec.paymentMethod}
                             {rec.priceText ? ` · ${formatPriceDisplay(rec.priceText)}` : ''}
                           </p>
-                          <p className="mt-0.5 font-mono text-[10px] text-zinc-400 dark:text-zinc-500">
+                          <p className="mt-0.5 text-[10px] text-zinc-400 dark:text-zinc-500">
                             Gmail: {rec.userEmail}
                           </p>
                         </div>
@@ -809,10 +812,12 @@ export function PackageStorefrontView({
               <button
                 type="button"
                 onClick={handleBackToCatalog}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                data-tip="All Packages"
+                data-tip-pos="bottom"
+                aria-label="All Packages"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
               >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                All Packages
+                <ArrowLeft className="h-4 w-4" />
               </button>
 
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
@@ -1021,7 +1026,7 @@ export function PackageStorefrontView({
                         value={checkoutEmail}
                         onChange={(e) => setCheckoutEmail(e.target.value)}
                         placeholder="student@gmail.com"
-                        className="h-9 w-full rounded-md border border-zinc-200 bg-zinc-50 px-3 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                        className="h-9 w-full rounded-md border border-zinc-200 bg-zinc-50 px-3 text-xs text-zinc-900 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                       />
                     </div>
                   )}
@@ -1054,7 +1059,7 @@ export function PackageStorefrontView({
                               totalBundleCount > 0 ? (
                                 <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300">
                                   Synced Bundle Access:{' '}
-                                  <span className="font-mono font-semibold">
+                                  <span className="font-semibold tabular-nums">
                                     {totalCourseCount} Course{totalCourseCount === 1 ? '' : 's'} ·{' '}
                                     {totalQbCount} QB · {totalExamCount} Exam
                                     {totalExamCount === 1 ? '' : 's'}
@@ -1089,7 +1094,7 @@ export function PackageStorefrontView({
                                 <span className="text-[10px] uppercase tracking-wider text-zinc-500">
                                   Matched Transaction ID
                                 </span>
-                                <p className="font-mono font-semibold text-zinc-900 dark:text-zinc-100">
+                                <p className="font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
                                   {justVerified?.enrollment.transactionId ||
                                     selectedEnrollment?.transactionId}
                                 </p>
@@ -1098,7 +1103,7 @@ export function PackageStorefrontView({
                                 <span className="text-[10px] uppercase tracking-wider text-zinc-500">
                                   Bound Gmail
                                 </span>
-                                <p className="truncate font-mono text-zinc-800 dark:text-zinc-200">
+                                <p className="truncate text-zinc-800 dark:text-zinc-200">
                                   {justVerified?.enrollment.userEmail ||
                                     selectedEnrollment?.userEmail ||
                                     user?.email}
@@ -1121,14 +1126,17 @@ export function PackageStorefrontView({
                                   type="button"
                                   disabled={activatingFree}
                                   onClick={() => handleActivateFreePackage(selectedPackage)}
-                                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-3 text-xs font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-60 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950"
+                                  data-tip={
+                                    activatingFree
+                                      ? 'Re-syncing Bundle...'
+                                      : 'Re-sync Bundle Access to App'
+                                  }
+                                  aria-label="Re-sync Bundle Access to App"
+                                  className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 disabled:opacity-60 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950"
                                 >
                                   <RefreshCw
                                     className={`h-3.5 w-3.5 ${activatingFree ? 'animate-spin' : ''}`}
                                   />
-                                  {activatingFree
-                                    ? 'Re-syncing Bundle...'
-                                    : 'Re-sync Bundle Access to App'}
                                 </button>
                               )}
                               <button
@@ -1168,7 +1176,7 @@ export function PackageStorefrontView({
                           বিনামূল্যে অ্যাক্টিভ করুন (কোনো পেমেন্ট বা TrxID লাগবে না)
                         </h2>
                         <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-                          এটি একটি ফ্রি প্যাকেজ (<span className="font-mono">Free</span>)। নিচের বাটনে ক্লিক করে আপনার Gmail অ্যাকাউন্টে প্যাকেজটি অ্যাক্টিভ করুন—অ্যাপে গিয়ে সিঙ্ক করলেই এর কোর্স, প্রশ্নব্যাংক ও এক্সামগুলো আনলক হয়ে যাবে।
+                          এটি একটি ফ্রি প্যাকেজ (<span className="font-medium">Free</span>)। নিচের বাটনে ক্লিক করে আপনার Gmail অ্যাকাউন্টে প্যাকেজটি অ্যাক্টিভ করুন—অ্যাপে গিয়ে সিঙ্ক করলেই এর কোর্স, প্রশ্নব্যাংক ও এক্সামগুলো আনলক হয়ে যাবে।
                         </p>
 
                         {(verifyError || authError) && (
@@ -1242,7 +1250,7 @@ export function PackageStorefrontView({
                                         ({method.accountType})
                                       </span>
                                     </p>
-                                    <p className="mt-0.5 font-mono text-sm font-semibold tracking-tight tabular-nums text-indigo-600 dark:text-indigo-400">
+                                    <p className="mt-0.5 text-sm font-semibold tracking-tight tabular-nums text-indigo-600 dark:text-indigo-400">
                                       {method.number}
                                     </p>
                                     {method.note && (
@@ -1254,14 +1262,15 @@ export function PackageStorefrontView({
                                   <button
                                     type="button"
                                     onClick={() => handleCopyText(method.id, method.number)}
-                                    className="inline-flex h-8 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                                    data-tip={copiedKey === method.id ? 'Copied' : 'Copy Number'}
+                                    aria-label={copiedKey === method.id ? 'Copied' : 'Copy Number'}
+                                    className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
                                   >
                                     {copiedKey === method.id ? (
                                       <Check className="h-3.5 w-3.5 text-emerald-600" />
                                     ) : (
                                       <Copy className="h-3.5 w-3.5" />
                                     )}
-                                    Copy
                                   </button>
                                 </div>
                               ))
@@ -1310,7 +1319,7 @@ export function PackageStorefrontView({
                                 </h2>
                                 <p className="mt-1 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
                                   অ্যাডমিন আপনার পেমেন্ট ও Transaction ID ভেরিফাই করে Approve করলেই{' '}
-                                  <span className="font-mono font-semibold text-zinc-800 dark:text-zinc-200">
+                                  <span className="font-semibold text-zinc-800 dark:text-zinc-200">
                                     {activePending.userEmail}
                                   </span>{' '}
                                   অ্যাকাউন্টে অ্যাপের কোর্স, প্রশ্নব্যাংক ও এক্সামগুলো স্বয়ংক্রিয়ভাবে আনলক হয়ে যাবে।
@@ -1321,7 +1330,7 @@ export function PackageStorefrontView({
                                     <span className="text-[10px] uppercase tracking-wider text-zinc-500">
                                       Submitted TrxID
                                     </span>
-                                    <p className="font-mono font-semibold text-zinc-900 dark:text-zinc-100">
+                                    <p className="font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
                                       {activePending.transactionId}
                                     </p>
                                   </div>
@@ -1329,7 +1338,7 @@ export function PackageStorefrontView({
                                     <span className="text-[10px] uppercase tracking-wider text-zinc-500">
                                       Target Gmail
                                     </span>
-                                    <p className="truncate font-mono text-zinc-800 dark:text-zinc-200">
+                                    <p className="truncate text-zinc-800 dark:text-zinc-200">
                                       {activePending.userEmail}
                                     </p>
                                   </div>
@@ -1366,10 +1375,11 @@ export function PackageStorefrontView({
                                   <button
                                     type="button"
                                     onClick={loadStorefrontData}
-                                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
+                                    data-tip="Check Approval Status"
+                                    aria-label="Check Approval Status"
+                                    className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
                                   >
                                     <RefreshCw className="h-3.5 w-3.5" />
-                                    Check Approval Status
                                   </button>
                                   <button
                                     type="button"
@@ -1445,7 +1455,7 @@ export function PackageStorefrontView({
                               value={senderPhone}
                               onChange={(e) => setSenderPhone(e.target.value)}
                               placeholder="01XXXXXXXXX"
-                              className="h-9 w-full rounded-md border border-zinc-200 bg-white px-3 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                              className="h-9 w-full rounded-md border border-zinc-200 bg-white px-3 text-xs tabular-nums text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
                             />
                           </div>
                         </div>
@@ -1460,7 +1470,7 @@ export function PackageStorefrontView({
                             value={transactionId}
                             onChange={(e) => setTransactionId(e.target.value)}
                             placeholder="e.g. BL94K7P2MX"
-                            className="h-10 w-full rounded-md border border-zinc-200 bg-white px-3 font-mono text-sm font-medium uppercase tracking-wide text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                            className="h-10 w-full rounded-md border border-zinc-200 bg-white px-3 text-sm font-medium uppercase tracking-wide tabular-nums text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
                           />
                         </div>
 

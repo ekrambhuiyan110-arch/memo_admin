@@ -180,14 +180,6 @@ export function LeaderboardsView({
               Course Leaderboard
             </button>
           </div>
-
-          {activeDocId && (
-            <p className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
-              {mode === 'exam'
-                ? `examLeaderboards/${activeDocId}/entries`
-                : `examCourseLeaderboards/${activeDocId}/entries`}
-            </p>
-          )}
         </div>
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -232,14 +224,15 @@ export function LeaderboardsView({
                 placeholder={
                   mode === 'exam' ? 'e.g. bcs47/exam-01' : 'e.g. bcs_47_preliminary'
                 }
-                className="h-8 flex-1 rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                className="h-8 flex-1 rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
               />
               <button
                 type="submit"
-                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700 whitespace-nowrap"
+                aria-label="Load Leaderboard"
+                data-tip="Load Leaderboard"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-indigo-600 text-white hover:bg-indigo-700"
               >
                 <Search className="h-3.5 w-3.5" />
-                Load
               </button>
             </div>
           </form>
@@ -263,7 +256,7 @@ export function LeaderboardsView({
         ) : mode === 'exam' ? (
           examEntries.length === 0 ? (
             <div className="p-8 text-center text-xs text-zinc-500 dark:text-zinc-400">
-              No entries in <span className="font-mono">{activeDocId}</span>.
+              No entries in {activeDocId}.
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -288,22 +281,22 @@ export function LeaderboardsView({
                         <p className="font-medium text-zinc-900 dark:text-zinc-100">
                           {entry.participantName}
                         </p>
-                        <p className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                        <p className="text-[10px] text-zinc-500 dark:text-zinc-400">
                           {entry.userId}
                         </p>
                       </td>
                       <td
-                        className={`${EXCEL_TD} text-right font-mono font-semibold text-zinc-900 tabular-nums whitespace-nowrap dark:text-zinc-100`}
+                        className={`${EXCEL_TD} text-right font-semibold text-zinc-900 tabular-nums whitespace-nowrap dark:text-zinc-100`}
                       >
                         {entry.obtainedMarks} / {entry.totalMarks}
                       </td>
                       <td
-                        className={`${EXCEL_TD} text-right font-mono text-zinc-600 tabular-nums whitespace-nowrap dark:text-zinc-400`}
+                        className={`${EXCEL_TD} text-right text-zinc-600 tabular-nums whitespace-nowrap dark:text-zinc-400`}
                       >
                         {entry.correctCount} / {entry.wrongCount} / {entry.skippedCount}
                       </td>
                       <td
-                        className={`${EXCEL_TD} text-right font-mono text-zinc-600 tabular-nums whitespace-nowrap dark:text-zinc-400`}
+                        className={`${EXCEL_TD} text-right text-zinc-600 tabular-nums whitespace-nowrap dark:text-zinc-400`}
                       >
                         {formatDuration(entry.durationSecondsUsed)}
                       </td>
@@ -314,7 +307,7 @@ export function LeaderboardsView({
                         />
                       </td>
                       <td
-                        className={`${EXCEL_TD} text-right font-mono text-[11px] text-zinc-500 tabular-nums whitespace-nowrap dark:text-zinc-400`}
+                        className={`${EXCEL_TD} text-right text-[11px] text-zinc-500 tabular-nums whitespace-nowrap dark:text-zinc-400`}
                       >
                         {formatDateTime(entry.attemptedAt)}
                       </td>
@@ -328,7 +321,7 @@ export function LeaderboardsView({
                             })
                           }
                           className="inline-flex h-6 w-6 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-500 dark:hover:bg-red-950/50 dark:hover:text-red-400"
-                          title="Delete entry"
+                          data-tip="Delete Entry"
                           aria-label={`Delete entry for ${entry.participantName}`}
                         >
                           <Trash2 className="h-3 w-3" />
@@ -342,7 +335,7 @@ export function LeaderboardsView({
           )
         ) : courseEntries.length === 0 ? (
           <div className="p-8 text-center text-xs text-zinc-500 dark:text-zinc-400">
-            No entries in <span className="font-mono">{activeDocId}</span>.
+            No entries in {activeDocId}.
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -367,32 +360,32 @@ export function LeaderboardsView({
                       <p className="font-medium text-zinc-900 dark:text-zinc-100">
                         {entry.participantName}
                       </p>
-                      <p className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                      <p className="text-[10px] text-zinc-500 dark:text-zinc-400">
                         {entry.userId}
                       </p>
                     </td>
                     <td
-                      className={`${EXCEL_TD} text-right font-mono font-semibold text-zinc-900 tabular-nums whitespace-nowrap dark:text-zinc-100`}
+                      className={`${EXCEL_TD} text-right font-semibold text-zinc-900 tabular-nums whitespace-nowrap dark:text-zinc-100`}
                     >
                       {entry.totalObtainedMarks} / {entry.totalPossibleMarks}
                     </td>
                     <td
-                      className={`${EXCEL_TD} text-right font-mono text-zinc-700 tabular-nums dark:text-zinc-300`}
+                      className={`${EXCEL_TD} text-right text-zinc-700 tabular-nums dark:text-zinc-300`}
                     >
                       {entry.examsParticipated}
                     </td>
                     <td
-                      className={`${EXCEL_TD} text-right font-mono text-zinc-700 tabular-nums dark:text-zinc-300`}
+                      className={`${EXCEL_TD} text-right text-zinc-700 tabular-nums dark:text-zinc-300`}
                     >
                       {entry.avgAccuracyPercent.toFixed(1)}%
                     </td>
                     <td
-                      className={`${EXCEL_TD} text-right font-mono text-zinc-600 tabular-nums whitespace-nowrap dark:text-zinc-400`}
+                      className={`${EXCEL_TD} text-right text-zinc-600 tabular-nums whitespace-nowrap dark:text-zinc-400`}
                     >
                       {formatDuration(entry.totalDurationSeconds)}
                     </td>
                     <td
-                      className={`${EXCEL_TD} text-right font-mono text-[11px] text-zinc-500 tabular-nums whitespace-nowrap dark:text-zinc-400`}
+                      className={`${EXCEL_TD} text-right text-[11px] text-zinc-500 tabular-nums whitespace-nowrap dark:text-zinc-400`}
                     >
                       {formatDateTime(entry.updatedAt)}
                     </td>
@@ -406,7 +399,7 @@ export function LeaderboardsView({
                           })
                         }
                         className="inline-flex h-6 w-6 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-500 dark:hover:bg-red-950/50 dark:hover:text-red-400"
-                        title="Delete entry"
+                        data-tip="Delete Entry"
                         aria-label={`Delete entry for ${entry.participantName}`}
                       >
                         <Trash2 className="h-3 w-3" />

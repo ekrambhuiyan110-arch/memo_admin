@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  ArrowRight,
   BookMarked,
   BookOpen,
   CalendarClock,
@@ -12,6 +13,7 @@ import {
   FolderKanban,
   HelpCircle,
   ListChecks,
+  Package,
   ShieldCheck,
 } from 'lucide-react';
 import { useToast } from '../../contexts/ToastContext';
@@ -167,7 +169,7 @@ function SpecTable({ rows }: { rows: ColumnSpecRow[] }) {
               <tr key={row.column} className={`${EXCEL_TR} align-top`}>
                 <td className={EXCEL_TD_INDEX}>{idx + 1}</td>
                 <td
-                  className={`${EXCEL_TD} font-mono font-semibold text-zinc-900 whitespace-nowrap dark:text-zinc-100`}
+                  className={`${EXCEL_TD} font-semibold text-zinc-900 whitespace-nowrap dark:text-zinc-100`}
                 >
                   {row.column}
                 </td>
@@ -186,7 +188,7 @@ function SpecTable({ rows }: { rows: ColumnSpecRow[] }) {
                   {row.rule}
                 </td>
                 <td
-                  className={`${EXCEL_TD} font-mono text-[11px] text-zinc-500 dark:text-zinc-400`}
+                  className={`${EXCEL_TD} text-[11px] text-zinc-500 dark:text-zinc-400`}
                 >
                   {row.example}
                 </td>
@@ -218,22 +220,18 @@ function HeaderCopyStrip({
         <button
           type="button"
           onClick={() => onCopy(label, headers)}
-          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-xs font-medium text-zinc-700 transition-colors hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:bg-indigo-950/40 dark:hover:text-indigo-300"
+          data-tip={isCopied ? 'Copied' : 'Copy Column Headers'}
+          aria-label={isCopied ? 'Copied' : 'Copy Column Headers'}
+          className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-zinc-200 bg-zinc-50 text-zinc-700 transition-colors hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:bg-indigo-950/40 dark:hover:text-indigo-300"
         >
           {isCopied ? (
-            <>
-              <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-              Copied Tab-Separated
-            </>
+            <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
           ) : (
-            <>
-              <Copy className="h-3.5 w-3.5" />
-              Copy Column Headers
-            </>
+            <Copy className="h-3.5 w-3.5" />
           )}
         </button>
       </div>
-      <div className="mt-2 overflow-x-auto rounded-md border border-zinc-200 bg-zinc-50 px-3 py-1.5 font-mono text-[11px] text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300">
+      <div className="mt-2 overflow-x-auto rounded-md border border-zinc-200 bg-zinc-50 px-3 py-1.5 text-[11px] text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300">
         {headers.join('  |  ')}
       </div>
     </div>
@@ -278,7 +276,7 @@ export function TemplatesGuideView({
       <div className="flex flex-col gap-2.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800 dark:bg-zinc-900">
         <div className="min-w-0">
           <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">{title}</p>
-          <p className="mt-0.5 truncate font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+          <p className="mt-0.5 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
             {url || 'Not configured yet — set URL in Drive Sources'}
           </p>
         </div>
@@ -288,18 +286,21 @@ export function TemplatesGuideView({
               href={url}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
+              data-tip="Open Drive Folder"
+              aria-label="Open Drive Folder"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
             >
-              Open Drive Folder
-              <ExternalLink className="h-3 w-3" />
+              <ExternalLink className="h-3.5 w-3.5" />
             </a>
           )}
           <button
             type="button"
             onClick={() => onNavigate(targetSection)}
-            className="inline-flex h-7 items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100 whitespace-nowrap dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
+            data-tip={`Go to ${sectionLabel}`}
+            aria-label={`Go to ${sectionLabel}`}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
           >
-            Go to {sectionLabel}
+            <ArrowRight className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>
@@ -310,17 +311,19 @@ export function TemplatesGuideView({
     <div className="space-y-3.5">
       {/* Header & Tabs */}
       <div className="rounded-lg border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-900">
-        <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex items-center justify-between gap-2.5">
           <h2 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
             Templates &amp; Column Specs
           </h2>
           <button
             type="button"
             onClick={() => onNavigate('sources')}
-            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            data-tip="Drive Sources"
+            data-tip-pos="bottom"
+            aria-label="Drive Sources"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
-            <FolderKanban className="h-3.5 w-3.5" />
-            Drive Sources
+            <FolderKanban className="h-4 w-4" />
           </button>
         </div>
 
@@ -361,7 +364,7 @@ export function TemplatesGuideView({
             'Courses'
           )}
 
-          <div className="flex flex-col gap-2.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="flex items-center justify-between gap-2.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 dark:border-zinc-800 dark:bg-zinc-900">
             <h3 className="font-display text-xs font-semibold text-zinc-900 dark:text-zinc-100">
               Course Template
             </h3>
@@ -369,18 +372,20 @@ export function TemplatesGuideView({
               <button
                 type="button"
                 onClick={() => downloadCourseTemplate('xlsx')}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700 whitespace-nowrap"
+                data-tip="Download .xlsx"
+                aria-label="Download .xlsx"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-indigo-600 text-white hover:bg-indigo-700"
               >
-                <Download className="h-3.5 w-3.5" />
-                Download .xlsx
+                <FileSpreadsheet className="h-4 w-4" />
               </button>
               <button
                 type="button"
                 onClick={() => downloadCourseTemplate('csv')}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                data-tip="Download .csv"
+                aria-label="Download .csv"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
               >
-                <Download className="h-3.5 w-3.5" />
-                Download .csv
+                <Download className="h-4 w-4" />
               </button>
             </div>
           </div>
@@ -406,7 +411,7 @@ export function TemplatesGuideView({
             'Question Bank'
           )}
 
-          <div className="flex flex-col gap-2.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="flex items-center justify-between gap-2.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 dark:border-zinc-800 dark:bg-zinc-900">
             <h3 className="font-display text-xs font-semibold text-zinc-900 dark:text-zinc-100">
               Question Bank Template
             </h3>
@@ -414,18 +419,20 @@ export function TemplatesGuideView({
               <button
                 type="button"
                 onClick={() => downloadQbTemplate('xlsx')}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700 whitespace-nowrap"
+                data-tip="Download .xlsx"
+                aria-label="Download .xlsx"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-indigo-600 text-white hover:bg-indigo-700"
               >
-                <Download className="h-3.5 w-3.5" />
-                Download .xlsx
+                <FileSpreadsheet className="h-4 w-4" />
               </button>
               <button
                 type="button"
                 onClick={() => downloadQbTemplate('csv')}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                data-tip="Download .csv"
+                aria-label="Download .csv"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
               >
-                <Download className="h-3.5 w-3.5" />
-                Download .csv
+                <Download className="h-4 w-4" />
               </button>
             </div>
           </div>
@@ -451,7 +458,7 @@ export function TemplatesGuideView({
             'Exams'
           )}
 
-          <div className="flex flex-col gap-2.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="flex items-center justify-between gap-2.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 dark:border-zinc-800 dark:bg-zinc-900">
             <h3 className="font-display text-xs font-semibold text-zinc-900 dark:text-zinc-100">
               Exam Workbook Template
             </h3>
@@ -459,18 +466,20 @@ export function TemplatesGuideView({
               <button
                 type="button"
                 onClick={downloadExamMultiSheetTemplate}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700 whitespace-nowrap"
+                data-tip="Download Multi-Sheet .xlsx"
+                aria-label="Download Multi-Sheet .xlsx"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-indigo-600 text-white hover:bg-indigo-700"
               >
-                <FileSpreadsheet className="h-3.5 w-3.5" />
-                Download Multi-Sheet .xlsx
+                <FileSpreadsheet className="h-4 w-4" />
               </button>
               <button
                 type="button"
                 onClick={downloadExamSingleSheetCsvTemplate}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                data-tip="Download .csv"
+                aria-label="Download .csv"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
               >
-                <Download className="h-3.5 w-3.5" />
-                Download .csv
+                <Download className="h-4 w-4" />
               </button>
             </div>
           </div>
@@ -481,17 +490,17 @@ export function TemplatesGuideView({
             </p>
             <ul className="mt-1 space-y-1">
               <li>
-                • <span className="font-mono font-semibold">Sheet 1 (Exams):</span> শুধু এই এক্সাম ফাইলের সব পরীক্ষার তালিকা, সময়সূচি, মার্কিং এবং{' '}
-                <span className="font-mono">instruction</span> থাকবে (আলাদা <span className="font-mono">Courses</span> শিট লাগবে না)।
+                • <span className="font-semibold">Sheet 1 (Exams):</span> শুধু এই এক্সাম ফাইলের সব পরীক্ষার তালিকা, সময়সূচি, মার্কিং এবং{' '}
+                <span>instruction</span> থাকবে (আলাদা <span>Courses</span> শিট লাগবে না)।
               </li>
               <li>
                 • <span className="font-semibold">Multiple Courses (Comma-separated):</span>{' '}
-                <span className="font-mono">CourseID</span> কলামে কমা দিয়ে একাধিক কোর্স লিখলে (যেমন{' '}
-                <span className="font-mono">bcs_47, bank_prep</span>) একটি পরীক্ষাই সব কোর্সের এক্সাম লিস্টে দেখাবে।
+                <span>CourseID</span> কলামে কমা দিয়ে একাধিক কোর্স লিখলে (যেমন{' '}
+                <span>bcs_47, bank_prep</span>) একটি পরীক্ষাই সব কোর্সের এক্সাম লিস্টে দেখাবে।
               </li>
               <li>
-                • <span className="font-mono font-semibold">Sheet 2+ (&lt;SheetName&gt;):</span> প্রতিটি পরীক্ষার প্রশ্নের শিট — নামের সাথে প্রথম শিটের{' '}
-                <span className="font-mono">SheetName</span> কলাম মিল থাকতে হবে।
+                • <span className="font-semibold">Sheet 2+ (&lt;SheetName&gt;):</span> প্রতিটি পরীক্ষার প্রশ্নের শিট — নামের সাথে প্রথম শিটের{' '}
+                <span>SheetName</span> কলাম মিল থাকতে হবে।
               </li>
             </ul>
           </div>
@@ -535,7 +544,7 @@ export function TemplatesGuideView({
                     >
                       Upcoming
                     </td>
-                    <td className={`${EXCEL_TD} font-mono text-zinc-700 dark:text-zinc-300`}>
+                    <td className={`${EXCEL_TD} text-zinc-700 dark:text-zinc-300`}>
                       Today &lt; RunningDate
                     </td>
                   </tr>
@@ -546,7 +555,7 @@ export function TemplatesGuideView({
                     >
                       Running
                     </td>
-                    <td className={`${EXCEL_TD} font-mono text-zinc-700 dark:text-zinc-300`}>
+                    <td className={`${EXCEL_TD} text-zinc-700 dark:text-zinc-300`}>
                       Today === RunningDate
                     </td>
                   </tr>
@@ -557,7 +566,7 @@ export function TemplatesGuideView({
                     >
                       Archive
                     </td>
-                    <td className={`${EXCEL_TD} font-mono text-zinc-700 dark:text-zinc-300`}>
+                    <td className={`${EXCEL_TD} text-zinc-700 dark:text-zinc-300`}>
                       Today &gt; RunningDate or manual Archive
                     </td>
                   </tr>
@@ -578,7 +587,7 @@ export function TemplatesGuideView({
             'Books'
           )}
 
-          <div className="flex flex-col gap-2.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="flex items-center justify-between gap-2.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 dark:border-zinc-800 dark:bg-zinc-900">
             <h3 className="font-display text-xs font-semibold text-zinc-900 dark:text-zinc-100">
               E-Book Starter Templates
             </h3>
@@ -586,18 +595,20 @@ export function TemplatesGuideView({
               <button
                 type="button"
                 onClick={() => downloadBookStarterTemplate('html')}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700 whitespace-nowrap"
+                data-tip="Download .html"
+                aria-label="Download .html"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-indigo-600 text-white hover:bg-indigo-700"
               >
-                <FileCode2 className="h-3.5 w-3.5" />
-                Download .html
+                <FileCode2 className="h-4 w-4" />
               </button>
               <button
                 type="button"
                 onClick={() => downloadBookStarterTemplate('md')}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                data-tip="Download .md"
+                aria-label="Download .md"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
               >
-                <Download className="h-3.5 w-3.5" />
-                Download .md
+                <Download className="h-4 w-4" />
               </button>
             </div>
           </div>
@@ -620,7 +631,7 @@ export function TemplatesGuideView({
                     >
                       Formats
                     </td>
-                    <td className={`${EXCEL_TD} font-mono text-zinc-700 dark:text-zinc-300`}>
+                    <td className={`${EXCEL_TD} text-zinc-700 dark:text-zinc-300`}>
                       .pdf, .docx, Google Docs, .html, .md, .txt
                     </td>
                   </tr>
@@ -681,9 +692,11 @@ export function TemplatesGuideView({
                     <button
                       type="button"
                       onClick={() => onNavigate('sources')}
-                      className="rounded border border-zinc-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                      data-tip="Drive Sources"
+                      aria-label="Drive Sources"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
                     >
-                      Drive Sources
+                      <FolderKanban className="h-3.5 w-3.5" />
                     </button>
                   </td>
                 </tr>
@@ -702,23 +715,29 @@ export function TemplatesGuideView({
                       <button
                         type="button"
                         onClick={() => onNavigate('courses_catalog')}
-                        className="rounded border border-zinc-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                        data-tip="Courses"
+                        aria-label="Courses"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
                       >
-                        Courses
+                        <BookOpen className="h-3.5 w-3.5" />
                       </button>
                       <button
                         type="button"
                         onClick={() => onNavigate('qb_catalog')}
-                        className="rounded border border-zinc-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                        data-tip="Question Bank"
+                        aria-label="Question Bank"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
                       >
-                        QB
+                        <HelpCircle className="h-3.5 w-3.5" />
                       </button>
                       <button
                         type="button"
                         onClick={() => onNavigate('books_catalog')}
-                        className="rounded border border-zinc-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                        data-tip="Books"
+                        aria-label="Books"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
                       >
-                        Books
+                        <BookMarked className="h-3.5 w-3.5" />
                       </button>
                     </div>
                   </td>
@@ -737,9 +756,11 @@ export function TemplatesGuideView({
                     <button
                       type="button"
                       onClick={() => onNavigate('exams')}
-                      className="rounded border border-zinc-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                      data-tip="Exams"
+                      aria-label="Exams"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
                     >
-                      Exams
+                      <CalendarClock className="h-3.5 w-3.5" />
                     </button>
                   </td>
                 </tr>
@@ -750,7 +771,7 @@ export function TemplatesGuideView({
                   >
                     Catalog Sync
                   </td>
-                  <td className={`${EXCEL_TD} font-mono text-zinc-600 tabular-nums dark:text-zinc-400`}>
+                  <td className={`${EXCEL_TD} text-zinc-600 tabular-nums dark:text-zinc-400`}>
                     Catalog v{sources.catalogVersion}
                   </td>
                   <td className={`${EXCEL_TD} text-right text-zinc-400 dark:text-zinc-500`}>
@@ -774,7 +795,7 @@ export function TemplatesGuideView({
                   Admin Guidelines — Content, eBook Linking &amp; Packages
                 </h3>
               </div>
-              <span className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+              <span className="text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
                 Catalog v{sources.catalogVersion}
               </span>
             </div>
@@ -785,24 +806,28 @@ export function TemplatesGuideView({
                   1. Question Bank ↔ eBook Linking
                 </h4>
                 <p className="mt-1 text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
-                  যেকোনো Question Bank (<span className="font-mono">type == &quot;qb&quot;</span>) এডিট করার সময়{' '}
+                  যেকোনো Question Bank (<span className="font-medium">type == &quot;qb&quot;</span>) এডিট করার সময়{' '}
                   <span className="font-semibold">Linked eBooks</span> থেকে অ্যাক্টিভ বইগুলো সিলেক্ট করুন। ফাইলের নামের ভেতরে আর{' '}
-                  <span className="font-mono">id-</span> লেখা বা আলাদা কোনো কোড যোগ করার প্রয়োজন নেই — সেভ করলেই অ্যাপে সরাসরি প্রশ্নব্যাংকের সাথে সংশ্লিষ্ট বইগুলো লিঙ্কড দেখাবে।
+                  <span className="font-medium">id-</span> লেখা বা আলাদা কোনো কোড যোগ করার প্রয়োজন নেই — সেভ করলেই অ্যাপে সরাসরি প্রশ্নব্যাংকের সাথে সংশ্লিষ্ট বইগুলো লিঙ্কড দেখাবে।
                 </p>
-                <div className="mt-2.5 flex flex-wrap gap-2">
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
                   <button
                     type="button"
                     onClick={() => onNavigate('qb_catalog')}
-                    className="inline-flex h-7 items-center rounded border border-indigo-200 bg-white px-2.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-300"
+                    data-tip="Open Question Bank"
+                    aria-label="Open Question Bank"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded border border-indigo-200 bg-white text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-300"
                   >
-                    Open Question Bank
+                    <HelpCircle className="h-3.5 w-3.5" />
                   </button>
                   <button
                     type="button"
                     onClick={() => onNavigate('books_catalog')}
-                    className="inline-flex h-7 items-center rounded border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                    data-tip="Open Books"
+                    aria-label="Open Books"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
                   >
-                    Open Books
+                    <BookMarked className="h-3.5 w-3.5" />
                   </button>
                 </div>
               </div>
@@ -812,16 +837,18 @@ export function TemplatesGuideView({
                   2. Free &amp; Paid Package Visibility
                 </h4>
                 <p className="mt-1 text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
-                  অন্তত একটি ফ্রি প্যাকেজ (<span className="font-mono">priceText: &quot;Free&quot;</span> বা{' '}
-                  <span className="font-mono">&quot;0&quot;</span>) <span className="font-semibold">Active</span> রাখুন এবং সেখানে নতুন ইউজারদের জন্য কোন কোন কোর্স, QB ও এক্সাম ফ্রি থাকবে তা সিলেক্ট করুন। ফ্রি প্যাকেজে সিলেক্ট করা কনটেন্টের বাইরের সব প্রিমিয়াম কনটেন্ট পেইড প্যাকেজগুলোতে রাখলে নতুন ও প্রিমিয়াম উভয় ইউজার অ্যাপে পরিষ্কারভাবে নিজেদের কনটেন্ট আলাদা দেখতে পাবে।
+                  অন্তত একটি ফ্রি প্যাকেজ (<span className="font-medium">priceText: &quot;Free&quot;</span> বা{' '}
+                  <span className="font-medium">&quot;0&quot;</span>) <span className="font-semibold">Active</span> রাখুন এবং সেখানে নতুন ইউজারদের জন্য কোন কোন কোর্স, QB ও এক্সাম ফ্রি থাকবে তা সিলেক্ট করুন। ফ্রি প্যাকেজে সিলেক্ট করা কনটেন্টের বাইরের সব প্রিমিয়াম কনটেন্ট পেইড প্যাকেজগুলোতে রাখলে নতুন ও প্রিমিয়াম উভয় ইউজার অ্যাপে পরিষ্কারভাবে নিজেদের কনটেন্ট আলাদা দেখতে পাবে।
                 </p>
-                <div className="mt-2.5 flex flex-wrap gap-2">
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
                   <button
                     type="button"
                     onClick={() => onNavigate('packages')}
-                    className="inline-flex h-7 items-center rounded border border-emerald-200 bg-white px-2.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-zinc-900 dark:text-emerald-300"
+                    data-tip="Manage Packages"
+                    aria-label="Manage Packages"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded border border-emerald-200 bg-white text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-zinc-900 dark:text-emerald-300"
                   >
-                    Manage Packages
+                    <Package className="h-3.5 w-3.5" />
                   </button>
                 </div>
               </div>
@@ -831,23 +858,27 @@ export function TemplatesGuideView({
                   3. Exam Count &amp; Package Breakdown
                 </h4>
                 <p className="mt-1 text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
-                  প্রতিটি Exam Course-এর মোট পরীক্ষার সংখ্যা (<span className="font-mono">examCount</span>) অটো-সেভ রাখা হয়েছে যাতে প্যাকেজ কার্ডে কয়টি কোর্স, কয়টি QB ও মোট কয়টি এক্সাম আছে তা নিখুঁতভাবে দেখায় (যেমন{' '}
-                  <span className="font-mono font-semibold">17 Exams</span>)।
+                  প্রতিটি Exam Course-এর মোট পরীক্ষার সংখ্যা (<span className="font-medium">examCount</span>) অটো-সেভ রাখা হয়েছে যাতে প্যাকেজ কার্ডে কয়টি কোর্স, কয়টি QB ও মোট কয়টি এক্সাম আছে তা নিখুঁতভাবে দেখায় (যেমন{' '}
+                  <span className="font-semibold tabular-nums">17 Exams</span>)।
                 </p>
-                <div className="mt-2.5 flex flex-wrap gap-2">
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
                   <button
                     type="button"
                     onClick={() => onNavigate('exams')}
-                    className="inline-flex h-7 items-center rounded border border-amber-200 bg-white px-2.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-zinc-900 dark:text-amber-300"
+                    data-tip="Open Exams"
+                    aria-label="Open Exams"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded border border-amber-200 bg-white text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-zinc-900 dark:text-amber-300"
                   >
-                    Open Exams
+                    <CalendarClock className="h-3.5 w-3.5" />
                   </button>
                   <button
                     type="button"
                     onClick={() => onNavigate('settings')}
-                    className="inline-flex h-7 items-center rounded border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                    data-tip="View Security Rules"
+                    aria-label="View Security Rules"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
                   >
-                    View Security Rules
+                    <ShieldCheck className="h-3.5 w-3.5" />
                   </button>
                 </div>
               </div>

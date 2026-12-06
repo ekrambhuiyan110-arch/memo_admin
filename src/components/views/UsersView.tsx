@@ -336,7 +336,7 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
                           <p className="truncate font-medium text-zinc-900 dark:text-zinc-100">
                             {u.displayName || 'Unnamed User'}
                           </p>
-                          <p className="truncate font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                          <p className="truncate text-[10px] text-zinc-500 dark:text-zinc-400">
                             {u.email || u.phoneNumber || u.uid}
                           </p>
                         </div>
@@ -359,7 +359,7 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
                         </div>
                       </td>
                       <td
-                        className={`${EXCEL_TD} text-right font-mono text-zinc-700 tabular-nums whitespace-nowrap dark:text-zinc-300`}
+                        className={`${EXCEL_TD} text-right text-zinc-700 tabular-nums whitespace-nowrap dark:text-zinc-300`}
                       >
                         {u.dailyWordGoal}/d
                       </td>
@@ -369,7 +369,7 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
                         </span>
                       </td>
                       <td
-                        className={`${EXCEL_TD} text-right font-mono text-[11px] text-zinc-500 tabular-nums whitespace-nowrap dark:text-zinc-400`}
+                        className={`${EXCEL_TD} text-right text-[11px] text-zinc-500 tabular-nums whitespace-nowrap dark:text-zinc-400`}
                       >
                         {formatRelativeTime(u.lastActiveAt)}
                       </td>
@@ -379,22 +379,18 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
                             type="button"
                             disabled={busy || isProtectedAdmin}
                             onClick={() => handleToggleSuspend(u)}
-                            className={`inline-flex h-6 items-center gap-1 rounded border px-2 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-35 whitespace-nowrap ${
+                            aria-label={u.isSuspended ? 'Activate User' : 'Suspend User'}
+                            data-tip={u.isSuspended ? 'Activate User' : 'Suspend User'}
+                            className={`inline-flex h-6 w-6 items-center justify-center rounded border disabled:cursor-not-allowed disabled:opacity-35 ${
                               u.isSuspended
                                 ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300'
                                 : 'border-zinc-200 bg-white text-amber-700 hover:bg-amber-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-amber-300 dark:hover:bg-amber-950/50'
                             }`}
                           >
                             {u.isSuspended ? (
-                              <>
-                                <CheckCircle2 className="h-3 w-3" />
-                                Activate
-                              </>
+                              <CheckCircle2 className="h-3 w-3" />
                             ) : (
-                              <>
-                                <Ban className="h-3 w-3" />
-                                Suspend
-                              </>
+                              <Ban className="h-3 w-3" />
                             )}
                           </button>
 
@@ -402,35 +398,33 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
                             type="button"
                             disabled={busy || (isProtectedAdmin && isAdminUser)}
                             onClick={() => handleToggleAdmin(u)}
-                            className="inline-flex h-6 items-center gap-1 rounded border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-700 hover:bg-indigo-50 hover:text-indigo-700 disabled:cursor-not-allowed disabled:opacity-35 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-indigo-950/60 dark:hover:text-indigo-300"
+                            aria-label={isAdminUser ? 'Remove Admin Role' : 'Grant Admin Role'}
+                            data-tip={isAdminUser ? 'Remove Admin Role' : 'Grant Admin Role'}
+                            className="inline-flex h-6 w-6 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:bg-indigo-50 hover:text-indigo-700 disabled:cursor-not-allowed disabled:opacity-35 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-indigo-950/60 dark:hover:text-indigo-300"
                           >
                             {isAdminUser ? (
-                              <>
-                                <ShieldOff className="h-3 w-3" />
-                                Demote
-                              </>
+                              <ShieldOff className="h-3 w-3" />
                             ) : (
-                              <>
-                                <Shield className="h-3 w-3" />
-                                Admin
-                              </>
+                              <Shield className="h-3 w-3" />
                             )}
                           </button>
 
                           <button
                             type="button"
                             onClick={() => openActivityDrawer(u)}
-                            className="inline-flex h-6 items-center gap-1 rounded border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                            aria-label="User Activity"
+                            data-tip="User Activity"
+                            className="inline-flex h-6 w-6 items-center justify-center rounded border border-zinc-200 bg-white text-indigo-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-indigo-400 dark:hover:bg-zinc-700"
                           >
-                            <Activity className="h-3 w-3 text-indigo-600 dark:text-indigo-400" />
-                            Activity
+                            <Activity className="h-3 w-3" />
                           </button>
 
                           <button
                             type="button"
                             onClick={() => openEditModal(u)}
-                            className="inline-flex h-6 w-6 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-700 dark:hover:text-zinc-100"
                             aria-label={`Edit ${u.displayName || u.email}`}
+                            data-tip="Edit Learner"
+                            className="inline-flex h-6 w-6 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-700 dark:hover:text-zinc-100"
                           >
                             <Pencil className="h-3 w-3" />
                           </button>
@@ -439,8 +433,9 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
                             type="button"
                             disabled={busy || isProtectedAdmin}
                             onClick={() => setDeletingUser(u)}
-                            className="inline-flex h-6 w-6 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-400 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-35 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-500 dark:hover:bg-red-950/50 dark:hover:text-red-400"
                             aria-label="Delete user"
+                            data-tip="Delete User"
+                            className="inline-flex h-6 w-6 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-400 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-35 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-500 dark:hover:bg-red-950/50 dark:hover:text-red-400"
                           >
                             <Trash2 className="h-3 w-3" />
                           </button>
@@ -482,6 +477,8 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
               <button
                 type="button"
                 onClick={() => setEditingUser(null)}
+                aria-label="Close"
+                data-tip="Close"
                 className="rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-600 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
               >
                 <X className="h-4 w-4" />
@@ -504,7 +501,7 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
                   required
                   value={goalInput}
                   onChange={(e) => setGoalInput(Number(e.target.value))}
-                  className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs tabular-nums text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                 />
               </div>
 
@@ -564,7 +561,7 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
                 >
                   {activityUser.displayName || 'User Activity'}
                 </h3>
-                <p className="mt-0.5 truncate font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                <p className="mt-0.5 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
                   {activityUser.email || activityUser.phoneNumber || activityUser.uid}
                 </p>
               </div>
@@ -573,6 +570,7 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
                 onClick={() => setActivityUser(null)}
                 className="rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-600 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
                 aria-label="Close activity drawer"
+                data-tip="Close"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -614,7 +612,7 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
                               <p className="truncate font-medium text-zinc-900 dark:text-zinc-100">
                                 {enr.title}
                               </p>
-                              <p className="truncate font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                              <p className="truncate text-[10px] text-zinc-500 tabular-nums dark:text-zinc-400">
                                 {enr.id} · {formatDateTime(enr.updatedAt)}
                               </p>
                             </td>
@@ -662,7 +660,7 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
                               {c.title}
                             </td>
                             <td
-                              className={`${EXCEL_TD} text-right font-mono text-[11px] text-zinc-500 tabular-nums whitespace-nowrap dark:text-zinc-400`}
+                              className={`${EXCEL_TD} text-right text-[11px] text-zinc-500 tabular-nums whitespace-nowrap dark:text-zinc-400`}
                             >
                               {formatDateTime(c.updatedAt || c.createdAt)}
                             </td>
@@ -710,12 +708,12 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
                                 {b.title}
                               </td>
                               <td
-                                className={`${EXCEL_TD} text-right font-mono text-[11px] text-zinc-600 tabular-nums dark:text-zinc-400`}
+                                className={`${EXCEL_TD} text-right text-[11px] text-zinc-600 tabular-nums dark:text-zinc-400`}
                               >
                                 {b.lastReadPage}/{b.totalPages || '—'}
                               </td>
                               <td
-                                className={`${EXCEL_TD} text-right font-mono font-semibold text-indigo-700 tabular-nums dark:text-indigo-400`}
+                                className={`${EXCEL_TD} text-right font-semibold text-indigo-700 tabular-nums dark:text-indigo-400`}
                               >
                                 {pct}%
                               </td>
@@ -757,12 +755,12 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
                               <p className="truncate font-medium text-zinc-900 dark:text-zinc-100">
                                 {att.examTitle}
                               </p>
-                              <p className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                              <p className="text-[10px] text-zinc-500 tabular-nums dark:text-zinc-400">
                                 {formatDateTime(att.attemptedAt)}
                               </p>
                             </td>
                             <td
-                              className={`${EXCEL_TD} text-right font-mono tabular-nums whitespace-nowrap`}
+                              className={`${EXCEL_TD} text-right tabular-nums whitespace-nowrap`}
                             >
                               {att.obtainedMarks}/{att.totalMarks}
                             </td>

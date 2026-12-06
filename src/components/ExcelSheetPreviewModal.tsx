@@ -151,7 +151,7 @@ export function ExcelSheetPreviewModal({ target, onClose }: ExcelSheetPreviewMod
             <h3 className="mt-0.5 truncate font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
               {title}
             </h3>
-            <p className="truncate font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+            <p className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
               {sourceUrl || 'Local or Drive source'}
             </p>
           </div>
@@ -162,25 +162,28 @@ export function ExcelSheetPreviewModal({ target, onClose }: ExcelSheetPreviewMod
                 href={sourceUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:border-indigo-500 dark:hover:text-indigo-300"
+                data-tip="Open in Drive"
+                aria-label="Open in Google Drive"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:border-indigo-500 dark:hover:text-indigo-300"
               >
-                Open in Drive
-                <ExternalLink className="h-3 w-3" />
+                <ExternalLink className="h-3.5 w-3.5" />
               </a>
             )}
             {workbookBuffer && (
               <button
                 type="button"
                 onClick={handleDownloadCopyXlsx}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:border-indigo-500 dark:hover:text-indigo-300"
+                data-tip="Download .xlsx"
+                aria-label="Download .xlsx"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:border-indigo-500 dark:hover:text-indigo-300"
               >
-                <Download className="h-3 w-3" />
-                Download .xlsx
+                <Download className="h-3.5 w-3.5" />
               </button>
             )}
             <button
               type="button"
               onClick={onClose}
+              data-tip="Close"
               className="rounded-md p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
               aria-label="Close preview"
             >
@@ -270,13 +273,13 @@ export function ExcelSheetPreviewModal({ target, onClose }: ExcelSheetPreviewMod
                 <table className="w-full border-collapse text-left font-sans text-xs">
                   <thead>
                     <tr className="border-b border-zinc-200 bg-zinc-100/80 text-zinc-700 font-medium dark:border-zinc-800 dark:bg-zinc-950/70 dark:text-zinc-300">
-                      <th className="w-10 border-r border-zinc-200 bg-zinc-200/50 px-2.5 py-1.5 text-center font-mono text-[11px] text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-500">
+                      <th className="w-10 border-r border-zinc-200 bg-zinc-200/50 px-2.5 py-1.5 text-center text-[11px] text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-500">
                         #
                       </th>
                       {columns.map((col) => (
                         <th
                           key={col}
-                          className="border-r border-zinc-200 px-3 py-1.5 font-mono text-[11px] text-zinc-800 whitespace-nowrap dark:border-zinc-800 dark:text-zinc-200"
+                          className="border-r border-zinc-200 px-3 py-1.5 text-[11px] font-semibold text-zinc-800 whitespace-nowrap dark:border-zinc-800 dark:text-zinc-200"
                         >
                           {col}
                         </th>
@@ -289,7 +292,7 @@ export function ExcelSheetPreviewModal({ target, onClose }: ExcelSheetPreviewMod
                         key={idx}
                         className="transition-colors hover:bg-zinc-50 dark:hover:bg-zinc-800/45"
                       >
-                        <td className="border-r border-zinc-200/80 bg-zinc-50/70 px-2.5 py-1.5 text-center font-mono text-[11px] text-zinc-400 tabular-nums dark:border-zinc-800 dark:bg-zinc-950/40 dark:text-zinc-500">
+                        <td className="border-r border-zinc-200/80 bg-zinc-50/70 px-2.5 py-1.5 text-center text-[11px] text-zinc-400 tabular-nums dark:border-zinc-800 dark:bg-zinc-950/40 dark:text-zinc-500">
                           {idx + 1}
                         </td>
                         {columns.map((col) => {
@@ -316,16 +319,18 @@ export function ExcelSheetPreviewModal({ target, onClose }: ExcelSheetPreviewMod
 
         {/* Modal Footer */}
         <div className="flex items-center justify-between border-t border-zinc-200 bg-white px-4 py-2.5 text-xs text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400">
-          <p className="font-mono text-[11px] tabular-nums">
+          <p className="text-[11px] tabular-nums">
             Showing {filteredRows.length} of {sheetData.length} row(s){' '}
             {activeSheet ? `(${activeSheet})` : ''}
           </p>
           <button
             type="button"
             onClick={onClose}
-            className="h-8 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+            data-tip="Close"
+            aria-label="Close preview"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
           >
-            Close
+            <X className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>

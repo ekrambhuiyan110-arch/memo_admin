@@ -1,17 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Ban,
   BarChart3,
   BookOpen,
+  CheckCircle2,
   CheckSquare,
   Copy,
   Download,
+  Eraser,
   ExternalLink,
   FileSpreadsheet,
   HardDrive,
   Layers,
   Pencil,
   Plus,
+  Power,
   RefreshCw,
   RotateCcw,
   Search,
@@ -982,15 +986,17 @@ export function DriveCatalogView({
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
             <div className="min-w-0 flex-1 space-y-2">
               <h3 className="font-display text-xs font-semibold text-amber-950 dark:text-amber-100">
-                Firestore Rules Needed for <span className="font-mono">contentCatalog</span>
+                Firestore Rules Required
               </h3>
               <p className="text-xs text-amber-900 dark:text-amber-200">{catalogError}</p>
               <button
                 type="button"
                 onClick={onRetryLoad}
-                className="h-7 rounded-md border border-amber-300 bg-white px-2.5 text-xs font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-zinc-900 dark:text-amber-200 dark:hover:bg-amber-950"
+                data-tip="Retry"
+                aria-label="Retry loading catalog"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-amber-300 bg-white text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-zinc-900 dark:text-amber-200 dark:hover:bg-amber-950"
               >
-                Retry
+                <RefreshCw className="h-3.5 w-3.5" />
               </button>
             </div>
           </div>
@@ -1004,18 +1010,15 @@ export function DriveCatalogView({
             <h2 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
               {meta.heading}
             </h2>
-            <span className="font-mono text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
+            <span className="text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
               {counts.active} active · {counts.inactive} inactive
             </span>
             {boundSourceUrls.length > 1 && (
-              <span className="rounded border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 font-mono text-[10px] text-zinc-600 tabular-nums dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300">
+              <span className="rounded border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 text-[10px] text-zinc-600 tabular-nums dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300">
                 {boundSourceUrls.length} sources
               </span>
             )}
           </div>
-          <p className="mt-0.5 truncate font-mono text-[11px] text-zinc-400 dark:text-zinc-500">
-            {folderUrl || boundSourceUrls[0] || 'No source URL set'}
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -1025,20 +1028,22 @@ export function DriveCatalogView({
                 type="button"
                 onClick={() => handleScanAndSyncDrive(undefined, false)}
                 disabled={scanningDrive || boundSourceUrls.length === 0}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 text-xs font-medium text-indigo-700 transition-colors hover:bg-indigo-100 disabled:opacity-60 whitespace-nowrap dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
+                data-tip={scanningDrive ? 'Syncing Drive...' : 'Sync Drive'}
+                aria-label="Sync Drive"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-indigo-200 bg-indigo-50 text-indigo-700 transition-colors hover:bg-indigo-100 disabled:opacity-60 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${scanningDrive ? 'animate-spin' : ''}`} />
-                {scanningDrive ? 'Syncing...' : 'Sync Drive'}
               </button>
               {!driveAccessToken && (
                 <button
                   type="button"
                   onClick={handleReconnectAndScan}
                   disabled={reconnectingDrive || scanningDrive}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-60 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                  data-tip={reconnectingDrive ? 'Connecting Drive...' : 'Connect Google Drive'}
+                  aria-label="Connect Google Drive"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
                 >
                   <HardDrive className="h-3.5 w-3.5" />
-                  {reconnectingDrive ? 'Connecting...' : 'OAuth Drive'}
                 </button>
               )}
             </>
@@ -1049,19 +1054,21 @@ export function DriveCatalogView({
               <button
                 type="button"
                 onClick={handleQuickDownloadTemplate}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
+                data-tip="Download Template"
+                aria-label="Download Template"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
               >
                 <Download className="h-3.5 w-3.5" />
-                Template
               </button>
               {onOpenTemplatesGuide && (
                 <button
                   type="button"
                   onClick={() => onOpenTemplatesGuide(type)}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                  data-tip="Templates Guide"
+                  aria-label="Templates Guide"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
                 >
                   <BookOpen className="h-3.5 w-3.5" />
-                  Guide
                 </button>
               )}
             </>
@@ -1070,17 +1077,18 @@ export function DriveCatalogView({
           <button
             type="button"
             onClick={openAddModal}
-            className="inline-flex h-8 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white transition-colors hover:bg-indigo-700 whitespace-nowrap"
+            data-tip={meta.addLabel.replace(/^\+\s*/, '')}
+            aria-label={meta.addLabel.replace(/^\+\s*/, '')}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-indigo-600 text-white transition-colors hover:bg-indigo-700"
           >
-            <Plus className="h-3.5 w-3.5" />
-            {meta.addLabel.replace(/^\+\s*/, '')}
+            <Plus className="h-4 w-4" />
           </button>
         </div>
       </div>
 
       {/* Broken Folder-URL Cleanup Banner */}
       {brokenFolderItems.length > 0 && (
-        <div className="flex flex-col gap-2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 sm:flex-row sm:items-center sm:justify-between dark:border-red-900/50 dark:bg-red-950/35">
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 dark:border-red-900/50 dark:bg-red-950/35">
           <p className="text-xs font-medium text-red-900 dark:text-red-200">
             {brokenFolderItems.length} broken folder-URL entry(s)
           </p>
@@ -1088,17 +1096,18 @@ export function DriveCatalogView({
             type="button"
             disabled={bulkBusy}
             onClick={handleRemoveBrokenFolderItems}
-            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded border border-red-300 bg-white px-2.5 text-xs font-medium text-red-900 hover:bg-red-100 disabled:opacity-50 whitespace-nowrap dark:border-red-800 dark:bg-zinc-900 dark:text-red-200 dark:hover:bg-red-950"
+            data-tip={`Clean ${brokenFolderItems.length} Broken Entries`}
+            aria-label="Clean broken entries"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded border border-red-300 bg-white text-red-900 hover:bg-red-100 disabled:opacity-50 dark:border-red-800 dark:bg-zinc-900 dark:text-red-200 dark:hover:bg-red-950"
           >
-            <Trash2 className="h-3 w-3" />
-            Clean ({brokenFolderItems.length})
+            <Trash2 className="h-3.5 w-3.5" />
           </button>
         </div>
       )}
 
       {/* Duplicate Records Cleanup Banner */}
       {duplicateIds.size > 0 && (
-        <div className="flex flex-col gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 sm:flex-row sm:items-center sm:justify-between dark:border-amber-900/50 dark:bg-amber-950/35">
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 dark:border-amber-900/50 dark:bg-amber-950/35">
           <p className="text-xs font-medium text-amber-900 dark:text-amber-200">
             {duplicateIds.size} duplicate entry(s)
           </p>
@@ -1106,26 +1115,28 @@ export function DriveCatalogView({
             type="button"
             disabled={bulkBusy}
             onClick={handleRemoveDuplicates}
-            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded border border-amber-300 bg-white px-2.5 text-xs font-medium text-amber-950 hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap dark:border-amber-800 dark:bg-zinc-900 dark:text-amber-200 dark:hover:bg-amber-950"
+            data-tip={`Remove ${duplicateIds.size} Duplicates`}
+            aria-label="Remove duplicates"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded border border-amber-300 bg-white text-amber-950 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-800 dark:bg-zinc-900 dark:text-amber-200 dark:hover:bg-amber-950"
           >
-            <Trash2 className="h-3 w-3" />
-            Remove Duplicates ({duplicateIds.size})
+            <Trash2 className="h-3.5 w-3.5" />
           </button>
         </div>
       )}
 
       {/* Drive Auth / Scan Error Banner */}
       {driveScanError && (
-        <div className="flex flex-col gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between dark:border-amber-900/50 dark:bg-amber-950/35">
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 dark:border-amber-900/50 dark:bg-amber-950/35">
           <p className="text-xs text-amber-900 dark:text-amber-200">{driveScanError}</p>
           <button
             type="button"
             onClick={handleReconnectAndScan}
             disabled={reconnectingDrive}
-            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-amber-300 bg-white px-2.5 text-xs font-medium text-amber-900 hover:bg-amber-100 whitespace-nowrap dark:border-amber-800 dark:bg-zinc-900 dark:text-amber-200 dark:hover:bg-amber-950"
+            data-tip="Reconnect Google Drive"
+            aria-label="Reconnect Google Drive"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-amber-300 bg-white text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-zinc-900 dark:text-amber-200 dark:hover:bg-amber-950"
           >
             <HardDrive className="h-3.5 w-3.5" />
-            Reconnect Google Drive
           </button>
         </div>
       )}
@@ -1192,9 +1203,11 @@ export function DriveCatalogView({
               type="button"
               disabled={bulkBusy || counts.inactive === 0}
               onClick={handleActivateAll}
-              className="h-8 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-45 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+              data-tip="Activate All"
+              aria-label="Activate All"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-emerald-700 hover:bg-emerald-50 disabled:opacity-45 dark:border-zinc-700 dark:bg-zinc-950 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
             >
-              Activate All
+              <CheckCircle2 className="h-3.5 w-3.5" />
             </button>
 
             {selectedIds.size > 0 && (
@@ -1202,9 +1215,11 @@ export function DriveCatalogView({
                 type="button"
                 disabled={bulkBusy}
                 onClick={handleDeactivateSelected}
-                className="h-8 rounded-md border border-red-200 bg-red-50 px-2.5 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-50 whitespace-nowrap dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-950"
+                data-tip={`Deactivate Selected (${selectedIds.size})`}
+                aria-label={`Deactivate Selected (${selectedIds.size})`}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 disabled:opacity-50 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-950"
               >
-                Deactivate Selected ({selectedIds.size})
+                <Ban className="h-3.5 w-3.5" />
               </button>
             )}
           </div>
@@ -1235,10 +1250,11 @@ export function DriveCatalogView({
                 <button
                   type="button"
                   onClick={() => setStatusFilter('deleted')}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-3 text-xs font-medium text-emerald-700 hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950"
+                  data-tip={`View Deleted (${counts.deleted})`}
+                  aria-label="View deleted items"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  View Deleted ({counts.deleted})
                 </button>
               </div>
             )}
@@ -1252,6 +1268,7 @@ export function DriveCatalogView({
                     <button
                       type="button"
                       onClick={toggleSelectAllVisible}
+                      data-tip={allVisibleSelected ? 'Deselect All' : 'Select All'}
                       className="flex items-center justify-center text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
                       aria-label={allVisibleSelected ? 'Deselect all' : 'Select all'}
                     >
@@ -1263,7 +1280,7 @@ export function DriveCatalogView({
                     </button>
                   </th>
                   <th className={EXCEL_TH_INDEX}>#</th>
-                  <th className={EXCEL_TH}>Title &amp; File</th>
+                  <th className={EXCEL_TH}>Title</th>
                   <th className={EXCEL_TH}>Category</th>
                   <th className={EXCEL_TH}>Status</th>
                   <th className={`${EXCEL_TH} text-right`}>Actions</th>
@@ -1286,6 +1303,7 @@ export function DriveCatalogView({
                         <button
                           type="button"
                           onClick={() => toggleSelectRow(item.id)}
+                          data-tip={selected ? 'Deselect' : 'Select'}
                           className="flex items-center justify-center text-zinc-400 hover:text-zinc-800 dark:text-zinc-500 dark:hover:text-zinc-200"
                           aria-label={`Select ${item.title}`}
                         >
@@ -1306,13 +1324,15 @@ export function DriveCatalogView({
                           <p className="truncate font-medium text-zinc-900 transition-colors group-hover:text-indigo-600 dark:text-zinc-100 dark:group-hover:text-indigo-400">
                             {item.title}
                           </p>
-                          <p className="truncate font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
-                            {item.subtitle || item.id}
-                            {item.sheetName ? ` · ${item.sheetName}` : ''}
-                          </p>
+                          {(item.subtitle || item.sheetName) && (
+                            <p className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                              {item.subtitle || item.id}
+                              {item.sheetName ? ` · ${item.sheetName}` : ''}
+                            </p>
+                          )}
                           {type === 'qb' && (item.linkedBookTitles?.length ?? 0) > 0 && (
                             <p className="mt-0.5 truncate text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
-                              Linked eBooks: {item.linkedBookTitles?.join(', ')}
+                              {item.linkedBookTitles?.join(', ')}
                             </p>
                           )}
                         </button>
@@ -1345,11 +1365,11 @@ export function DriveCatalogView({
                           <button
                             type="button"
                             onClick={() => setAnalyticsItem(item)}
-                            className="inline-flex h-7 items-center gap-1 rounded border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
-                            title="View user analytics"
+                            data-tip="Analytics"
+                            aria-label={`Analytics for ${item.title}`}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
                           >
-                            <BarChart3 className="h-3 w-3" />
-                            Analytics
+                            <BarChart3 className="h-3.5 w-3.5" />
                           </button>
 
                           {type === 'course' && item.driveFileId && !item.isDeleted && (
@@ -1357,19 +1377,19 @@ export function DriveCatalogView({
                               type="button"
                               disabled={isBusy}
                               onClick={() => handleToggleSheetMode(item)}
-                              className={`inline-flex h-7 items-center gap-1 rounded border px-2 text-[11px] font-medium whitespace-nowrap ${
+                              data-tip={
+                                item.splitBySheet || item.sheetName
+                                  ? 'Merge as Whole File'
+                                  : 'Split into Per-Sheet Courses'
+                              }
+                              aria-label="Toggle per-sheet mode"
+                              className={`inline-flex h-7 w-7 items-center justify-center rounded border ${
                                 item.splitBySheet || item.sheetName
                                   ? 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950'
-                                  : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800'
+                                  : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:bg-zinc-800'
                               }`}
-                              title={
-                                item.splitBySheet || item.sheetName
-                                  ? 'Currently 1 course per sheet — click to merge as 1 whole file'
-                                  : 'Currently whole file = 1 course — click to split each sheet into a separate course'
-                              }
                             >
-                              <Layers className="h-3 w-3" />
-                              {item.splitBySheet || item.sheetName ? 'Per-Sheet' : 'Split Sheets'}
+                              <Layers className="h-3.5 w-3.5" />
                             </button>
                           )}
 
@@ -1377,11 +1397,11 @@ export function DriveCatalogView({
                             <button
                               type="button"
                               onClick={() => setPreviewItem(item)}
-                              className="inline-flex h-7 items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-2 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100 whitespace-nowrap dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
-                              title="Preview parsed spreadsheet rows in Excel table view"
+                              data-tip="Preview Spreadsheet"
+                              aria-label={`Preview ${item.title}`}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
                             >
-                              <FileSpreadsheet className="h-3 w-3" />
-                              Preview
+                              <FileSpreadsheet className="h-3.5 w-3.5" />
                             </button>
                           )}
 
@@ -1390,23 +1410,26 @@ export function DriveCatalogView({
                               type="button"
                               disabled={isBusy}
                               onClick={() => handleRestoreItem(item)}
-                              className="inline-flex h-7 items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100 whitespace-nowrap dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950"
+                              data-tip="Restore"
+                              aria-label={`Restore ${item.title}`}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950"
                             >
-                              <RotateCcw className="h-3 w-3" />
-                              Restore
+                              <RotateCcw className="h-3.5 w-3.5" />
                             </button>
                           ) : (
                             <button
                               type="button"
                               disabled={isBusy}
                               onClick={() => handleTogglePublished(item)}
-                              className={`h-7 rounded border px-2 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                              data-tip={item.isPublished ? 'Deactivate' : 'Activate'}
+                              aria-label={item.isPublished ? `Deactivate ${item.title}` : `Activate ${item.title}`}
+                              className={`inline-flex h-7 w-7 items-center justify-center rounded border transition-colors ${
                                 item.isPublished
-                                  ? 'border-zinc-200 bg-white text-zinc-700 hover:bg-amber-50 hover:text-amber-800 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-amber-950/40 dark:hover:text-amber-300'
+                                  ? 'border-zinc-200 bg-white text-emerald-600 hover:bg-amber-50 hover:text-amber-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-emerald-400 dark:hover:bg-amber-950/40 dark:hover:text-amber-300'
                                   : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950'
                               }`}
                             >
-                              {item.isPublished ? 'Deactivate' : 'Activate'}
+                              <Power className="h-3.5 w-3.5" />
                             </button>
                           )}
 
@@ -1415,9 +1438,9 @@ export function DriveCatalogView({
                               <button
                                 type="button"
                                 onClick={() => handleCopyLink(item)}
-                                className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-500 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
-                                title="Copy Drive link"
+                                data-tip="Copy Drive Link"
                                 aria-label={`Copy URL for ${item.title}`}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-500 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
                               >
                                 <Copy className="h-3.5 w-3.5" />
                               </button>
@@ -1425,9 +1448,9 @@ export function DriveCatalogView({
                                 href={item.sourceUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
-                                title="Open in Drive / Source"
+                                data-tip="Open in Drive"
                                 aria-label={`Open ${item.title}`}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
                               >
                                 <ExternalLink className="h-3.5 w-3.5" />
                               </a>
@@ -1437,9 +1460,9 @@ export function DriveCatalogView({
                           <button
                             type="button"
                             onClick={() => openEditModal(item)}
-                            className="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-                            title="Edit title, category & order"
+                            data-tip="Edit"
                             aria-label={`Edit ${item.title}`}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
                           >
                             <Pencil className="h-3.5 w-3.5" />
                           </button>
@@ -1450,13 +1473,9 @@ export function DriveCatalogView({
                             onClick={() =>
                               setDeletingTarget({ item, permanent: Boolean(item.isDeleted) })
                             }
-                            className="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:text-zinc-500 dark:hover:bg-red-950/40 dark:hover:text-red-400"
-                            title={
-                              item.isDeleted
-                                ? 'Delete permanently from Firestore'
-                                : 'Soft-delete item (blocks Drive rescan)'
-                            }
+                            data-tip={item.isDeleted ? 'Delete Permanently' : 'Delete'}
                             aria-label={`Delete ${item.title}`}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:text-zinc-500 dark:hover:bg-red-950/40 dark:hover:text-red-400"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -1489,6 +1508,8 @@ export function DriveCatalogView({
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
+                data-tip="Close"
+                aria-label="Close modal"
                 className="rounded p-1 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
               >
                 <X className="h-4 w-4" />
@@ -1507,7 +1528,7 @@ export function DriveCatalogView({
                     disabled={Boolean(editingId)}
                     value={form.id}
                     onChange={(e) => setForm({ ...form, id: e.target.value })}
-                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 disabled:bg-zinc-50 disabled:text-zinc-500 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:disabled:bg-zinc-900 dark:disabled:text-zinc-500"
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 disabled:bg-zinc-50 disabled:text-zinc-500 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:disabled:bg-zinc-900 dark:disabled:text-zinc-500"
                   />
                 </div>
                 <div>
@@ -1518,7 +1539,7 @@ export function DriveCatalogView({
                     type="number"
                     value={form.sortOrder}
                     onChange={(e) => setForm({ ...form, sortOrder: Number(e.target.value) })}
-                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
                 </div>
               </div>
@@ -1578,7 +1599,7 @@ export function DriveCatalogView({
                   value={form.sourceUrl}
                   onChange={(e) => setForm({ ...form, sourceUrl: e.target.value })}
                   placeholder="https://drive.google.com/..."
-                  className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                 />
               </div>
 
@@ -1605,7 +1626,7 @@ export function DriveCatalogView({
                       value={form.courseKey || ''}
                       onChange={(e) => setForm({ ...form, courseKey: e.target.value })}
                       placeholder="Auto-normalized from title"
-                      className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                      className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                     />
                   </div>
                 </div>
@@ -1618,10 +1639,6 @@ export function DriveCatalogView({
                       <label className="block text-[11px] font-semibold text-zinc-800 dark:text-zinc-200">
                         Linked eBooks ({form.linkedBookIds?.length ?? 0} selected)
                       </label>
-                      <p className="text-[10px] text-zinc-500 dark:text-zinc-400">
-                        অ্যাক্টিভ বই সিলেক্ট করুন (<span className="font-mono">linkedBookIds</span> ও{' '}
-                        <span className="font-mono">linkedBookTitles</span> সেভ হবে)।
-                      </p>
                     </div>
                     {(form.linkedBookIds?.length ?? 0) > 0 && (
                       <button
@@ -1633,9 +1650,11 @@ export function DriveCatalogView({
                             linkedBookTitles: [],
                           }))
                         }
-                        className="text-[11px] font-medium text-red-600 hover:underline dark:text-red-400"
+                        data-tip="Clear Linked eBooks"
+                        aria-label="Clear Linked eBooks"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
                       >
-                        Clear
+                        <Eraser className="h-3.5 w-3.5" />
                       </button>
                     )}
                   </div>
@@ -1655,7 +1674,7 @@ export function DriveCatalogView({
                     {selectableBooks.length === 0 ? (
                       <p className="py-3 text-center text-[11px] text-zinc-500 dark:text-zinc-400">
                         {activeBooks.length === 0
-                          ? 'No active books found in contentCatalog.'
+                          ? 'No active books found.'
                           : 'No books match your search.'}
                       </p>
                     ) : (
@@ -1680,7 +1699,7 @@ export function DriveCatalogView({
                                 />
                                 <span className="truncate font-medium">{book.title}</span>
                               </div>
-                              <span className="shrink-0 font-mono text-[10px] text-zinc-400">
+                              <span className="shrink-0 text-[10px] text-zinc-400">
                                 {book.inactive ? 'Inactive' : book.category}
                               </span>
                             </label>
@@ -1699,7 +1718,7 @@ export function DriveCatalogView({
                   onChange={(e) => setForm({ ...form, isPublished: e.target.checked })}
                   className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 focus:ring-indigo-500 dark:border-zinc-700 dark:bg-zinc-950"
                 />
-                Active (published in Android app)
+                Active (published in app)
               </label>
             </div>
 

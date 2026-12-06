@@ -115,7 +115,8 @@ export function AdminLayout({
             onClick={() => setSidebarCollapsed((prev) => !prev)}
             className="rounded p-1 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
             aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            data-tip={sidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
+            data-tip-pos="bottom"
           >
             {sidebarCollapsed ? (
               <ChevronRight className="h-3.5 w-3.5" />
@@ -134,7 +135,7 @@ export function AdminLayout({
                 key={item.id}
                 type="button"
                 onClick={() => handleNavClick(item.id)}
-                title={sidebarCollapsed ? item.label : undefined}
+                data-tip={sidebarCollapsed ? item.label : undefined}
                 className={`flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-[13px] transition-colors whitespace-nowrap ${
                   active
                     ? 'bg-zinc-100 font-medium text-zinc-950 dark:bg-zinc-800 dark:text-zinc-50'
@@ -160,7 +161,7 @@ export function AdminLayout({
               <p className="truncate text-[11px] font-medium text-zinc-900 dark:text-zinc-100">
                 {user?.displayName || 'Administrator'}
               </p>
-              <p className="truncate font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+              <p className="truncate text-[10px] text-zinc-500 dark:text-zinc-400">
                 {user?.email}
               </p>
             </div>
@@ -168,7 +169,7 @@ export function AdminLayout({
           <button
             type="button"
             onClick={signOutUser}
-            title={sidebarCollapsed ? 'Sign Out' : undefined}
+            data-tip={sidebarCollapsed ? 'Sign Out' : undefined}
             className={`flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-[13px] font-medium text-zinc-600 transition-colors hover:bg-red-50 hover:text-red-700 whitespace-nowrap dark:text-zinc-400 dark:hover:bg-red-950/50 dark:hover:text-red-300 ${
               sidebarCollapsed ? 'justify-center px-0' : ''
             }`}
@@ -239,7 +240,7 @@ export function AdminLayout({
               <p className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
                 {user?.displayName || 'Administrator'}
               </p>
-              <p className="truncate font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+              <p className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
                 {user?.email}
               </p>
               <button
@@ -265,20 +266,22 @@ export function AdminLayout({
               onClick={() => setMobileDrawerOpen(true)}
               className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100 md:hidden dark:text-zinc-400 dark:hover:bg-zinc-800"
               aria-label="Open menu"
+              data-tip="Menu"
+              data-tip-pos="bottom"
             >
               <Menu className="h-4 w-4" />
             </button>
-            <div className="flex min-w-0 items-center gap-1.5 text-xs">
-              <span className="hidden text-zinc-400 sm:inline dark:text-zinc-500">Memorizer</span>
-              <span className="hidden text-zinc-300 sm:inline dark:text-zinc-700">/</span>
-              <h1 className="truncate font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                {currentNav.label}
-              </h1>
-            </div>
+            <h1 className="truncate font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              {currentNav.label}
+            </h1>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
-            <span className="hidden font-mono text-[11px] text-zinc-500 lg:inline tabular-nums dark:text-zinc-400">
+          <div className="flex shrink-0 items-center gap-1.5">
+            <span
+              className="hidden text-[11px] text-zinc-400 lg:inline tabular-nums dark:text-zinc-500 mr-1"
+              data-tip="Catalog Version"
+              data-tip-pos="bottom"
+            >
               v{catalogVersion}
             </span>
 
@@ -287,18 +290,21 @@ export function AdminLayout({
                 type="button"
                 onClick={handleReconnectDrive}
                 disabled={reconnectingDrive}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-2.5 text-xs font-medium text-amber-900 transition-colors hover:bg-amber-100 disabled:opacity-60 whitespace-nowrap dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300 dark:hover:bg-amber-950/80"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-amber-300 bg-amber-50 text-amber-800 transition-colors hover:bg-amber-100 disabled:opacity-60 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300 dark:hover:bg-amber-950/80"
+                aria-label={reconnectingDrive ? 'Connecting Drive' : 'Reconnect Drive'}
+                data-tip={reconnectingDrive ? 'Connecting Drive...' : 'Reconnect Drive'}
+                data-tip-pos="bottom"
               >
-                <HardDrive className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">
-                  {reconnectingDrive ? 'Connecting...' : 'Reconnect Drive'}
-                </span>
-                <span className="sm:hidden">Drive</span>
+                <HardDrive className={`h-3.5 w-3.5 ${reconnectingDrive ? 'animate-pulse' : ''}`} />
               </button>
             ) : (
-              <span className="hidden items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-700 sm:inline-flex whitespace-nowrap dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300">
-                <HardDrive className="h-3 w-3" />
-                Drive Connected
+              <span
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300"
+                aria-label="Drive Connected"
+                data-tip="Drive Connected"
+                data-tip-pos="bottom"
+              >
+                <HardDrive className="h-3.5 w-3.5" />
               </span>
             )}
 
@@ -306,11 +312,12 @@ export function AdminLayout({
               <button
                 type="button"
                 onClick={onOpenStorefront}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
-                title="Open Student Packages Storefront"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-indigo-600 transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-indigo-400 dark:hover:bg-zinc-700"
+                aria-label="Student Storefront"
+                data-tip="Student Storefront"
+                data-tip-pos="bottom"
               >
-                <Store className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
-                <span className="hidden lg:inline">Storefront</span>
+                <Store className="h-3.5 w-3.5" />
               </button>
             )}
 
@@ -318,8 +325,9 @@ export function AdminLayout({
               type="button"
               onClick={toggleTheme}
               className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700 dark:hover:text-zinc-100"
-              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-              title={theme === 'dark' ? 'Light mode' : 'Dark mode'}
+              aria-label={theme === 'dark' ? 'Light Mode' : 'Dark Mode'}
+              data-tip={theme === 'dark' ? 'Light Mode' : 'Dark Mode'}
+              data-tip-pos="bottom"
             >
               {theme === 'dark' ? (
                 <Sun className="h-3.5 w-3.5" />
@@ -332,11 +340,12 @@ export function AdminLayout({
               type="button"
               onClick={onRefreshAll}
               disabled={isRefreshing}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-60 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+              aria-label="Sync Firestore"
+              data-tip="Sync Firestore"
+              data-tip-pos="bottom"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
-              <span className="hidden sm:inline">Sync Firestore</span>
-              <span className="sm:hidden">Sync</span>
             </button>
           </div>
         </header>

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { AdminLayout } from './components/AdminLayout';
 import { AuthGate } from './components/AuthGate';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { GlobalTooltip } from './components/GlobalTooltip';
 import { PackageStorefrontView } from './components/storefront/PackageStorefrontView';
 import { DriveCatalogView } from './components/views/DriveCatalogView';
 import { ExamsHierarchyView } from './components/views/ExamsHierarchyView';
@@ -249,6 +250,7 @@ function DashboardShell({
           extraExamUrls={examSourceUrls.slice(1)}
           courses={courses}
           examControls={examControls}
+          contentCatalog={contentCatalog}
           users={users}
           onCoursesChange={setCourses}
           onExamControlsChange={setExamControls}
@@ -429,6 +431,7 @@ export default function App() {
         <ToastProvider>
           <AuthProvider>
             <AppRouter />
+            <GlobalTooltip />
           </AuthProvider>
         </ToastProvider>
       </ThemeProvider>

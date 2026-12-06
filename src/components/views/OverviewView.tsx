@@ -4,9 +4,13 @@ import {
   BookMarked,
   BookOpen,
   CalendarCheck2,
+  Eraser,
   ExternalLink,
   HelpCircle,
   Megaphone,
+  Plus,
+  Send,
+  Settings,
   Users,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
@@ -231,17 +235,18 @@ export function OverviewView({
               <h2 className="font-display text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                 Drive Sources
               </h2>
-              <span className="font-mono text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
+              <span className="text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
                 v{sources.catalogVersion}
               </span>
             </div>
             <button
               type="button"
               onClick={() => onNavigate('sources')}
-              className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 hover:text-indigo-700 whitespace-nowrap dark:text-indigo-400 dark:hover:text-indigo-300"
+              aria-label="Manage Sources"
+              data-tip="Manage Sources"
+              className="inline-flex h-6 w-6 items-center justify-center rounded border border-zinc-200 bg-white text-indigo-600 hover:bg-indigo-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-indigo-400 dark:hover:bg-indigo-950/50"
             >
-              Manage
-              <ArrowRight className="h-3 w-3" />
+              <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>
 
@@ -267,7 +272,7 @@ export function OverviewView({
                         {item.label}
                       </td>
                       <td
-                        className={`${EXCEL_TD} max-w-[260px] truncate font-mono text-[11px] text-zinc-500 dark:text-zinc-400`}
+                        className={`${EXCEL_TD} max-w-[260px] truncate text-[11px] text-zinc-500 dark:text-zinc-400`}
                       >
                         {hasUrl ? item.url : 'Not set'}
                       </td>
@@ -277,18 +282,21 @@ export function OverviewView({
                             href={item.url}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 rounded border border-zinc-200 bg-white px-2 py-0.5 text-[11px] font-medium text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:border-indigo-500 dark:hover:text-indigo-300"
+                            aria-label={`Open ${item.label}`}
+                            data-tip="Open in Drive"
+                            className="inline-flex h-6 w-6 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:border-indigo-500 dark:hover:text-indigo-300"
                           >
-                            Open
-                            <ExternalLink className="h-2.5 w-2.5" />
+                            <ExternalLink className="h-3 w-3" />
                           </a>
                         ) : (
                           <button
                             type="button"
                             onClick={() => onNavigate('sources')}
-                            className="rounded border border-zinc-200 bg-white px-2 py-0.5 text-[11px] font-medium text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                            aria-label={`Set ${item.label}`}
+                            data-tip="Set Source URL"
+                            className="inline-flex h-6 w-6 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
                           >
-                            Set
+                            <Plus className="h-3 w-3" />
                           </button>
                         )}
                       </td>
@@ -324,30 +332,36 @@ export function OverviewView({
             />
           </div>
 
-          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="mt-2.5 flex items-center justify-between gap-2">
             <button
               type="button"
               disabled={savingNotice || !globalConfig.maintenanceNotice.trim()}
               onClick={() => handleSaveNotice('')}
-              className="h-7 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-45 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+              aria-label="Clear Notice"
+              data-tip="Clear Notice"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 disabled:opacity-45 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
             >
-              Clear
+              <Eraser className="h-3.5 w-3.5" />
             </button>
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => onNavigate('settings')}
-                className="h-7 rounded-md px-2.5 text-xs font-medium text-zinc-600 hover:bg-zinc-100 whitespace-nowrap dark:text-zinc-400 dark:hover:bg-zinc-800"
+                aria-label="Global Settings"
+                data-tip="Global Settings"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
               >
-                Settings
+                <Settings className="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"
                 disabled={savingNotice}
                 onClick={() => handleSaveNotice(noticeDraft)}
-                className="h-7 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60 whitespace-nowrap"
+                aria-label="Publish Notice"
+                data-tip={savingNotice ? 'Publishing...' : 'Publish Notice'}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-60"
               >
-                {savingNotice ? 'Saving...' : 'Publish'}
+                <Send className="h-3.5 w-3.5" />
               </button>
             </div>
           </div>
@@ -364,9 +378,11 @@ export function OverviewView({
             <button
               type="button"
               onClick={() => onNavigate('exams')}
-              className="text-[11px] font-medium text-indigo-600 hover:text-indigo-700 dark:text-indigo-400 dark:hover:text-indigo-300"
+              aria-label="Manage Exams"
+              data-tip="Manage Exams"
+              className="inline-flex h-6 w-6 items-center justify-center rounded border border-zinc-200 bg-white text-indigo-600 hover:bg-indigo-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-indigo-400 dark:hover:bg-indigo-950/50"
             >
-              Manage
+              <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>
           {loading ? (
@@ -404,7 +420,7 @@ export function OverviewView({
                         {exam.subject}
                       </td>
                       <td
-                        className={`${EXCEL_TD} font-mono text-[11px] text-zinc-600 tabular-nums whitespace-nowrap dark:text-zinc-400`}
+                        className={`${EXCEL_TD} text-[11px] text-zinc-600 tabular-nums whitespace-nowrap dark:text-zinc-400`}
                       >
                         {exam.runningDate || exam.examDate || '—'}
                       </td>
@@ -427,9 +443,11 @@ export function OverviewView({
             <button
               type="button"
               onClick={() => onNavigate('users')}
-              className="text-[11px] font-medium text-indigo-600 hover:text-indigo-700 dark:text-indigo-400 dark:hover:text-indigo-300"
+              aria-label="View All Users"
+              data-tip="View All Users"
+              className="inline-flex h-6 w-6 items-center justify-center rounded border border-zinc-200 bg-white text-indigo-600 hover:bg-indigo-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-indigo-400 dark:hover:bg-indigo-950/50"
             >
-              View All
+              <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>
           {loading ? (
@@ -461,7 +479,7 @@ export function OverviewView({
                         <p className="max-w-[180px] truncate font-medium text-zinc-900 dark:text-zinc-100">
                           {u.displayName || 'Unnamed'}
                         </p>
-                        <p className="max-w-[180px] truncate font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                        <p className="max-w-[180px] truncate text-[10px] text-zinc-500 dark:text-zinc-400">
                           {u.email || u.phoneNumber || u.uid}
                         </p>
                       </td>
@@ -471,7 +489,7 @@ export function OverviewView({
                         {u.authMethod}
                       </td>
                       <td
-                        className={`${EXCEL_TD} text-right font-mono text-[11px] text-zinc-500 tabular-nums whitespace-nowrap dark:text-zinc-400`}
+                        className={`${EXCEL_TD} text-right text-[11px] text-zinc-500 tabular-nums whitespace-nowrap dark:text-zinc-400`}
                       >
                         {formatRelativeTime(u.lastActiveAt)}
                       </td>

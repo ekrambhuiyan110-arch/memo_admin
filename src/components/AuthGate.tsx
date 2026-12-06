@@ -28,7 +28,8 @@ export function AuthGate({
       onClick={toggleTheme}
       className="fixed right-4 top-4 inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
       aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-      title={theme === 'dark' ? 'Light mode' : 'Dark mode'}
+      data-tip={theme === 'dark' ? 'Light Mode' : 'Dark Mode'}
+      data-tip-pos="bottom"
     >
       {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
     </button>
@@ -47,16 +48,16 @@ export function AuthGate({
           </h1>
           <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
             Connect this dashboard to{' '}
-            <span className="font-mono font-medium text-zinc-800 dark:text-zinc-200">
+            <span className="font-medium text-zinc-800 dark:text-zinc-200">
               memorizer-app-ddec5
             </span>{' '}
-            in <span className="font-mono font-medium text-zinc-800 dark:text-zinc-200">.env</span>.
+            in <span className="font-medium text-zinc-800 dark:text-zinc-200">.env</span>.
           </p>
           <div className="mt-4 rounded-md border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950">
             <p className="text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
               Missing variables
             </p>
-            <ul className="mt-1.5 space-y-1 font-mono text-[11px] text-zinc-600 dark:text-zinc-400">
+            <ul className="mt-1.5 space-y-1 text-[11px] text-zinc-600 dark:text-zinc-400">
               {missingFirebaseEnvKeys.map((envKey) => (
                 <li key={envKey}>{envKey}</li>
               ))}
@@ -94,7 +95,7 @@ export function AuthGate({
               <h1 className="text-sm font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
                 Memorizer Admin
               </h1>
-              <p className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+              <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
                 memorizer-app-ddec5
               </p>
             </div>
@@ -171,7 +172,7 @@ export function AuthGate({
           <div className="mt-3.5 rounded-md border border-zinc-200 bg-zinc-50 p-3 text-xs dark:border-zinc-800 dark:bg-zinc-950">
             <div className="flex items-center justify-between gap-2">
               <span className="text-zinc-500 dark:text-zinc-400">Account</span>
-              <span className="truncate font-mono text-[11px] font-medium text-zinc-900 dark:text-zinc-100">
+              <span className="truncate text-[11px] font-medium text-zinc-900 dark:text-zinc-100">
                 {user.email || 'No email'}
               </span>
             </div>

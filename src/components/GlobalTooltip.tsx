@@ -101,7 +101,7 @@ export function GlobalTooltip() {
         transform:
           tip.placement === 'top' ? 'translate(-50%, -100%)' : 'translate(-50%, 0)',
       }}
-      className="pointer-events-none fixed z-[100] max-w-[220px] truncate rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-white shadow-md dark:border-zinc-700 dark:bg-zinc-100 dark:text-zinc-900"
+      className="pointer-events-none fixed z-[120] max-w-[260px] truncate rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 font-sans text-[11px] font-medium text-white shadow-md dark:border-zinc-700 dark:bg-zinc-100 dark:text-zinc-900"
     >
       {tip.text}
     </div>

@@ -4,7 +4,7 @@
 @theme {
   --font-sans: "Poppins", "Hind Siliguri", ui-sans-serif, system-ui, sans-serif;
   --font-display: "Poppins", "Hind Siliguri", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-mono: "JetBrains Mono", "Poppins", "Hind Siliguri", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 @layer base {

@@ -1342,6 +1342,24 @@ export async function fetchExamCourseCatalog(): Promise<ExamCourseCatalogItem[]>
           typeof data.examCount === 'number' && Number.isFinite(data.examCount)
             ? data.examCount
             : undefined,
+        linkedBookIds: Array.isArray(data.linkedBookIds ?? data.ebookIds)
+          ? Array.from(
+              new Set<string>(
+                ((data.linkedBookIds ?? data.ebookIds) as unknown[])
+                  .map((v) => String(v ?? '').trim())
+                  .filter(Boolean)
+              )
+            )
+          : undefined,
+        linkedBookTitles: Array.isArray(data.linkedBookTitles ?? data.ebookTitles)
+          ? Array.from(
+              new Set<string>(
+                ((data.linkedBookTitles ?? data.ebookTitles) as unknown[])
+                  .map((v) => String(v ?? '').trim())
+                  .filter(Boolean)
+              )
+            )
+          : undefined,
         sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : 0,
         updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
         updatedAt: data.updatedAt ?? null,
@@ -1367,6 +1385,12 @@ export async function saveExamCourse(
   const driveFileId =
     input.driveFileId?.trim() ||
     (cleanUrl && !cleanUrl.includes('/drive/folders/') ? (extractDriveFileId(cleanUrl) ?? '') : '');
+  const linkedBookIds = Array.isArray(input.linkedBookIds)
+    ? Array.from(new Set(input.linkedBookIds.map((id) => id.trim()).filter(Boolean)))
+    : [];
+  const linkedBookTitles = Array.isArray(input.linkedBookTitles)
+    ? Array.from(new Set(input.linkedBookTitles.map((t) => t.trim()).filter(Boolean)))
+    : [];
   const path = `examCourseCatalog/${docId}`;
   try {
     await setDoc(
@@ -1384,6 +1408,8 @@ export async function saveExamCourse(
         ...(typeof input.examCount === 'number' && Number.isFinite(input.examCount)
           ? { examCount: Math.max(0, Math.round(input.examCount)) }
           : {}),
+        linkedBookIds,
+        linkedBookTitles,
         sortOrder: Number.isFinite(input.sortOrder) ? input.sortOrder : 0,
         updatedBy: adminEmail,
         updatedAt: serverTimestamp(),

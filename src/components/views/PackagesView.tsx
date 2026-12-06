@@ -5,15 +5,19 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  Ban,
   BookOpen,
   CalendarClock,
   Check,
   Clock,
   Copy,
   CreditCard,
-  Download,
+  Eraser,
   ExternalLink,
   Eye,
+  EyeOff,
+  FileCode2,
+  FileSpreadsheet,
   FolderSync,
   HelpCircle,
   Image as ImageIcon,
@@ -30,6 +34,7 @@ import {
   Smartphone,
   Sparkles,
   Store,
+  Tag,
   Trash2,
   Upload,
   UserPlus,
@@ -1367,35 +1372,36 @@ export function PackagesView({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                Packages, Course Combos &amp; Payment Checkout
+                Packages &amp; Checkout
               </h2>
-              <span className="font-mono text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
+              <span className="text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
                 {counts.active} active · {counts.hidden} hidden
               </span>
             </div>
-            <p className="mt-0.5 truncate font-mono text-[11px] text-zinc-400 dark:text-zinc-500">
-              Firestore: /packages/{'{packageId}'} · Drive Course/QB/Exam Combo + TrxID Verification
-            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => onOpenStorefront()}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 transition-colors hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
+              data-tip="Student Storefront"
+              data-tip-pos="bottom"
+              aria-label="Open Student Storefront"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 transition-colors hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
             >
               <Store className="h-3.5 w-3.5" />
-              Student Storefront
             </button>
 
             {activeTab === 'packages' && (
               <button
                 type="button"
                 onClick={openCreateModal}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white transition-colors hover:bg-indigo-700 whitespace-nowrap"
+                data-tip="New Package"
+                data-tip-pos="bottom"
+                aria-label="Create New Package"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-indigo-600 text-white transition-colors hover:bg-indigo-700"
               >
                 <Plus className="h-3.5 w-3.5" />
-                New Package
               </button>
             )}
           </div>
@@ -1437,7 +1443,7 @@ export function PackagesView({
                 />
                 {tab.label}
                 {badgeCount > 0 && (
-                  <span className="rounded bg-amber-500 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-white tabular-nums">
+                  <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white tabular-nums">
                     {badgeCount}
                   </span>
                 )}
@@ -1454,22 +1460,23 @@ export function PackagesView({
         <>
           {!loading &&
             !sortedPackages.some((p) => p.isActive && isFreePackagePrice(p.priceText)) && (
-              <div className="flex flex-col gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between dark:border-emerald-900/50 dark:bg-emerald-950/30">
+              <div className="flex items-center justify-between gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 dark:border-emerald-900/50 dark:bg-emerald-950/30">
                 <div className="min-w-0">
                   <p className="text-xs font-semibold text-emerald-950 dark:text-emerald-100">
                     Free Starter Package Missing
                   </p>
                   <p className="text-[11px] text-emerald-800 dark:text-emerald-300">
-                    নতুন ইউজাররা যেন অন্তত একটি ফ্রি প্যাকেজ (<span className="font-mono">priceText: &quot;Free&quot;</span>) থেকে কোর্স/QB/এক্সাম শুরু করতে পারে সেজন্য কমপক্ষে ১টি ফ্রি প্যাকেজ <span className="font-semibold">Active</span> রাখুন।
+                    নতুন ইউজাররা যেন ফ্রি কোর্স/QB/এক্সাম শুরু করতে পারে সেজন্য অন্তত ১টি ফ্রি প্যাকেজ Active রাখুন।
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={openCreateFreeStarterModal}
-                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-emerald-600 px-3 text-xs font-medium text-white hover:bg-emerald-700 whitespace-nowrap"
+                  data-tip="Create Free Starter Package"
+                  aria-label="Create Free Starter Package"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-emerald-600 text-white hover:bg-emerald-700"
                 >
                   <Plus className="h-3.5 w-3.5" />
-                  Create Free Starter Package
                 </button>
               </div>
             )}
@@ -1488,7 +1495,7 @@ export function PackagesView({
               );
               if (!incompleteFreePkg) return null;
               return (
-                <div className="flex flex-col gap-2.5 rounded-lg border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between dark:border-amber-900/60 dark:bg-amber-950/30">
+                <div className="flex items-center justify-between gap-2.5 rounded-lg border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 dark:border-amber-900/60 dark:bg-amber-950/30">
                   <div className="flex min-w-0 items-start gap-2">
                     <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
                     <div className="min-w-0">
@@ -1496,17 +1503,18 @@ export function PackagesView({
                         Free Package &ldquo;{incompleteFreePkg.title || incompleteFreePkg.id}&rdquo; has 0 linked courses
                       </p>
                       <p className="text-[11px] text-amber-800 dark:text-amber-300">
-                        এই ফ্রি প্যাকেজে এখনো কোনো Course, Question Bank বা Exam সিলেক্ট করা হয়নি—তাই Free Access দিলেও অ্যাপে কোনো কোর্স আনলক হবে না। Edit করে অন্তত ১টি কোর্স সিলেক্ট করুন।
+                        এই ফ্রি প্যাকেজে কোনো Course, Question Bank বা Exam সিলেক্ট করা হয়নি—অন্তত ১টি কোর্স সিলেক্ট করুন।
                       </p>
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => openEditModal(incompleteFreePkg)}
-                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-amber-600 px-3 text-xs font-medium text-white hover:bg-amber-700 whitespace-nowrap"
+                    data-tip="Link Courses Now"
+                    aria-label="Link Courses Now"
+                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-amber-600 text-white hover:bg-amber-700"
                   >
                     <Pencil className="h-3.5 w-3.5" />
-                    Link Courses Now
                   </button>
                 </div>
               );
@@ -1516,7 +1524,7 @@ export function PackagesView({
               const missingPricePkg = sortedPackages.find((p) => !p.priceText.trim());
               if (!missingPricePkg) return null;
               return (
-                <div className="flex flex-col gap-2.5 rounded-lg border border-red-200 bg-red-50/80 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between dark:border-red-900/60 dark:bg-red-950/30">
+                <div className="flex items-center justify-between gap-2.5 rounded-lg border border-red-200 bg-red-50/80 px-3.5 py-2.5 dark:border-red-900/60 dark:bg-red-950/30">
                   <div className="flex min-w-0 items-start gap-2">
                     <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
                     <div className="min-w-0">
@@ -1524,17 +1532,18 @@ export function PackagesView({
                         Price missing on &ldquo;{missingPricePkg.title || missingPricePkg.id}&rdquo;
                       </p>
                       <p className="text-[11px] text-red-800 dark:text-red-300">
-                        খালি <span className="font-mono">priceText</span> রাখা যাবে না—অ্যাপে যেন ভুল করে Free না দেখায় সেজন্য অবশ্যই প্রাইস (<span className="font-mono">৳499</span> বা <span className="font-mono">Free</span>) সেট করুন।
+                        খালি price রাখা যাবে না—৳499 বা Free সেট করুন।
                       </p>
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => openEditModal(missingPricePkg)}
-                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-red-600 px-3 text-xs font-medium text-white hover:bg-red-700 whitespace-nowrap"
+                    data-tip="Set Price Now"
+                    aria-label="Set Price Now"
+                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-red-600 text-white hover:bg-red-700"
                   >
                     <Pencil className="h-3.5 w-3.5" />
-                    Set Price Now
                   </button>
                 </div>
               );
@@ -1613,10 +1622,11 @@ export function PackagesView({
                 <button
                   type="button"
                   onClick={openCreateModal}
-                  className="mt-1 inline-flex h-8 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700"
+                  data-tip="Create First Package"
+                  aria-label="Create First Package"
+                  className="mt-1 inline-flex h-8 w-8 items-center justify-center rounded-md bg-indigo-600 text-white hover:bg-indigo-700"
                 >
-                  <Plus className="h-3.5 w-3.5" />
-                  Create First Package
+                  <Plus className="h-4 w-4" />
                 </button>
               </div>
             ) : (
@@ -1646,7 +1656,7 @@ export function PackagesView({
                         <tr key={pkg.id} className={EXCEL_TR}>
                           <td className={`${EXCEL_TD_INDEX} whitespace-nowrap`}>
                             <div className="inline-flex items-center gap-1">
-                              <span className="min-w-[1.25rem] text-center font-mono text-xs font-semibold tabular-nums">
+                              <span className="min-w-[1.25rem] text-center text-xs font-semibold tabular-nums">
                                 {pkg.displayOrder}
                               </span>
                               <div className="flex flex-col">
@@ -1655,7 +1665,7 @@ export function PackagesView({
                                   disabled={isBusy || pkg.displayOrder <= 1}
                                   onClick={() => handleStepOrder(pkg, -1)}
                                   className="rounded p-0.5 text-zinc-400 hover:bg-zinc-200 hover:text-zinc-800 disabled:opacity-30 dark:hover:bg-zinc-700 dark:hover:text-zinc-100"
-                                  title="Move up (lower displayOrder)"
+                                  data-tip="Move Up"
                                   aria-label={`Move ${pkg.title || pkg.id} up`}
                                 >
                                   <ArrowUp className="h-2.5 w-2.5" />
@@ -1665,7 +1675,7 @@ export function PackagesView({
                                   disabled={isBusy}
                                   onClick={() => handleStepOrder(pkg, 1)}
                                   className="rounded p-0.5 text-zinc-400 hover:bg-zinc-200 hover:text-zinc-800 disabled:opacity-30 dark:hover:bg-zinc-700 dark:hover:text-zinc-100"
-                                  title="Move down (higher displayOrder)"
+                                  data-tip="Move Down"
                                   aria-label={`Move ${pkg.title || pkg.id} down`}
                                 >
                                   <ArrowDown className="h-2.5 w-2.5" />
@@ -1706,12 +1716,12 @@ export function PackagesView({
                                     {pkg.title || (pkg.bannerMode === 'image' ? 'Image Banner' : pkg.id)}
                                   </button>
                                   {pkg.badgeText && (
-                                    <span className="shrink-0 font-mono text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">
+                                    <span className="shrink-0 text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">
                                       · {pkg.badgeText}
                                     </span>
                                   )}
                                 </div>
-                                <p className="truncate font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                                <p className="truncate text-[10px] text-zinc-500 dark:text-zinc-400">
                                   {pkg.bannerMode === 'image' ? 'Image mode' : 'Template mode'} · {pkg.id}
                                 </p>
                               </div>
@@ -1731,7 +1741,7 @@ export function PackagesView({
                                   : pkg.features.join(' · ') || 'No items linked yet'}
                               </p>
                             )}
-                            <p className="mt-0.5 max-w-[290px] truncate font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                            <p className="mt-0.5 max-w-[290px] truncate text-[10px] text-zinc-500 dark:text-zinc-400">
                               {pkg.actionUrl
                                 ? pkg.actionUrl
                                 : isFreePackagePrice(pkg.priceText)
@@ -1741,11 +1751,11 @@ export function PackagesView({
                           </td>
 
                           <td className={`${EXCEL_TD} whitespace-nowrap`}>
-                            <div className="font-mono text-xs font-semibold text-zinc-900 tabular-nums dark:text-zinc-100">
+                            <div className="text-xs font-semibold text-zinc-900 tabular-nums dark:text-zinc-100">
                               {formatPreviewPrice(pkg.priceText) || '—'}
                             </div>
                             {pkg.originalPriceText && (
-                              <div className="font-mono text-[10px] text-zinc-400 line-through tabular-nums dark:text-zinc-500">
+                              <div className="text-[10px] text-zinc-400 line-through tabular-nums dark:text-zinc-500">
                                 {formatPreviewPrice(pkg.originalPriceText)}
                               </div>
                             )}
@@ -1759,7 +1769,7 @@ export function PackagesView({
                           </td>
 
                           <td
-                            className={`${EXCEL_TD} font-mono text-[11px] text-zinc-500 tabular-nums whitespace-nowrap dark:text-zinc-400`}
+                            className={`${EXCEL_TD} text-[11px] text-zinc-500 tabular-nums whitespace-nowrap dark:text-zinc-400`}
                           >
                             {formatRelativeTime(pkg.updatedAt)}
                           </td>
@@ -1769,18 +1779,18 @@ export function PackagesView({
                               <button
                                 type="button"
                                 onClick={() => onOpenStorefront(pkg.id)}
-                                className="inline-flex h-7 items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-2 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100 whitespace-nowrap dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
-                                title="Test checkout on Student Storefront"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
+                                data-tip="Open Checkout"
+                                aria-label={`Open checkout for ${pkg.title || pkg.id}`}
                               >
-                                <Store className="h-3 w-3" />
-                                Checkout
+                                <Store className="h-3.5 w-3.5" />
                               </button>
 
                               <button
                                 type="button"
                                 onClick={() => handleCopyText(enrollUrl, 'Enroll checkout link')}
                                 className="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-                                title="Copy website ?enroll= URL"
+                                data-tip="Copy Enroll URL"
                                 aria-label={`Copy enroll URL for ${pkg.id}`}
                               >
                                 <Link2 className="h-3.5 w-3.5" />
@@ -1790,7 +1800,7 @@ export function PackagesView({
                                 type="button"
                                 onClick={() => setQuickPreviewPkg(pkg)}
                                 className="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-                                title="Preview app card"
+                                data-tip="Preview Card"
                                 aria-label={`Preview ${pkg.id}`}
                               >
                                 <Eye className="h-3.5 w-3.5" />
@@ -1800,20 +1810,22 @@ export function PackagesView({
                                 type="button"
                                 disabled={isBusy}
                                 onClick={() => handleToggleActive(pkg)}
-                                className={`h-7 rounded border px-2 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                                data-tip={pkg.isActive ? 'Hide Package' : 'Show Package'}
+                                aria-label={pkg.isActive ? `Hide ${pkg.title || pkg.id}` : `Show ${pkg.title || pkg.id}`}
+                                className={`inline-flex h-7 w-7 items-center justify-center rounded border transition-colors ${
                                   pkg.isActive
                                     ? 'border-zinc-200 bg-white text-zinc-700 hover:bg-amber-50 hover:text-amber-800 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-amber-950/40 dark:hover:text-amber-300'
                                     : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950'
                                 }`}
                               >
-                                {pkg.isActive ? 'Hide' : 'Show'}
+                                {pkg.isActive ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                               </button>
 
                               <button
                                 type="button"
                                 onClick={() => handleDuplicate(pkg)}
                                 className="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-                                title="Duplicate package"
+                                data-tip="Duplicate"
                                 aria-label={`Duplicate ${pkg.id}`}
                               >
                                 <Layers className="h-3.5 w-3.5" />
@@ -1823,7 +1835,7 @@ export function PackagesView({
                                 type="button"
                                 onClick={() => openEditModal(pkg)}
                                 className="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-                                title="Edit package"
+                                data-tip="Edit"
                                 aria-label={`Edit ${pkg.title || pkg.id}`}
                               >
                                 <Pencil className="h-3.5 w-3.5" />
@@ -1834,7 +1846,7 @@ export function PackagesView({
                                 disabled={isBusy}
                                 onClick={() => setDeletingPkg(pkg)}
                                 className="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:text-zinc-500 dark:hover:bg-red-950/40 dark:hover:text-red-400"
-                                title="Delete package"
+                                data-tip="Delete"
                                 aria-label={`Delete ${pkg.title || pkg.id}`}
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
@@ -1872,10 +1884,11 @@ export function PackagesView({
                 <button
                   type="button"
                   onClick={handleAddPaymentMethod}
-                  className="inline-flex h-7 items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100 whitespace-nowrap dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300"
+                  data-tip="Add Payment Number"
+                  aria-label="Add payment number"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300"
                 >
-                  <Plus className="h-3 w-3" />
-                  Add Number
+                  <Plus className="h-3.5 w-3.5" />
                 </button>
               </div>
 
@@ -1921,7 +1934,7 @@ export function PackagesView({
                           handleUpdatePaymentMethod(method.id, { number: e.target.value })
                         }
                         placeholder="017XXXXXXXX"
-                        className="h-8 w-full rounded border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                        className="h-8 w-full rounded border border-zinc-200 bg-white px-2.5 text-xs tabular-nums text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
                       />
                     </div>
                     <div className="flex items-center justify-end sm:col-span-1">
@@ -1929,8 +1942,9 @@ export function PackagesView({
                         type="button"
                         disabled={payForm.paymentMethods.length <= 1}
                         onClick={() => handleRemovePaymentMethod(method.id)}
-                        className="inline-flex h-8 w-8 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30 dark:border-zinc-700 dark:bg-zinc-900"
+                        data-tip="Remove Number"
                         aria-label="Remove payment number"
+                        className="inline-flex h-8 w-8 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30 dark:border-zinc-700 dark:bg-zinc-900"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -1967,23 +1981,24 @@ export function PackagesView({
 
             {/* memorizer backup Drive Folder Verification Config */}
             <section className="rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
-              <div className="flex flex-col gap-2 border-b border-zinc-100 pb-3 sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800">
+              <div className="flex items-center justify-between gap-2 border-b border-zinc-100 pb-3 dark:border-zinc-800">
                 <div>
                   <h3 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                    Drive &ldquo;memorizer backup&rdquo; Folder (Transaction ID Verification)
+                    Backup Drive Folder
                   </h3>
                   <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                    Set folder sharing to &ldquo;Anyone with the link can view&rdquo;. Place `.json`, `.xlsx`, `.csv`, or Google Sheets here.
+                    Share as Viewer for Transaction ID files (.json, .xlsx, .csv, Sheet).
                   </p>
                 </div>
                 <button
                   type="button"
                   disabled={testingBackup}
                   onClick={handleTestBackupFolder}
-                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 disabled:opacity-60 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
+                  data-tip="Test Backup Folder"
+                  aria-label="Test Scan Backup Folder"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${testingBackup ? 'animate-spin' : ''}`} />
-                  {testingBackup ? 'Scanning...' : 'Test Scan Backup Folder'}
                 </button>
               </div>
 
@@ -2002,7 +2017,7 @@ export function PackagesView({
                       }))
                     }
                     placeholder="https://drive.google.com/drive/folders/..."
-                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
                 </div>
 
@@ -2011,7 +2026,7 @@ export function PackagesView({
                     <p className="font-semibold text-emerald-900 dark:text-emerald-200">
                       Found {backupTestResult.filesCount} file(s) · {backupTestResult.totalRecords} Transaction ID record(s)
                     </p>
-                    <ul className="mt-1.5 space-y-1 font-mono text-[11px] text-emerald-800 dark:text-emerald-300">
+                    <ul className="mt-1.5 space-y-1 text-[11px] text-emerald-800 dark:text-emerald-300">
                       {backupTestResult.files.map((f) => (
                         <li key={f.id} className="flex items-center justify-between gap-2">
                           <span className="truncate">{f.name}</span>
@@ -2026,24 +2041,26 @@ export function PackagesView({
 
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-zinc-200 bg-zinc-50 px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-950">
                   <span className="text-[11px] text-zinc-600 dark:text-zinc-400">
-                    Sample files for <span className="font-mono">memorizer backup</span>:
+                    Sample files for memorizer backup:
                   </span>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
                       onClick={handleDownloadSampleExcel}
-                      className="inline-flex h-7 items-center gap-1 rounded border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                      data-tip="Download transactions.xlsx"
+                      aria-label="Download sample transactions.xlsx"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
                     >
-                      <Download className="h-3 w-3" />
-                      transactions.xlsx
+                      <FileSpreadsheet className="h-3.5 w-3.5" />
                     </button>
                     <button
                       type="button"
                       onClick={handleDownloadSampleJson}
-                      className="inline-flex h-7 items-center gap-1 rounded border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                      data-tip="Download transactions.json"
+                      aria-label="Download sample transactions.json"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
                     >
-                      <Download className="h-3 w-3" />
-                      transactions.json
+                      <FileCode2 className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 </div>
@@ -2065,9 +2082,11 @@ export function PackagesView({
                   <button
                     type="button"
                     onClick={() => setPayForm((prev) => ({ ...prev, qrCodeImageUrl: '' }))}
-                    className="text-[11px] font-medium text-red-600 hover:underline dark:text-red-400"
+                    data-tip="Clear Custom QR"
+                    aria-label="Clear Custom QR"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
                   >
-                    Clear Custom QR
+                    <Eraser className="h-3.5 w-3.5" />
                   </button>
                 )}
               </div>
@@ -2088,7 +2107,7 @@ export function PackagesView({
                       setPayForm((prev) => ({ ...prev, qrCodeImageUrl: e.target.value }))
                     }
                     placeholder="https://drive.google.com/file/d/... or upload below"
-                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
                 </div>
 
@@ -2135,14 +2154,17 @@ export function PackagesView({
                   )}
                 </div>
 
-                <button
-                  type="submit"
-                  disabled={savingPay}
-                  className="flex h-9 w-full items-center justify-center gap-1.5 rounded-md bg-indigo-600 px-4 text-xs font-medium text-white transition-colors hover:bg-indigo-700 disabled:opacity-60"
-                >
-                  <Save className="h-3.5 w-3.5" />
-                  {savingPay ? 'Saving Settings...' : 'Save Payment & Backup Settings'}
-                </button>
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={savingPay}
+                    data-tip={savingPay ? 'Saving...' : 'Save Payment Settings'}
+                    aria-label="Save Payment & Backup Settings"
+                    className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-md bg-indigo-600 px-4 text-xs font-medium text-white transition-colors hover:bg-indigo-700 disabled:opacity-60"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
             </section>
           </div>
@@ -2167,8 +2189,7 @@ export function PackagesView({
                     Manual Grant by Student Gmail
                   </h3>
                   <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                    সরাসরি যেকোনো স্টুডেন্টের Gmail-এ প্যাকেজ আনলক করুন। আগে লগইন না থাকলেও{' '}
-                    <span className="font-mono">emailEntitlements</span> সেভ থাকবে।
+                    সরাসরি যেকোনো স্টুডেন্টের Gmail-এ প্যাকেজ আনলক করুন।
                   </p>
                 </div>
               </div>
@@ -2185,7 +2206,7 @@ export function PackagesView({
                   value={grantEmail}
                   onChange={(e) => setGrantEmail(e.target.value)}
                   placeholder="student@gmail.com"
-                  className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                 />
               </div>
 
@@ -2215,7 +2236,7 @@ export function PackagesView({
                   value={grantTrxId}
                   onChange={(e) => setGrantTrxId(e.target.value)}
                   placeholder="AUTO_GRANT"
-                  className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs uppercase text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs uppercase text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                 />
               </div>
 
@@ -2235,10 +2256,11 @@ export function PackagesView({
                 <button
                   type="submit"
                   disabled={grantBusy || sortedPackages.length === 0}
-                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60 whitespace-nowrap"
+                  data-tip={grantBusy ? 'Granting...' : 'Grant Access'}
+                  aria-label="Grant Access"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-60"
                 >
                   <Check className="h-3.5 w-3.5" />
-                  {grantBusy ? 'Granting...' : 'Grant Access'}
                 </button>
               </div>
             </div>
@@ -2258,17 +2280,18 @@ export function PackagesView({
             </div>
 
             <div className="flex items-center gap-2">
-              <span className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+              <span className="text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
                 Pending: {pendingEnrollments.length} · Total: {enrollments.length}
               </span>
               <button
                 type="button"
                 onClick={loadEnrollments}
                 disabled={enrollmentsLoading}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
+                data-tip="Refresh Enrollments"
+                aria-label="Refresh Enrollments"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${enrollmentsLoading ? 'animate-spin' : ''}`} />
-                Refresh
               </button>
             </div>
           </div>
@@ -2283,7 +2306,7 @@ export function PackagesView({
                 </h3>
               </div>
               <span className="text-[11px] text-amber-800 dark:text-amber-300">
-                Verify payment TrxID &amp; click Approve to unlock courses on student Gmail
+                Verify payment TrxID &amp; approve to unlock
               </span>
             </div>
 
@@ -2321,7 +2344,7 @@ export function PackagesView({
                             <p className="font-medium text-zinc-900 dark:text-zinc-100">
                               {rec.userName || 'Student'}
                             </p>
-                            <p className="font-mono text-[11px] text-zinc-600 dark:text-zinc-300">
+                            <p className="text-[11px] text-zinc-600 dark:text-zinc-300">
                               {rec.userEmail}
                             </p>
                           </td>
@@ -2329,38 +2352,41 @@ export function PackagesView({
                             <p className="font-medium text-zinc-900 dark:text-zinc-100">
                               {rec.packageTitle}
                             </p>
-                            <p className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                            <p className="text-[10px] text-zinc-500 dark:text-zinc-400">
                               {rec.priceText || rec.packageId}
                             </p>
                           </td>
-                          <td className={`${EXCEL_TD} font-mono text-xs font-semibold text-indigo-700 dark:text-indigo-300`}>
+                          <td className={`${EXCEL_TD} text-xs font-semibold text-indigo-700 dark:text-indigo-300`}>
                             {rec.normalizedTransactionId || rec.transactionId}
                           </td>
-                          <td className={`${EXCEL_TD} font-mono text-xs`}>
+                          <td className={`${EXCEL_TD} text-xs tabular-nums`}>
                             {rec.paymentMethod}
                             {rec.senderPhone ? ` · ${rec.senderPhone}` : ''}
                           </td>
-                          <td className={`${EXCEL_TD} font-mono text-[11px] text-zinc-500 tabular-nums`}>
+                          <td className={`${EXCEL_TD} text-[11px] text-zinc-500 tabular-nums`}>
                             {formatDateTime(rec.enrolledAt)}
                           </td>
                           <td className={`${EXCEL_TD} text-right whitespace-nowrap`}>
-                            <div className="inline-flex items-center justify-end gap-1.5">
+                            <div className="inline-flex items-center justify-end gap-1">
                               <button
                                 type="button"
                                 disabled={busyRow}
                                 onClick={() => handleApprovePendingEnrollment(rec)}
-                                className="inline-flex h-7 items-center gap-1 rounded bg-emerald-600 px-2.5 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:opacity-60"
+                                data-tip={busyRow ? 'Approving...' : 'Approve'}
+                                aria-label={`Approve ${rec.userEmail}`}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-60"
                               >
-                                <Check className="h-3 w-3" />
-                                {busyRow ? 'Working...' : 'Approve'}
+                                <Check className="h-3.5 w-3.5" />
                               </button>
                               <button
                                 type="button"
                                 disabled={busyRow}
                                 onClick={() => handleRejectPendingEnrollment(rec)}
-                                className="inline-flex h-7 items-center gap-1 rounded border border-red-200 bg-red-50 px-2 text-[11px] font-medium text-red-700 hover:bg-red-100 disabled:opacity-60 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+                                data-tip="Reject"
+                                aria-label={`Reject ${rec.userEmail}`}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 disabled:opacity-60 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
                               >
-                                Reject
+                                <X className="h-3.5 w-3.5" />
                               </button>
                             </div>
                           </td>
@@ -2416,7 +2442,7 @@ export function PackagesView({
                             <p className="font-medium text-zinc-900 dark:text-zinc-100">
                               {rec.userName || 'Student'}
                             </p>
-                            <p className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                            <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
                               {rec.userEmail}
                             </p>
                           </td>
@@ -2424,15 +2450,15 @@ export function PackagesView({
                             <p className="font-medium text-zinc-900 dark:text-zinc-100">
                               {rec.packageTitle}
                             </p>
-                            <p className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                            <p className="text-[10px] text-zinc-500 tabular-nums dark:text-zinc-400">
                               {rec.includedCourseIds.length}C · {rec.includedQbIds.length}QB ·{' '}
                               {rec.includedExamCourseIds.length + rec.includedExamIds.length}E
                             </p>
                           </td>
-                          <td className={`${EXCEL_TD} font-mono text-xs font-semibold text-indigo-700 dark:text-indigo-300`}>
+                          <td className={`${EXCEL_TD} text-xs font-semibold text-indigo-700 dark:text-indigo-300`}>
                             {rec.normalizedTransactionId || rec.transactionId}
                           </td>
-                          <td className={`${EXCEL_TD} font-mono text-xs tabular-nums`}>
+                          <td className={`${EXCEL_TD} text-xs tabular-nums`}>
                             <span>{rec.paymentMethod}</span>
                             {rec.matchedAmount
                               ? ` · ৳${rec.matchedAmount}`
@@ -2440,7 +2466,7 @@ export function PackagesView({
                                 ? ` · ${rec.priceText}`
                                 : ''}
                             {rec.note && (
-                              <p className="font-sans text-[10px] text-zinc-500 dark:text-zinc-400">
+                              <p className="text-[10px] text-zinc-500 dark:text-zinc-400">
                                 {rec.note}
                               </p>
                             )}
@@ -2457,7 +2483,7 @@ export function PackagesView({
                               }
                             />
                           </td>
-                          <td className={`${EXCEL_TD} font-mono text-[11px] text-zinc-500 tabular-nums`}>
+                          <td className={`${EXCEL_TD} text-[11px] text-zinc-500 tabular-nums`}>
                             {formatDateTime(rec.enrolledAt)}
                           </td>
                           <td className={`${EXCEL_TD} text-right`}>
@@ -2465,9 +2491,11 @@ export function PackagesView({
                               <button
                                 type="button"
                                 onClick={() => setRevokingRecord(rec)}
-                                className="h-7 rounded border border-red-200 bg-red-50 px-2 text-[11px] font-medium text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+                                data-tip="Revoke Enrollment"
+                                aria-label={`Revoke ${rec.userEmail}`}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
                               >
-                                Revoke
+                                <Ban className="h-3.5 w-3.5" />
                               </button>
                             )}
                           </td>
@@ -2489,7 +2517,7 @@ export function PackagesView({
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
           {/* Left: Updated Firestore Rules */}
           <section className="space-y-3 rounded-lg border border-zinc-200 bg-white p-4 lg:col-span-6 dark:border-zinc-800 dark:bg-zinc-900">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-100 pb-3 dark:border-zinc-800">
+            <div className="flex items-center justify-between gap-2 border-b border-zinc-100 pb-3 dark:border-zinc-800">
               <div className="flex items-center gap-2">
                 <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                 <div>
@@ -2504,15 +2532,16 @@ export function PackagesView({
               <button
                 type="button"
                 onClick={() => handleCopyText(firestoreRulesRaw, 'Updated firestore.rules')}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700"
+                data-tip="Copy Firestore Rules"
+                aria-label="Copy Firestore Rules"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-indigo-600 text-white hover:bg-indigo-700"
               >
                 <Copy className="h-3.5 w-3.5" />
-                Copy Rules
               </button>
             </div>
 
             <div className="rounded-md border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
-              নতুন রুলসে <span className="font-mono">isFreePackageDoc(packageId)</span> যোগ করা হয়েছে—ফলে Free প্যাকেজের ক্ষেত্রে ইউজার সরাসরি মোবাইল অ্যাপ বা ওয়েবসাইট থেকে <span className="font-mono">packageEntitlements</span> ও <span className="font-mono">enrolledPackages</span> লিখতে পারবে।
+              নতুন রুলসে isFreePackageDoc(packageId) যোগ করা হয়েছে—ফলে Free প্যাকেজের ক্ষেত্রে ইউজার সরাসরি মোবাইল অ্যাপ বা ওয়েবসাইট থেকে packageEntitlements ও enrolledPackages লিখতে পারবে।
             </div>
 
             <pre className="max-h-96 overflow-auto rounded-md border border-zinc-200 bg-zinc-950 p-3 font-mono text-[11px] leading-relaxed text-zinc-100 dark:border-zinc-800">
@@ -2522,7 +2551,7 @@ export function PackagesView({
 
           {/* Right: Android App Integration Structure */}
           <section className="space-y-3 rounded-lg border border-zinc-200 bg-white p-4 lg:col-span-6 dark:border-zinc-800 dark:bg-zinc-900">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-100 pb-3 dark:border-zinc-800">
+            <div className="flex items-center justify-between gap-2 border-b border-zinc-100 pb-3 dark:border-zinc-800">
               <div className="flex items-center gap-2">
                 <Smartphone className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
                 <div>
@@ -2537,26 +2566,21 @@ export function PackagesView({
               <button
                 type="button"
                 onClick={() => handleCopyText(ANDROID_SYNC_KOTLIN_SNIPPET, 'Android Kotlin snippet')}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
+                data-tip="Copy Kotlin Code"
+                aria-label="Copy Android Kotlin Code"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
               >
                 <Copy className="h-3.5 w-3.5" />
-                Copy Kotlin Code
               </button>
             </div>
 
             <ul className="space-y-1.5 text-[11px] text-zinc-700 dark:text-zinc-300">
               <li>
                 • <span className="font-semibold">App Launch / Sync:</span>{' '}
-                <span className="font-mono">users/{'{uid}'}/sync/packageEntitlements</span> থেকে{' '}
-                <span className="font-mono">unlockedCourseIds</span>,{' '}
-                <span className="font-mono">unlockedCourseKeys</span>,{' '}
-                <span className="font-mono">unlockedCourseDriveFileIds</span>,{' '}
-                <span className="font-mono">unlockedQbIds</span>, এবং{' '}
-                <span className="font-mono">unlockedExamCourseIds</span> পড়ে কোর্স আনলক করুন।
+                users/{'{uid}'}/sync/packageEntitlements থেকে unlockedCourseIds, unlockedCourseKeys, unlockedCourseDriveFileIds, unlockedQbIds, এবং unlockedExamCourseIds পড়ে কোর্স আনলক করুন।
               </li>
               <li>
-                • <span className="font-semibold">Free Package Tap:</span> প্যাকেজের{' '}
-                <span className="font-mono">priceText</span> <span className="font-mono">&quot;Free&quot;</span> হলে ব্রাউজারে না পাঠিয়ে অ্যাপ থেকেই সরাসরি এনরোলমেন্ট সেভ করুন।
+                • <span className="font-semibold">Free Package Tap:</span> প্যাকেজের priceText &quot;Free&quot; হলে ব্রাউজারে না পাঠিয়ে অ্যাপ থেকেই সরাসরি এনরোলমেন্ট সেভ করুন।
               </li>
             </ul>
 
@@ -2593,6 +2617,8 @@ export function PackagesView({
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
+                data-tip="Close"
+                aria-label="Close package dialog"
                 className="rounded p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
               >
                 <X className="h-4 w-4" />
@@ -2650,7 +2676,7 @@ export function PackagesView({
                         setForm({ ...form, imageUrl: e.target.value });
                       }}
                       placeholder="https://... (Firebase Storage, CDN, or Google Drive share link)"
-                      className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                      className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                     />
                   </div>
                 )}
@@ -2678,7 +2704,7 @@ export function PackagesView({
                         }));
                       }}
                       placeholder="e.g. bcs_47_bundle"
-                      className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:bg-white focus:outline-none disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                      className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:bg-white focus:outline-none disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                     />
                   </div>
                   <div className="sm:col-span-3">
@@ -2695,7 +2721,7 @@ export function PackagesView({
                           displayOrder: Math.max(1, Number(e.target.value) || 1),
                         })
                       }
-                      className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                      className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs tabular-nums text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                     />
                   </div>
                   <div className="sm:col-span-4">
@@ -2763,7 +2789,7 @@ export function PackagesView({
                       <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                         Drive Course / QB / Exam Combination
                       </p>
-                      <p className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                      <p className="text-[10px] text-zinc-500 tabular-nums dark:text-zinc-400">
                         {form.includedCourseIds.length} Courses · {form.includedQbIds.length} QB ·{' '}
                         {form.includedExamCourseIds.length} Exam Courses · {form.includedExamIds.length} Exams selected
                       </p>
@@ -2773,12 +2799,13 @@ export function PackagesView({
                         type="button"
                         disabled={syncingDriveCombo === comboTab}
                         onClick={() => handleSyncDriveFolderForCombo(comboTab)}
-                        className="inline-flex h-7 items-center gap-1 rounded border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                        data-tip="Sync Drive List"
+                        aria-label="Sync Drive List"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
                       >
                         <FolderSync
-                          className={`h-3 w-3 ${syncingDriveCombo === comboTab ? 'animate-spin' : ''}`}
+                          className={`h-3.5 w-3.5 ${syncingDriveCombo === comboTab ? 'animate-spin' : ''}`}
                         />
-                        {syncingDriveCombo === comboTab ? 'Syncing...' : 'Sync Drive List'}
                       </button>
                     )}
                   </div>
@@ -2868,7 +2895,7 @@ export function PackagesView({
                                   />
                                   <span className="truncate font-medium">{c.title}</span>
                                 </div>
-                                <span className="shrink-0 font-mono text-[10px] text-zinc-400">
+                                <span className="shrink-0 text-[10px] text-zinc-400">
                                   {c.category || 'Course'}
                                 </span>
                               </label>
@@ -2880,7 +2907,7 @@ export function PackagesView({
                     {comboTab === 'qb' &&
                       (filteredComboQbs.length === 0 ? (
                         <p className="py-4 text-center text-[11px] text-zinc-500">
-                          No Question Bank items found. Click &ldquo;Sync Drive List&rdquo; above.
+                          No Question Bank items found. Sync Drive list above.
                         </p>
                       ) : (
                         <div className="space-y-0.5">
@@ -2904,7 +2931,7 @@ export function PackagesView({
                                   />
                                   <span className="truncate font-medium">{qb.title}</span>
                                 </div>
-                                <span className="shrink-0 font-mono text-[10px] text-zinc-400">
+                                <span className="shrink-0 text-[10px] text-zinc-400">
                                   {qb.category || 'QB'}
                                 </span>
                               </label>
@@ -2940,7 +2967,7 @@ export function PackagesView({
                                       {ec.title}
                                     </span>
                                   </div>
-                                  <span className="shrink-0 font-mono text-[10px] text-zinc-400">
+                                  <span className="shrink-0 text-[10px] text-zinc-400 tabular-nums">
                                     {childExams.length} exams
                                   </span>
                                 </label>
@@ -2963,7 +2990,7 @@ export function PackagesView({
                                             />
                                             <span className="truncate">{ex.title}</span>
                                           </div>
-                                          <span className="shrink-0 font-mono text-[10px] text-zinc-400">
+                                          <span className="shrink-0 text-[10px] text-zinc-400">
                                             {ex.status}
                                           </span>
                                         </label>
@@ -3001,9 +3028,11 @@ export function PackagesView({
                             actionUrl: !actionUrlTouched ? '' : prev.actionUrl,
                           }))
                         }
-                        className="text-[10px] font-semibold text-emerald-600 hover:underline dark:text-emerald-400"
+                        data-tip="Set Free Price"
+                        aria-label="Set Free Price"
+                        className="inline-flex h-5 w-5 items-center justify-center rounded text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
                       >
-                        Set Free
+                        <Tag className="h-3 w-3" />
                       </button>
                     </div>
                     <input
@@ -3012,7 +3041,7 @@ export function PackagesView({
                       value={form.priceText}
                       onChange={(e) => setForm({ ...form, priceText: e.target.value })}
                       placeholder="৳499 or Free"
-                      className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                      className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs tabular-nums text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                     />
                   </div>
                   <div>
@@ -3024,7 +3053,7 @@ export function PackagesView({
                       value={form.originalPriceText}
                       onChange={(e) => setForm({ ...form, originalPriceText: e.target.value })}
                       placeholder="৳999"
-                      className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                      className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs tabular-nums text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                     />
                   </div>
                   <div>
@@ -3056,7 +3085,7 @@ export function PackagesView({
                         value={form.accentColorHex}
                         onChange={(e) => setForm({ ...form, accentColorHex: e.target.value })}
                         placeholder="#4F46E5"
-                        className="h-8 w-full min-w-0 rounded-md border border-zinc-200 bg-white px-2 font-mono text-[11px] text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                        className="h-8 w-full min-w-0 rounded-md border border-zinc-200 bg-white px-2 text-[11px] text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                       />
                     </div>
                   </div>
@@ -3124,9 +3153,11 @@ export function PackagesView({
                     <button
                       type="button"
                       onClick={handleAddCustomFeature}
-                      className="h-7 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
+                      data-tip="Add Feature"
+                      aria-label="Add extra feature"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
                     >
-                      Add
+                      <Plus className="h-3.5 w-3.5" />
                     </button>
                   </div>
 
@@ -3141,6 +3172,7 @@ export function PackagesView({
                           <button
                             type="button"
                             onClick={() => handleRemoveFeatureTag(feat)}
+                            data-tip="Remove Feature"
                             className="text-zinc-400 hover:text-red-500"
                             aria-label={`Remove ${feat}`}
                           >
@@ -3175,7 +3207,7 @@ export function PackagesView({
                           ? 'Enroll Action URL (Optional — empty opens in-app)'
                           : 'Enroll Action URL (opens Website Checkout)'}
                       </label>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-1">
                         {form.actionUrl.trim() && (
                           <button
                             type="button"
@@ -3183,9 +3215,11 @@ export function PackagesView({
                               setActionUrlTouched(true);
                               setForm((prev) => ({ ...prev, actionUrl: '' }));
                             }}
-                            className="text-[10px] font-medium text-zinc-500 hover:underline dark:text-zinc-400"
+                            data-tip="Clear URL"
+                            aria-label="Clear Enroll URL"
+                            className="inline-flex h-5 w-5 items-center justify-center rounded text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
                           >
-                            Clear URL
+                            <Eraser className="h-3 w-3" />
                           </button>
                         )}
                         <button
@@ -3198,9 +3232,11 @@ export function PackagesView({
                               actionUrl: buildWebsiteEnrollUrl(targetId),
                             }));
                           }}
-                          className="text-[10px] font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                          data-tip="Use Website URL"
+                          aria-label="Use Website Checkout URL"
+                          className="inline-flex h-5 w-5 items-center justify-center rounded text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/40"
                         >
-                          Use Website URL
+                          <Link2 className="h-3 w-3" />
                         </button>
                       </div>
                     </div>
@@ -3216,7 +3252,7 @@ export function PackagesView({
                           ? 'Leave empty for direct in-app Free access'
                           : buildWebsiteEnrollUrl(form.id || 'package')
                       }
-                      className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                      className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                     />
                     {isFreePackagePrice(form.priceText) && (
                       <p className="mt-1 text-[10px] text-emerald-700 dark:text-emerald-400">
@@ -3335,12 +3371,12 @@ export function PackagesView({
                           {(form.priceText || form.originalPriceText) && (
                             <div className="shrink-0 text-right">
                               {form.priceText && (
-                                <div className="font-mono text-lg font-bold leading-none tabular-nums">
+                                <div className="text-lg font-bold leading-none tabular-nums">
                                   {formatPreviewPrice(form.priceText)}
                                 </div>
                               )}
                               {form.originalPriceText && (
-                                <div className="mt-0.5 font-mono text-[11px] text-white/70 line-through tabular-nums">
+                                <div className="mt-0.5 text-[11px] text-white/70 line-through tabular-nums">
                                   {formatPreviewPrice(form.originalPriceText)}
                                 </div>
                               )}
@@ -3376,7 +3412,7 @@ export function PackagesView({
                         )}
 
                         <div className="mt-3.5 flex items-center justify-between gap-2">
-                          <span className="font-mono text-[10px] text-white/75">
+                          <span className="text-[10px] text-white/75 tabular-nums">
                             #{form.displayOrder} ·{' '}
                             {isFreePackagePrice(form.priceText) && !form.actionUrl.trim()
                               ? 'Direct In-App Free'
@@ -3413,13 +3449,13 @@ export function PackagesView({
                         {form.priceText && (
                           <div className="text-right">
                             <span
-                              className="font-mono text-base font-bold tabular-nums"
+                              className="text-base font-bold tabular-nums"
                               style={{ color: safeAccent }}
                             >
                               {formatPreviewPrice(form.priceText)}
                             </span>
                             {form.originalPriceText && (
-                              <div className="font-mono text-[10px] text-zinc-400 line-through tabular-nums">
+                              <div className="text-[10px] text-zinc-400 line-through tabular-nums">
                                 {formatPreviewPrice(form.originalPriceText)}
                               </div>
                             )}
@@ -3457,7 +3493,7 @@ export function PackagesView({
                                       ? ` (${b.examCount} Exams)`
                                       : ''}
                                   </span>
-                                  <span className="shrink-0 font-mono text-[10px] text-zinc-400 uppercase">
+                                  <span className="shrink-0 text-[10px] text-zinc-400 uppercase">
                                     {b.type === 'exam_course' ? 'Exam Course' : b.type}
                                   </span>
                                 </li>
@@ -3480,7 +3516,7 @@ export function PackagesView({
                   )}
                 </div>
 
-                <div className="mt-4 space-y-1 border-t border-zinc-200 pt-3 font-mono text-[10px] text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+                <div className="mt-4 space-y-1 border-t border-zinc-200 pt-3 text-[10px] text-zinc-500 tabular-nums dark:border-zinc-800 dark:text-zinc-400">
                   <div className="truncate">
                     Enroll URL: {form.actionUrl.trim() || buildWebsiteEnrollUrl(form.id || 'package')}
                   </div>
@@ -3528,6 +3564,8 @@ export function PackagesView({
               <button
                 type="button"
                 onClick={() => setQuickPreviewPkg(null)}
+                data-tip="Close"
+                aria-label="Close preview"
                 className="rounded p-1 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
               >
                 <X className="h-4 w-4" />
@@ -3582,7 +3620,7 @@ export function PackagesView({
                               ? ` (${b.examCount} Exams)`
                               : ''}
                           </span>
-                          <span className="shrink-0 font-mono text-[10px] text-zinc-400 uppercase">
+                          <span className="shrink-0 text-[10px] text-zinc-400 uppercase">
                             {b.type === 'exam_course' ? 'Exam Course' : b.type}
                           </span>
                         </li>
@@ -3592,7 +3630,7 @@ export function PackagesView({
                 );
               })()}
 
-              <div className="flex items-center justify-between border-t border-zinc-100 pt-2.5 font-mono text-[10px] text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+              <div className="flex items-center justify-between border-t border-zinc-100 pt-2.5 text-[10px] text-zinc-500 tabular-nums dark:border-zinc-800 dark:text-zinc-400">
                 <button
                   type="button"
                   onClick={() => {
@@ -3600,9 +3638,11 @@ export function PackagesView({
                     setQuickPreviewPkg(null);
                     onOpenStorefront(id);
                   }}
-                  className="inline-flex items-center gap-1 font-sans text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                  data-tip="Open Student Checkout"
+                  aria-label="Open Student Checkout"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded border border-indigo-200 bg-indigo-50 text-indigo-600 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-400"
                 >
-                  Open Student Checkout →
+                  <Store className="h-3.5 w-3.5" />
                 </button>
                 <span>Order #{quickPreviewPkg.displayOrder}</span>
               </div>

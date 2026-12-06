@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
   Calendar,
   CheckCircle2,
   Clock,
@@ -234,15 +235,15 @@ export function MobileExamViewModal({
           >
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
-                <span className="font-mono text-[11px] font-medium text-zinc-400 tabular-nums dark:text-zinc-500">
+                <span className="text-[11px] font-medium text-zinc-400 tabular-nums dark:text-zinc-500">
                   #{exam.serialNumber}
                 </span>
                 <p className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                   {exam.title}
                 </p>
               </div>
-              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] text-zinc-500 tabular-nums dark:text-zinc-400">
-                <span className="font-sans font-medium text-zinc-600 dark:text-zinc-300">
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-zinc-500 tabular-nums dark:text-zinc-400">
+                <span className="font-medium text-zinc-600 dark:text-zinc-300">
                   {exam.subject}
                 </span>
                 <span>·</span>
@@ -258,9 +259,11 @@ export function MobileExamViewModal({
             <button
               type="button"
               onClick={() => handleOpenExamQuestions(exam)}
-              className="shrink-0 rounded-md bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-600 whitespace-nowrap dark:bg-indigo-600 dark:hover:bg-indigo-500"
+              data-tip="Open Exam"
+              aria-label={`Open ${exam.title}`}
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-zinc-900 text-white hover:bg-indigo-600 dark:bg-indigo-600 dark:hover:bg-indigo-500"
             >
-              Open
+              <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>
         ))}
@@ -282,13 +285,14 @@ export function MobileExamViewModal({
               <button
                 type="button"
                 onClick={() => setSelectedExam(null)}
-                className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-xs font-medium text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/60"
+                data-tip="Back"
+                aria-label="Back to exam list"
+                className="inline-flex h-7 w-7 items-center justify-center rounded text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/60"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
-                Back
               </button>
             ) : (
-              <span className="font-mono text-[11px] font-medium text-zinc-400 tabular-nums dark:text-zinc-500">
+              <span className="text-[11px] font-medium text-zinc-400 tabular-nums dark:text-zinc-500">
                 {courseExams.length} exams
               </span>
             )}
@@ -300,6 +304,7 @@ export function MobileExamViewModal({
             <button
               type="button"
               onClick={onClose}
+              data-tip="Close"
               className="rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
               aria-label="Close mobile exam view"
             >
@@ -334,7 +339,7 @@ export function MobileExamViewModal({
         <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
           {selectedExam ? (
             <>
-              <div className="flex items-center justify-between rounded-lg border border-zinc-200 bg-white px-3 py-2 font-mono text-[11px] text-zinc-600 tabular-nums dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400">
+              <div className="flex items-center justify-between rounded-lg border border-zinc-200 bg-white px-3 py-2 text-[11px] text-zinc-600 tabular-nums dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400">
                 <span className="inline-flex items-center gap-1">
                   <Clock className="h-3 w-3 text-zinc-400" />
                   {selectedExam.durationMinutes ?? 30}m
@@ -381,7 +386,7 @@ export function MobileExamViewModal({
                       key={q.id}
                       className="rounded-lg border border-zinc-200 bg-white p-3.5 space-y-2.5 dark:border-zinc-800 dark:bg-zinc-900"
                     >
-                      <div className="flex items-center justify-between text-[10px] font-mono text-zinc-400 tabular-nums dark:text-zinc-500">
+                      <div className="flex items-center justify-between text-[10px] text-zinc-400 tabular-nums dark:text-zinc-500">
                         <span>Q{qIdx + 1}</span>
                         <span>ID: {q.id}</span>
                       </div>
@@ -421,7 +426,7 @@ export function MobileExamViewModal({
                               className={`flex w-full items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-left text-xs transition-colors ${btnClass}`}
                             >
                               <span className="flex items-center gap-2 min-w-0">
-                                <span className="font-mono font-semibold text-zinc-500 dark:text-zinc-400">
+                                <span className="font-semibold text-zinc-500 dark:text-zinc-400">
                                   {OPTION_LETTERS[optIdx]}.
                                 </span>
                                 <span className="break-words">{optText}</span>
@@ -482,7 +487,7 @@ export function MobileExamViewModal({
                           </p>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
-                          <span className="font-mono text-xs font-semibold text-zinc-900 tabular-nums dark:text-zinc-100">
+                          <span className="text-xs font-semibold text-zinc-900 tabular-nums dark:text-zinc-100">
                             {p.obtainedMarks}/{p.totalMarks}
                           </span>
                           <StatusBadge
@@ -510,7 +515,7 @@ export function MobileExamViewModal({
                           </p>
                           <StatusBadge tone={examStatusToTone(ex.status)} label={ex.status} />
                         </div>
-                        <div className="flex flex-wrap items-center gap-x-2 font-mono text-[10px] text-zinc-500 tabular-nums dark:text-zinc-400">
+                        <div className="flex flex-wrap items-center gap-x-2 text-[10px] text-zinc-500 tabular-nums dark:text-zinc-400">
                           <span className="inline-flex items-center gap-1">
                             <Calendar className="h-3 w-3" />
                             {ex.runningDate || 'TBD'}
@@ -546,20 +551,20 @@ export function MobileExamViewModal({
                         className="flex items-center justify-between gap-2 px-3.5 py-2"
                       >
                         <div className="flex items-center gap-2 min-w-0">
-                          <span className="w-5 font-mono text-[11px] font-semibold text-zinc-500 tabular-nums dark:text-zinc-400">
+                          <span className="w-5 text-[11px] font-semibold text-zinc-500 tabular-nums dark:text-zinc-400">
                             #{idx + 1}
                           </span>
                           <div className="min-w-0">
                             <p className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                               {entry.participantName}
                             </p>
-                            <p className="font-mono text-[10px] text-zinc-400 tabular-nums dark:text-zinc-500">
+                            <p className="text-[10px] text-zinc-400 tabular-nums dark:text-zinc-500">
                               {entry.examsParticipated} exams ·{' '}
                               {formatDuration(entry.totalDurationSeconds)}
                             </p>
                           </div>
                         </div>
-                        <div className="text-right shrink-0 font-mono tabular-nums">
+                        <div className="text-right shrink-0 tabular-nums">
                           <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                             {entry.totalObtainedMarks}/{entry.totalPossibleMarks}
                           </p>

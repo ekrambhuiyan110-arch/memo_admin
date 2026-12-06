@@ -1,19 +1,26 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   BarChart3,
+  BookMarked,
   BookOpen,
   Calendar,
   Check,
   ChevronDown,
   ChevronRight,
+  Clock,
   Copy,
   Download,
+  Eraser,
   ExternalLink,
   FileSpreadsheet,
+  FolderPlus,
   HardDrive,
   Pencil,
+  Play,
   Plus,
+  Power,
   RefreshCw,
   Search,
   Smartphone,
@@ -54,6 +61,7 @@ import {
   downloadExamSingleSheetCsvTemplate,
 } from '../../services/templateGenerator';
 import type {
+  ContentCatalogItem,
   DriveFileItem,
   ExamControlItem,
   ExamCourseCatalogItem,
@@ -89,6 +97,7 @@ interface ExamsHierarchyViewProps {
   extraExamUrls?: string[];
   courses: ExamCourseCatalogItem[];
   examControls: ExamControlItem[];
+  contentCatalog?: ContentCatalogItem[];
   users: UserProfile[];
   onCoursesChange: (next: ExamCourseCatalogItem[]) => void;
   onExamControlsChange: (next: ExamControlItem[]) => void;
@@ -105,6 +114,8 @@ const EMPTY_COURSE_FORM: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'> 
   sourceUrl: '',
   isPublished: true,
   defaultEnrolled: false,
+  linkedBookIds: [],
+  linkedBookTitles: [],
   sortOrder: 1,
 };
 
@@ -138,6 +149,7 @@ export function ExamsHierarchyView({
   extraExamUrls,
   courses,
   examControls,
+  contentCatalog = [],
   users,
   onCoursesChange,
   onExamControlsChange,
@@ -165,6 +177,7 @@ export function ExamsHierarchyView({
   // Course modal
   const [courseModalOpen, setCourseModalOpen] = useState(false);
   const [courseForm, setCourseForm] = useState(EMPTY_COURSE_FORM);
+  const [bookSearchQuery, setBookSearchQuery] = useState('');
   const [editingCourseId, setEditingCourseId] = useState<string | null>(null);
   const [savingCourse, setSavingCourse] = useState(false);
   const [deletingCourse, setDeletingCourse] = useState<ExamCourseCatalogItem | null>(null);
@@ -281,6 +294,55 @@ export function ExamsHierarchyView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, user?.email, courses, examControls]);
 
+  const activeBooks = useMemo(
+    () =>
+      contentCatalog
+        .filter((i) => i.type === 'book' && !i.isDeleted && i.isPublished)
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.title.localeCompare(b.title)),
+    [contentCatalog]
+  );
+
+  const selectableBooks = useMemo(() => {
+    const byId = new Map(activeBooks.map((b) => [b.id, b]));
+    const selectedIdsList = courseForm.linkedBookIds ?? [];
+    const selectedTitlesList = courseForm.linkedBookTitles ?? [];
+    const merged: Array<{ id: string; title: string; category: string; inactive?: boolean }> =
+      activeBooks.map((b) => ({
+        id: b.id,
+        title: b.title,
+        category: b.category || 'Book',
+      }));
+
+    selectedIdsList.forEach((bookId, idx) => {
+      if (!byId.has(bookId)) {
+        const existingBook = contentCatalog.find(
+          (i) => i.type === 'book' && (i.id === bookId || i.driveFileId === bookId)
+        );
+        merged.push({
+          id: bookId,
+          title: existingBook?.title || selectedTitlesList[idx] || bookId,
+          category: existingBook?.category || 'Inactive / Missing',
+          inactive: true,
+        });
+      }
+    });
+
+    const q = bookSearchQuery.trim().toLowerCase();
+    if (!q) return merged;
+    return merged.filter(
+      (b) =>
+        b.title.toLowerCase().includes(q) ||
+        b.category.toLowerCase().includes(q) ||
+        b.id.toLowerCase().includes(q)
+    );
+  }, [
+    activeBooks,
+    courseForm.linkedBookIds,
+    courseForm.linkedBookTitles,
+    contentCatalog,
+    bookSearchQuery,
+  ]);
+
   const courseIdsSet = useMemo(() => new Set(courses.map((c) => c.courseId)), [courses]);
   const coursesMissingSourceUrl = useMemo(
     () => courses.filter((c) => !c.sourceUrl.trim()),
@@ -337,12 +399,14 @@ export function ExamsHierarchyView({
   /* ---- Course Handlers ---- */
   const openAddCourse = () => {
     setEditingCourseId(null);
+    setBookSearchQuery('');
     setCourseForm({ ...EMPTY_COURSE_FORM, sortOrder: courses.length + 1 });
     setCourseModalOpen(true);
   };
 
   const openEditCourse = (c: ExamCourseCatalogItem) => {
     setEditingCourseId(c.courseId);
+    setBookSearchQuery('');
     setCourseForm({
       courseId: c.courseId,
       title: c.title,
@@ -353,9 +417,55 @@ export function ExamsHierarchyView({
       fileName: c.fileName,
       isPublished: c.isPublished,
       defaultEnrolled: c.defaultEnrolled,
+      linkedBookIds: c.linkedBookIds ? [...c.linkedBookIds] : [],
+      linkedBookTitles: c.linkedBookTitles ? [...c.linkedBookTitles] : [],
       sortOrder: c.sortOrder,
     });
     setCourseModalOpen(true);
+  };
+
+  const toggleCourseLinkedBook = (bookId: string, bookTitle: string) => {
+    setCourseForm((prev) => {
+      const currentIds = prev.linkedBookIds ?? [];
+      const currentTitles = prev.linkedBookTitles ?? [];
+      const exists = currentIds.includes(bookId);
+      if (exists) {
+        const nextIds: string[] = [];
+        const nextTitles: string[] = [];
+        currentIds.forEach((idVal, idx) => {
+          if (idVal !== bookId) {
+            nextIds.push(idVal);
+            if (currentTitles[idx]) {
+              nextTitles.push(currentTitles[idx]);
+            }
+          }
+        });
+        const cleanTitles = nextIds.map((idVal, idx) => {
+          const match = contentCatalog.find(
+            (it) => it.type === 'book' && (it.id === idVal || it.driveFileId === idVal)
+          );
+          return match?.title || nextTitles[idx] || idVal;
+        });
+        return {
+          ...prev,
+          linkedBookIds: nextIds,
+          linkedBookTitles: cleanTitles,
+        };
+      }
+      const nextIds = [...currentIds, bookId];
+      const nextTitles = nextIds.map((idVal, idx) => {
+        if (idVal === bookId) return bookTitle;
+        const match = contentCatalog.find(
+          (it) => it.type === 'book' && (it.id === idVal || it.driveFileId === idVal)
+        );
+        return match?.title || currentTitles[idx] || idVal;
+      });
+      return {
+        ...prev,
+        linkedBookIds: nextIds,
+        linkedBookTitles: nextTitles,
+      };
+    });
   };
 
   const handleSaveCourse = async (e: React.FormEvent) => {
@@ -376,9 +486,13 @@ export function ExamsHierarchyView({
       const activeExamCount = examControls.filter(
         (ex) => ex.isPublished !== false && examBelongsToCourse(ex, sanitized)
       ).length;
+      const cleanLinkedBookIds = (courseForm.linkedBookIds ?? []).filter(Boolean);
+      const cleanLinkedBookTitles = (courseForm.linkedBookTitles ?? []).filter(Boolean);
       const { courseId: savedId, nextVersion } = await saveExamCourse(
         {
           ...courseForm,
+          linkedBookIds: cleanLinkedBookIds,
+          linkedBookTitles: cleanLinkedBookTitles,
           examCount: activeExamCount,
         },
         user.email,
@@ -391,6 +505,8 @@ export function ExamsHierarchyView({
         subtitle: courseForm.subtitle.trim(),
         description: courseForm.description.trim(),
         sourceUrl: courseForm.sourceUrl.trim(),
+        linkedBookIds: cleanLinkedBookIds,
+        linkedBookTitles: cleanLinkedBookTitles,
         examCount: activeExamCount,
         updatedBy: user.email,
       };
@@ -955,7 +1071,13 @@ export function ExamsHierarchyView({
         const parsed = parseExamWorkbookBuffer(buffer, wb.url, wb.fileId, wb.fileName);
         parsed.courses.forEach((c) => {
           parsedCoursesBatch.push(c);
-          mergedCoursesMap.set(c.courseId, { ...c, updatedBy: user.email! });
+          const existingCourse = mergedCoursesMap.get(c.courseId);
+          mergedCoursesMap.set(c.courseId, {
+            ...c,
+            linkedBookIds: existingCourse?.linkedBookIds,
+            linkedBookTitles: existingCourse?.linkedBookTitles,
+            updatedBy: user.email!,
+          });
         });
 
         const allKnownCourses = Array.from(mergedCoursesMap.values());
@@ -1174,7 +1296,13 @@ export function ExamsHierarchyView({
       // Merge locally first so we can compute exact active exam counts per course
       const courseMap = new Map(courses.map((c) => [c.courseId, c]));
       parsedResult.courses.forEach((c) => {
-        courseMap.set(c.courseId, { ...c, updatedBy: user.email! });
+        const existingCourse = courseMap.get(c.courseId);
+        courseMap.set(c.courseId, {
+          ...c,
+          linkedBookIds: existingCourse?.linkedBookIds,
+          linkedBookTitles: existingCourse?.linkedBookTitles,
+          updatedBy: user.email!,
+        });
       });
 
       const examMap = new Map(examControls.map((ex) => [ex.examId, ex]));
@@ -1270,24 +1398,25 @@ export function ExamsHierarchyView({
                       <span className="block truncate">
                         {item.title}
                         {(item.courseIds?.length ?? 0) > 1 && (
-                          <span className="ml-1.5 rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                          <span className="ml-1.5 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 tabular-nums dark:bg-indigo-950/60 dark:text-indigo-300">
                             {item.courseIds!.length} courses
                           </span>
                         )}
                       </span>
-                      <span className="block truncate font-mono text-[10px] font-normal text-zinc-500 dark:text-zinc-400">
-                        {item.examId}
-                        {item.syllabus ? ` · ${item.syllabus}` : ''}
-                      </span>
+                      {(item.syllabus || item.examId) && (
+                        <span className="block truncate text-[11px] font-normal text-zinc-500 dark:text-zinc-400">
+                          {item.syllabus || item.examId}
+                        </span>
+                      )}
                       {item.instruction && (
                         <span className="block truncate text-[10px] font-normal text-indigo-600 dark:text-indigo-400">
-                          Note: {item.instruction}
+                          {item.instruction}
                         </span>
                       )}
                     </button>
                   </td>
                   <td
-                    className={`${EXCEL_TD} font-mono text-[11px] text-zinc-700 tabular-nums whitespace-nowrap dark:text-zinc-300`}
+                    className={`${EXCEL_TD} text-[11px] text-zinc-700 tabular-nums whitespace-nowrap dark:text-zinc-300`}
                   >
                     {item.runningDate || item.examDate || '—'}
                     {item.startTime && item.endTime ? (
@@ -1297,17 +1426,17 @@ export function ExamsHierarchyView({
                     ) : null}
                   </td>
                   <td
-                    className={`${EXCEL_TD} font-mono text-[11px] text-zinc-700 tabular-nums whitespace-nowrap dark:text-zinc-300`}
+                    className={`${EXCEL_TD} text-[11px] text-zinc-700 tabular-nums whitespace-nowrap dark:text-zinc-300`}
                   >
                     {item.durationMinutes ?? 30}m
                   </td>
                   <td
-                    className={`${EXCEL_TD} font-mono text-[11px] text-zinc-700 tabular-nums whitespace-nowrap dark:text-zinc-300`}
+                    className={`${EXCEL_TD} text-[11px] text-zinc-700 tabular-nums whitespace-nowrap dark:text-zinc-300`}
                   >
                     +{item.marksPerQuestion ?? 1} / -{item.negativeMark ?? 0}
                   </td>
                   <td
-                    className={`${EXCEL_TD} font-mono text-[11px] text-zinc-600 whitespace-nowrap dark:text-zinc-400`}
+                    className={`${EXCEL_TD} text-[11px] text-zinc-600 tabular-nums whitespace-nowrap dark:text-zinc-400`}
                   >
                     {item.sheetName || '—'}
                     {item.questionCount ? ` (${item.questionCount}Q)` : ''}
@@ -1316,25 +1445,30 @@ export function ExamsHierarchyView({
                     <div className="flex items-center gap-1.5">
                       <StatusBadge tone={examStatusToTone(item.status)} label={item.status} />
                       <div className="inline-flex items-center rounded border border-zinc-200 bg-zinc-50 p-0.5 dark:border-zinc-700 dark:bg-zinc-950">
-                        {(['Running', 'Upcoming', 'Archive'] as const).map((statusOption) => {
-                          const selected = item.status === statusOption;
+                        {(
+                          [
+                            { id: 'Running' as const, icon: Play, tip: 'Set Running' },
+                            { id: 'Upcoming' as const, icon: Clock, tip: 'Set Upcoming' },
+                            { id: 'Archive' as const, icon: Archive, tip: 'Set Archive' },
+                          ] as const
+                        ).map((opt) => {
+                          const Icon = opt.icon;
+                          const selected = item.status === opt.id;
                           return (
                             <button
-                              key={statusOption}
+                              key={opt.id}
                               type="button"
                               disabled={isBusy}
-                              onClick={() => handleQuickStatus(item, statusOption)}
-                              className={`rounded px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap ${
+                              onClick={() => handleQuickStatus(item, opt.id)}
+                              data-tip={opt.tip}
+                              aria-label={opt.tip}
+                              className={`inline-flex h-5 w-5 items-center justify-center rounded ${
                                 selected
-                                  ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
-                                  : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
+                                  ? 'bg-white text-indigo-600 shadow-xs dark:bg-zinc-800 dark:text-indigo-400'
+                                  : 'text-zinc-400 hover:text-zinc-900 dark:text-zinc-500 dark:hover:text-zinc-200'
                               }`}
                             >
-                              {statusOption === 'Upcoming'
-                                ? 'Up'
-                                : statusOption === 'Running'
-                                  ? 'Run'
-                                  : 'Arch'}
+                              <Icon className="h-3 w-3" />
                             </button>
                           );
                         })}
@@ -1346,13 +1480,15 @@ export function ExamsHierarchyView({
                       type="button"
                       disabled={isBusy}
                       onClick={() => handleToggleExamPublished(item)}
-                      className={`rounded border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${
+                      data-tip={item.isPublished ? 'Active — Click to Deactivate' : 'Inactive — Click to Activate'}
+                      aria-label={item.isPublished ? 'Deactivate exam' : 'Activate exam'}
+                      className={`inline-flex h-7 w-7 items-center justify-center rounded border ${
                         item.isPublished
                           ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300'
-                          : 'border-zinc-200 bg-white text-zinc-500 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400'
+                          : 'border-zinc-200 bg-white text-zinc-400 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-500'
                       }`}
                     >
-                      {item.isPublished ? 'Active' : 'Inactive'}
+                      <Power className="h-3.5 w-3.5" />
                     </button>
                   </td>
                   <td className={`${EXCEL_TD} text-right whitespace-nowrap`}>
@@ -1362,37 +1498,40 @@ export function ExamsHierarchyView({
                         onClick={() =>
                           isEditingInline ? setInlineEditId(null) : openInlineRoutine(item)
                         }
-                        className={`inline-flex h-7 items-center gap-1 rounded border px-2 text-[11px] font-medium ${
+                        data-tip="Schedule / Routine"
+                        aria-label={`Schedule ${item.title}`}
+                        className={`inline-flex h-7 w-7 items-center justify-center rounded border ${
                           isEditingInline
                             ? 'border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-                            : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800'
+                            : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:bg-zinc-800'
                         }`}
-                        title="Schedule / Routine"
                       >
-                        <Calendar className="h-3 w-3" />
-                        Date
+                        <Calendar className="h-3.5 w-3.5" />
                       </button>
                       <button
                         type="button"
                         onClick={() => setAnalyticsTarget({ kind: 'exam', exam: item })}
+                        data-tip="Analytics"
+                        aria-label={`Analytics for ${item.title}`}
                         className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
-                        title="Analytics"
                       >
                         <BarChart3 className="h-3.5 w-3.5" />
                       </button>
                       <button
                         type="button"
                         onClick={() => onOpenExamLeaderboard(item.examId)}
+                        data-tip="Leaderboard"
+                        aria-label={`Leaderboard for ${item.title}`}
                         className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
-                        title="Leaderboard"
                       >
                         <Trophy className="h-3.5 w-3.5" />
                       </button>
                       <button
                         type="button"
                         onClick={() => openEditControl(item)}
-                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                        data-tip="Edit Exam"
                         aria-label={`Edit ${item.title}`}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
                       >
                         <Pencil className="h-3.5 w-3.5" />
                       </button>
@@ -1400,8 +1539,9 @@ export function ExamsHierarchyView({
                         type="button"
                         disabled={isBusy}
                         onClick={() => setDeletingControl(item)}
-                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-500 dark:hover:border-red-900/60 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+                        data-tip="Delete Exam"
                         aria-label={`Delete ${item.title}`}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-500 dark:hover:border-red-900/60 dark:hover:bg-red-950/40 dark:hover:text-red-400"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -1430,7 +1570,7 @@ export function ExamsHierarchyView({
                                   serialNumber: Number(e.target.value),
                                 }))
                               }
-                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 font-mono text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                             />
                           </div>
                           <div>
@@ -1461,7 +1601,7 @@ export function ExamsHierarchyView({
                                   markArchive: false,
                                 }))
                               }
-                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                             />
                           </div>
                           <div>
@@ -1478,7 +1618,7 @@ export function ExamsHierarchyView({
                                   durationMinutes: Number(e.target.value),
                                 }))
                               }
-                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 font-mono text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                             />
                           </div>
                           <div>
@@ -1496,7 +1636,7 @@ export function ExamsHierarchyView({
                                   marksPerQuestion: Number(e.target.value),
                                 }))
                               }
-                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 font-mono text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                             />
                           </div>
                           <div>
@@ -1514,7 +1654,7 @@ export function ExamsHierarchyView({
                                   negativeMark: Number(e.target.value),
                                 }))
                               }
-                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 font-mono text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                             />
                           </div>
                           <div>
@@ -1527,7 +1667,7 @@ export function ExamsHierarchyView({
                               onChange={(e) =>
                                 setInlineDraft((d) => ({ ...d, startTime: e.target.value }))
                               }
-                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                             />
                           </div>
                           <div>
@@ -1540,7 +1680,7 @@ export function ExamsHierarchyView({
                               onChange={(e) =>
                                 setInlineDraft((d) => ({ ...d, endTime: e.target.value }))
                               }
-                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                             />
                           </div>
                         </div>
@@ -1556,7 +1696,7 @@ export function ExamsHierarchyView({
                               onChange={(e) =>
                                 setInlineDraft((d) => ({ ...d, sheetName: e.target.value }))
                               }
-                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                             />
                           </div>
                           <div>
@@ -1618,18 +1758,21 @@ export function ExamsHierarchyView({
                             <button
                               type="button"
                               onClick={() => setInlineEditId(null)}
-                              className="h-7 rounded border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                              data-tip="Cancel"
+                              aria-label="Cancel inline edit"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
                             >
-                              Cancel
+                              <X className="h-3.5 w-3.5" />
                             </button>
                             <button
                               type="button"
                               disabled={isBusy}
                               onClick={() => handleSaveInlineRoutine(item)}
-                              className="inline-flex h-7 items-center gap-1 rounded bg-indigo-600 px-2.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
+                              data-tip="Save Routine"
+                              aria-label="Save routine"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-60"
                             >
                               <Check className="h-3.5 w-3.5" />
-                              Save
                             </button>
                           </div>
                         </div>
@@ -1685,10 +1828,11 @@ export function ExamsHierarchyView({
               <button
                 type="button"
                 onClick={() => setMobileViewCourse(courses[0])}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-800 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
+                data-tip="Mobile Exam View"
+                aria-label="Mobile Exam View"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-800 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
               >
                 <Smartphone className="h-3.5 w-3.5" />
-                Mobile View
               </button>
             )}
             <button
@@ -1697,10 +1841,11 @@ export function ExamsHierarchyView({
                 downloadExamMultiSheetTemplate();
                 showToast('Exam workbook template downloaded', 'success');
               }}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
+              data-tip="Download .xlsx Template"
+              aria-label="Download .xlsx Template"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
             >
-              <Download className="h-3.5 w-3.5" />
-              .xlsx
+              <FileSpreadsheet className="h-3.5 w-3.5" />
             </button>
             <button
               type="button"
@@ -1708,19 +1853,21 @@ export function ExamsHierarchyView({
                 downloadExamSingleSheetCsvTemplate();
                 showToast('Exam CSV template downloaded', 'success');
               }}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
+              data-tip="Download .csv Template"
+              aria-label="Download .csv Template"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
             >
               <Download className="h-3.5 w-3.5" />
-              .csv
             </button>
             {onOpenTemplatesGuide && (
               <button
                 type="button"
                 onClick={() => onOpenTemplatesGuide('exam')}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                data-tip="Exam Workbook Guide"
+                aria-label="Exam Workbook Guide"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
               >
                 <BookOpen className="h-3.5 w-3.5" />
-                Guide
               </button>
             )}
             {boundExamUrls.length > 0 && (
@@ -1728,35 +1875,39 @@ export function ExamsHierarchyView({
                 type="button"
                 disabled={syncingFolderAll}
                 onClick={() => handleSyncAllFromExamFolder(false, false)}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100 disabled:opacity-60 whitespace-nowrap dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
+                data-tip={syncingFolderAll ? 'Syncing Drive Exams...' : 'Sync Drive Exams'}
+                aria-label="Sync Drive Exams"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 disabled:opacity-60 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${syncingFolderAll ? 'animate-spin' : ''}`} />
-                {syncingFolderAll ? 'Syncing...' : 'Sync Drive'}
               </button>
             )}
             <button
               type="button"
               onClick={openImportModal}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100 whitespace-nowrap dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
+              data-tip="Import Workbook"
+              aria-label="Import Workbook"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
             >
-              <FileSpreadsheet className="h-3.5 w-3.5" />
-              Import Sheet
+              <Upload className="h-3.5 w-3.5" />
             </button>
             <button
               type="button"
               onClick={openAddCourse}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              data-tip="Add Exam Course"
+              aria-label="Add Exam Course"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
-              <Plus className="h-3.5 w-3.5" />
-              Course
+              <FolderPlus className="h-3.5 w-3.5" />
             </button>
             <button
               type="button"
               onClick={() => openAddControl()}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700 whitespace-nowrap"
+              data-tip="Add Exam"
+              aria-label="Add Exam"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-indigo-600 text-white hover:bg-indigo-700"
             >
-              <Plus className="h-3.5 w-3.5" />
-              Exam
+              <Plus className="h-4 w-4" />
             </button>
           </div>
         </div>
@@ -1766,9 +1917,7 @@ export function ExamsHierarchyView({
       {boundExamUrls.length === 0 && (
         <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/35 dark:text-amber-200">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-400" />
-          <span>
-            <span className="font-mono">examsSourceUrl</span> not configured in Drive Sources.
-          </span>
+          <span>Exam Drive source URL not configured.</span>
         </div>
       )}
 
@@ -1780,7 +1929,7 @@ export function ExamsHierarchyView({
       )}
 
       {staleStatusCount > 0 && (
-        <div className="flex flex-col gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 sm:flex-row sm:items-center sm:justify-between dark:border-amber-900/50 dark:bg-amber-950/35">
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 dark:border-amber-900/50 dark:bg-amber-950/35">
           <p className="text-xs font-medium text-amber-950 dark:text-amber-200">
             {staleStatusCount} exam status update(s) ready for {getTodayDateString()}
           </p>
@@ -1788,10 +1937,11 @@ export function ExamsHierarchyView({
             type="button"
             disabled={syncingDaily}
             onClick={handleSyncDailyStatuses}
-            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded border border-amber-300 bg-white px-2.5 text-xs font-medium text-amber-950 hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap dark:border-amber-800 dark:bg-zinc-900 dark:text-amber-200 dark:hover:bg-amber-950"
+            data-tip={syncingDaily ? 'Syncing Rollover...' : `Sync Rollover (${staleStatusCount})`}
+            aria-label="Sync Status Rollover"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded border border-amber-300 bg-white text-amber-950 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-800 dark:bg-zinc-900 dark:text-amber-200 dark:hover:bg-amber-950"
           >
             <Check className="h-3.5 w-3.5" />
-            {syncingDaily ? 'Syncing...' : `Sync Rollover (${staleStatusCount})`}
           </button>
         </div>
       )}
@@ -1815,18 +1965,20 @@ export function ExamsHierarchyView({
             <button
               type="button"
               onClick={openImportModal}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700"
+              data-tip="Import Workbook"
+              aria-label="Import Workbook"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-indigo-600 text-white hover:bg-indigo-700"
             >
-              <FileSpreadsheet className="h-3.5 w-3.5" />
-              Import Workbook
+              <Upload className="h-3.5 w-3.5" />
             </button>
             <button
               type="button"
               onClick={openAddCourse}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              data-tip="Add Exam Course"
+              aria-label="Add Exam Course"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
-              <Plus className="h-3.5 w-3.5" />
-              Add Course
+              <FolderPlus className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>
@@ -1860,6 +2012,7 @@ export function ExamsHierarchyView({
                     <button
                       type="button"
                       onClick={() => toggleCourseCollapse(course.courseId)}
+                      data-tip={isCollapsed ? 'Expand Course' : 'Collapse Course'}
                       className="rounded p-1 text-zinc-500 hover:bg-zinc-200 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
                       aria-label={isCollapsed ? 'Expand course' : 'Collapse course'}
                     >
@@ -1883,13 +2036,18 @@ export function ExamsHierarchyView({
                           tone={course.isPublished ? 'published' : 'archive'}
                           label={course.isPublished ? 'Active' : 'Inactive'}
                         />
-                        <span className="font-mono text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
+                        <span className="text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
                           {courseExams.length === totalCourseExamsCount
                             ? `${totalCourseExamsCount} exam(s)`
-                            : `${courseExams.length}/${totalCourseExamsCount} exam(s)`}{' '}
-                          · {course.courseId}
+                            : `${courseExams.length}/${totalCourseExamsCount} exam(s)`}
                         </span>
                       </div>
+                      {(course.linkedBookTitles?.length ?? 0) > 0 && (
+                        <p className="mt-0.5 flex items-center gap-1 truncate text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
+                          <BookMarked className="h-3 w-3 shrink-0" />
+                          <span className="truncate">{course.linkedBookTitles?.join(', ')}</span>
+                        </p>
+                      )}
                     </div>
                   </div>
 
@@ -1897,29 +2055,32 @@ export function ExamsHierarchyView({
                     <button
                       type="button"
                       onClick={() => setMobileViewCourse(course)}
-                      className="inline-flex h-7 items-center gap-1 rounded border border-indigo-200 bg-white px-2 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50 whitespace-nowrap dark:border-indigo-900/60 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/50"
+                      data-tip="Mobile Preview"
+                      aria-label={`Mobile preview for ${course.title}`}
+                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-indigo-200 bg-white text-indigo-700 hover:bg-indigo-50 dark:border-indigo-900/60 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/50"
                     >
-                      <Smartphone className="h-3 w-3" />
-                      Mobile View
+                      <Smartphone className="h-3.5 w-3.5" />
                     </button>
 
                     <button
                       type="button"
                       onClick={() => setAnalyticsTarget({ kind: 'course', course })}
-                      className="inline-flex h-7 items-center gap-1 rounded border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
+                      data-tip="Course Analytics"
+                      aria-label={`Analytics for ${course.title}`}
+                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
                     >
-                      <BarChart3 className="h-3 w-3" />
-                      Analytics
+                      <BarChart3 className="h-3.5 w-3.5" />
                     </button>
 
                     {safeSource && (
                       <button
                         type="button"
                         onClick={() => setPreviewCourse(course)}
-                        className="inline-flex h-7 items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-2 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100 whitespace-nowrap dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
+                        data-tip="Preview Workbook"
+                        aria-label={`Preview workbook for ${course.title}`}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
                       >
-                        <FileSpreadsheet className="h-3 w-3" />
-                        Preview
+                        <FileSpreadsheet className="h-3.5 w-3.5" />
                       </button>
                     )}
 
@@ -1935,9 +2096,9 @@ export function ExamsHierarchyView({
                               showToast('Copy failed', 'error');
                             }
                           }}
-                          className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-500 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
-                          title="Copy Sheet URL"
+                          data-tip="Copy Sheet URL"
                           aria-label={`Copy URL for ${course.title}`}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-500 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
                         >
                           <Copy className="h-3.5 w-3.5" />
                         </button>
@@ -1945,10 +2106,11 @@ export function ExamsHierarchyView({
                           href={course.sourceUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex h-7 items-center gap-1 rounded border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                          data-tip="Open Sheet in Drive"
+                          aria-label={`Open sheet for ${course.title}`}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800"
                         >
-                          Sheet
-                          <ExternalLink className="h-3 w-3" />
+                          <ExternalLink className="h-3.5 w-3.5" />
                         </a>
                       </>
                     )}
@@ -1957,39 +2119,48 @@ export function ExamsHierarchyView({
                       type="button"
                       disabled={isBusy}
                       onClick={() => handleToggleDefaultEnrolled(course)}
-                      className={`inline-flex h-7 items-center gap-1 rounded border px-2 text-[11px] font-medium whitespace-nowrap ${
+                      data-tip={course.defaultEnrolled ? 'Auto-Enroll Enabled' : 'Manual Enroll'}
+                      aria-label={course.defaultEnrolled ? 'Switch to Manual Enroll' : 'Enable Auto-Enroll'}
+                      className={`inline-flex h-7 w-7 items-center justify-center rounded border ${
                         course.defaultEnrolled
                           ? 'border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300'
-                          : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'
+                          : 'border-zinc-200 bg-white text-zinc-500 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800'
                       }`}
                     >
-                      <UserCheck className="h-3 w-3" />
-                      {course.defaultEnrolled ? 'Auto-Enroll' : 'Manual'}
+                      <UserCheck className="h-3.5 w-3.5" />
                     </button>
 
                     <button
                       type="button"
                       disabled={isBusy}
                       onClick={() => handleToggleCoursePublished(course)}
-                      className="h-7 rounded border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                      data-tip={course.isPublished ? 'Deactivate Course' : 'Activate Course'}
+                      aria-label={course.isPublished ? `Deactivate ${course.title}` : `Activate ${course.title}`}
+                      className={`inline-flex h-7 w-7 items-center justify-center rounded border ${
+                        course.isPublished
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300'
+                          : 'border-zinc-200 bg-white text-zinc-400 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-500'
+                      }`}
                     >
-                      {course.isPublished ? 'Deactivate' : 'Activate'}
+                      <Power className="h-3.5 w-3.5" />
                     </button>
 
                     <button
                       type="button"
                       onClick={() => openAddControl(course.courseId)}
-                      className="inline-flex h-7 items-center gap-1 rounded border border-indigo-200 bg-white px-2 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50 whitespace-nowrap dark:border-indigo-900/60 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/50"
+                      data-tip="Add Exam to Course"
+                      aria-label={`Add exam to ${course.title}`}
+                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-indigo-200 bg-white text-indigo-700 hover:bg-indigo-50 dark:border-indigo-900/60 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/50"
                     >
-                      <Plus className="h-3 w-3" />
-                      Exam
+                      <Plus className="h-3.5 w-3.5" />
                     </button>
 
                     <button
                       type="button"
                       onClick={() => openEditCourse(course)}
-                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                      data-tip="Edit Course"
                       aria-label={`Edit ${course.title}`}
+                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
                     >
                       <Pencil className="h-3.5 w-3.5" />
                     </button>
@@ -1998,8 +2169,9 @@ export function ExamsHierarchyView({
                       type="button"
                       disabled={isBusy}
                       onClick={() => setDeletingCourse(course)}
-                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-500 dark:hover:border-red-900/60 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+                      data-tip="Delete Course"
                       aria-label={`Delete ${course.title}`}
+                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-500 dark:hover:border-red-900/60 dark:hover:bg-red-950/40 dark:hover:text-red-400"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -2088,7 +2260,7 @@ export function ExamsHierarchyView({
                                   )}
                                   {sg}
                                 </span>
-                                <span className="font-mono text-[11px] font-normal text-zinc-500 tabular-nums dark:text-zinc-400">
+                                <span className="text-[11px] font-normal text-zinc-500 tabular-nums dark:text-zinc-400">
                                   {sgExams.length}
                                 </span>
                               </button>
@@ -2132,6 +2304,8 @@ export function ExamsHierarchyView({
               <button
                 type="button"
                 onClick={() => setImportModalOpen(false)}
+                data-tip="Close"
+                aria-label="Close modal"
                 className="rounded p-1 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
               >
                 <X className="h-4 w-4" />
@@ -2149,15 +2323,17 @@ export function ExamsHierarchyView({
                   value={importSourceUrl}
                   onChange={(e) => setImportSourceUrl(e.target.value)}
                   placeholder="https://drive.google.com/... or https://docs.google.com/spreadsheets/..."
-                  className="h-8 flex-1 rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  className="h-8 flex-1 rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                 />
                 <button
                   type="button"
                   disabled={scanningImport}
                   onClick={() => handleScanImportSource()}
-                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60 whitespace-nowrap"
+                  data-tip={scanningImport ? 'Scanning Drive...' : 'Scan Drive'}
+                  aria-label="Scan Drive"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-60"
                 >
-                  {scanningImport ? 'Scanning...' : 'Scan Drive'}
+                  <RefreshCw className={`h-3.5 w-3.5 ${scanningImport ? 'animate-spin' : ''}`} />
                 </button>
                 {!driveAccessToken && (
                   <button
@@ -2169,11 +2345,11 @@ export function ExamsHierarchyView({
                         await handleScanImportSource(token);
                       }
                     }}
-                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
-                    title="Optional: Connect Google OAuth if your Drive file/folder is private"
+                    data-tip="Connect Google Drive"
+                    aria-label="Connect Google Drive"
+                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
                   >
                     <HardDrive className="h-3.5 w-3.5" />
-                    OAuth Drive
                   </button>
                 )}
               </div>
@@ -2208,7 +2384,7 @@ export function ExamsHierarchyView({
             {/* Option B: Local Excel Upload */}
             <div className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60">
               <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
-                2. Or Upload Local <span className="font-mono">.xlsx / .csv</span> File
+                2. Or Upload Local .xlsx / .csv File
               </label>
               <label className="mt-2 inline-flex h-8 cursor-pointer items-center gap-2 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800">
                 <Upload className="h-3.5 w-3.5" />
@@ -2235,9 +2411,9 @@ export function ExamsHierarchyView({
                   Workbook Parsed Successfully
                 </p>
                 <p className="text-xs text-emerald-800 dark:text-emerald-300">
-                  Sheets: <span className="font-mono">{parsedResult.sheetNames.join(', ')}</span>
+                  Sheets: <span className="font-medium">{parsedResult.sheetNames.join(', ')}</span>
                 </p>
-                <div className="flex flex-wrap gap-4 pt-0.5 font-mono text-xs text-emerald-950 tabular-nums dark:text-emerald-100">
+                <div className="flex flex-wrap gap-4 pt-0.5 text-xs text-emerald-950 tabular-nums dark:text-emerald-100">
                   <span>{parsedResult.courses.length} Course Group(s)</span>
                   <span>{parsedResult.exams.length} Exam(s)</span>
                   <span>
@@ -2250,7 +2426,7 @@ export function ExamsHierarchyView({
                 </div>
                 {parsedResult.courses.some((c) => !c.sourceUrl.trim()) && (
                   <p className="mt-1.5 rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-200">
-                    Warning: Local files have no Google Drive URL. Paste the Google Drive / Sheet URL in step 1 (or edit the course later) so Android users can download the exam questions.
+                    Warning: Local files have no Google Drive URL. Paste the Google Drive / Sheet URL in step 1 (or edit the course later) so app users can download the exam questions.
                   </p>
                 )}
               </div>
@@ -2270,7 +2446,7 @@ export function ExamsHierarchyView({
                 onClick={handleCommitImportedWorkbook}
                 className="h-8 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
               >
-                {importingToFirestore ? 'Importing...' : 'Import & Sync to Firestore'}
+                {importingToFirestore ? 'Importing...' : 'Import & Sync'}
               </button>
             </div>
           </div>
@@ -2295,6 +2471,8 @@ export function ExamsHierarchyView({
               <button
                 type="button"
                 onClick={() => setCourseModalOpen(false)}
+                data-tip="Close"
+                aria-label="Close modal"
                 className="rounded p-1 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
               >
                 <X className="h-4 w-4" />
@@ -2314,7 +2492,7 @@ export function ExamsHierarchyView({
                     value={courseForm.courseId}
                     onChange={(e) => setCourseForm({ ...courseForm, courseId: e.target.value })}
                     placeholder="e.g. bcs_47_preliminary"
-                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 disabled:bg-zinc-50 disabled:text-zinc-500 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:disabled:bg-zinc-900 dark:disabled:text-zinc-500"
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 disabled:bg-zinc-50 disabled:text-zinc-500 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:disabled:bg-zinc-900 dark:disabled:text-zinc-500"
                   />
                 </div>
                 <div>
@@ -2327,7 +2505,7 @@ export function ExamsHierarchyView({
                     onChange={(e) =>
                       setCourseForm({ ...courseForm, sortOrder: Number(e.target.value) })
                     }
-                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
                 </div>
               </div>
@@ -2365,7 +2543,7 @@ export function ExamsHierarchyView({
                   type="url"
                   value={courseForm.sourceUrl}
                   onChange={(e) => setCourseForm({ ...courseForm, sourceUrl: e.target.value })}
-                  className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                 />
               </div>
 
@@ -2379,6 +2557,81 @@ export function ExamsHierarchyView({
                   onChange={(e) => setCourseForm({ ...courseForm, description: e.target.value })}
                   className="mt-1 w-full rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                 />
+              </div>
+
+              <div className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="block text-[11px] font-semibold text-zinc-800 dark:text-zinc-200">
+                    Link Explanation Ebooks ({courseForm.linkedBookIds?.length ?? 0} selected)
+                  </label>
+                  {(courseForm.linkedBookIds?.length ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCourseForm((prev) => ({
+                          ...prev,
+                          linkedBookIds: [],
+                          linkedBookTitles: [],
+                        }))
+                      }
+                      data-tip="Clear Linked eBooks"
+                      aria-label="Clear Linked eBooks"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                    >
+                      <Eraser className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="relative mt-2">
+                  <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-zinc-400" />
+                  <input
+                    type="search"
+                    value={bookSearchQuery}
+                    onChange={(e) => setBookSearchQuery(e.target.value)}
+                    placeholder="Search active ebooks..."
+                    className="h-7 w-full rounded border border-zinc-200 bg-white pl-6 pr-2 text-[11px] text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                  />
+                </div>
+
+                <div className="mt-2 max-h-36 overflow-y-auto rounded-md border border-zinc-200 bg-white p-1 dark:border-zinc-800 dark:bg-zinc-900">
+                  {selectableBooks.length === 0 ? (
+                    <p className="py-3 text-center text-[11px] text-zinc-500 dark:text-zinc-400">
+                      {activeBooks.length === 0
+                        ? 'No active books found.'
+                        : 'No books match your search.'}
+                    </p>
+                  ) : (
+                    <div className="space-y-0.5">
+                      {selectableBooks.map((book) => {
+                        const checked = (courseForm.linkedBookIds ?? []).includes(book.id);
+                        return (
+                          <label
+                            key={book.id}
+                            className={`flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1.5 text-xs transition-colors ${
+                              checked
+                                ? 'bg-indigo-50/80 text-indigo-950 dark:bg-indigo-950/40 dark:text-indigo-200'
+                                : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/60'
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleCourseLinkedBook(book.id, book.title)}
+                                className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 focus:ring-indigo-500"
+                              />
+                              <span className="truncate font-medium">{book.title}</span>
+                            </div>
+                            <span className="shrink-0 text-[10px] text-zinc-400">
+                              {book.inactive ? 'Inactive' : book.category}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="flex flex-wrap gap-4 pt-1">
@@ -2445,6 +2698,8 @@ export function ExamsHierarchyView({
               <button
                 type="button"
                 onClick={() => setControlModalOpen(false)}
+                data-tip="Close"
+                aria-label="Close modal"
                 className="rounded p-1 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
               >
                 <X className="h-4 w-4" />
@@ -2464,7 +2719,7 @@ export function ExamsHierarchyView({
                     value={controlForm.examId}
                     onChange={(e) => setControlForm({ ...controlForm, examId: e.target.value })}
                     placeholder="e.g. bcs47_eng_01"
-                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 disabled:bg-zinc-50 disabled:text-zinc-500 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:disabled:bg-zinc-900 dark:disabled:text-zinc-500"
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 disabled:bg-zinc-50 disabled:text-zinc-500 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:disabled:bg-zinc-900 dark:disabled:text-zinc-500"
                   />
                 </div>
                 <div>
@@ -2479,7 +2734,7 @@ export function ExamsHierarchyView({
                     onChange={(e) =>
                       setControlForm({ ...controlForm, serialNumber: Number(e.target.value) })
                     }
-                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
                 </div>
               </div>
@@ -2495,7 +2750,7 @@ export function ExamsHierarchyView({
                     value={controlForm.courseId}
                     onChange={(e) => setControlForm({ ...controlForm, courseId: e.target.value })}
                     placeholder="e.g. bcs_47, bank_prep"
-                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
                   <datalist id="exam-group-ids">
                     {courses.map((c) => (
@@ -2584,7 +2839,7 @@ export function ExamsHierarchyView({
                         status: nextStatus,
                       });
                     }}
-                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
                 </div>
                 <div>
@@ -2595,7 +2850,7 @@ export function ExamsHierarchyView({
                     type="time"
                     value={controlForm.startTime}
                     onChange={(e) => setControlForm({ ...controlForm, startTime: e.target.value })}
-                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
                 </div>
                 <div>
@@ -2606,7 +2861,7 @@ export function ExamsHierarchyView({
                     type="time"
                     value={controlForm.endTime}
                     onChange={(e) => setControlForm({ ...controlForm, endTime: e.target.value })}
-                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
                 </div>
               </div>
@@ -2626,7 +2881,7 @@ export function ExamsHierarchyView({
                         durationMinutes: Number(e.target.value),
                       })
                     }
-                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
                 </div>
                 <div>
@@ -2644,7 +2899,7 @@ export function ExamsHierarchyView({
                         marksPerQuestion: Number(e.target.value),
                       })
                     }
-                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
                 </div>
                 <div>
@@ -2662,7 +2917,7 @@ export function ExamsHierarchyView({
                         negativeMark: Number(e.target.value),
                       })
                     }
-                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
                 </div>
                 <div>
@@ -2676,7 +2931,7 @@ export function ExamsHierarchyView({
                       setControlForm({ ...controlForm, sheetName: e.target.value })
                     }
                     placeholder="e.g. Exam1"
-                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
                 </div>
               </div>

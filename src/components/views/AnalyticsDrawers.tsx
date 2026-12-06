@@ -136,7 +136,7 @@ export function CatalogItemAnalyticsDrawer({
             >
               {item.title}
             </h3>
-            <p className="mt-0.5 truncate font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+            <p className="mt-0.5 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
               {item.id}
               {item.sheetName ? ` · Sheet: ${item.sheetName}` : ''}
               {item.courseKey ? ` · Key: ${item.courseKey}` : ''}
@@ -145,6 +145,7 @@ export function CatalogItemAnalyticsDrawer({
           <button
             type="button"
             onClick={onClose}
+            data-tip="Close"
             className="rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
             aria-label="Close analytics drawer"
           >
@@ -164,9 +165,7 @@ export function CatalogItemAnalyticsDrawer({
                   <p className="font-semibold">Analytics Query Error</p>
                   <p className="mt-1">{error}</p>
                   <p className="mt-1 text-amber-800 dark:text-amber-300/90">
-                    Make sure the updated <span className="font-mono">firestore.rules</span> with
-                    admin <span className="font-mono">collectionGroup</span> read rules is
-                    deployed to Firebase.
+                    Ensure admin read rules are deployed to Firebase.
                   </p>
                 </div>
               </div>
@@ -261,17 +260,17 @@ export function CatalogItemAnalyticsDrawer({
                                 </p>
                               </td>
                               <td
-                                className={`${EXCEL_TD} font-mono text-[11px] text-zinc-500 tabular-nums whitespace-nowrap dark:text-zinc-400`}
+                                className={`${EXCEL_TD} text-[11px] text-zinc-500 tabular-nums whitespace-nowrap dark:text-zinc-400`}
                               >
                                 {formatDateTime(u.enrolledAt)}
                               </td>
                               <td
-                                className={`${EXCEL_TD} text-right font-mono text-zinc-700 tabular-nums whitespace-nowrap dark:text-zinc-300`}
+                                className={`${EXCEL_TD} text-right text-zinc-700 tabular-nums whitespace-nowrap dark:text-zinc-300`}
                               >
                                 {u.knowCount}/{u.totalWords}
                               </td>
                               <td
-                                className={`${EXCEL_TD} text-right font-mono font-semibold text-indigo-600 tabular-nums whitespace-nowrap dark:text-indigo-400`}
+                                className={`${EXCEL_TD} text-right font-semibold text-indigo-600 tabular-nums whitespace-nowrap dark:text-indigo-400`}
                               >
                                 {u.learningPercent}%
                               </td>
@@ -342,17 +341,17 @@ export function CatalogItemAnalyticsDrawer({
                                 </p>
                               </td>
                               <td
-                                className={`${EXCEL_TD} text-right font-mono text-zinc-700 tabular-nums whitespace-nowrap dark:text-zinc-300`}
+                                className={`${EXCEL_TD} text-right text-zinc-700 tabular-nums whitespace-nowrap dark:text-zinc-300`}
                               >
                                 {r.lastReadPage}/{r.totalPages || '—'}
                               </td>
                               <td
-                                className={`${EXCEL_TD} text-right font-mono font-semibold text-indigo-600 tabular-nums whitespace-nowrap dark:text-indigo-400`}
+                                className={`${EXCEL_TD} text-right font-semibold text-indigo-600 tabular-nums whitespace-nowrap dark:text-indigo-400`}
                               >
                                 {r.progressPercent}%
                               </td>
                               <td
-                                className={`${EXCEL_TD} text-right font-mono text-[11px] text-zinc-500 tabular-nums whitespace-nowrap dark:text-zinc-400`}
+                                className={`${EXCEL_TD} text-right text-[11px] text-zinc-500 tabular-nums whitespace-nowrap dark:text-zinc-400`}
                               >
                                 {formatDateTime(r.updatedAt)}
                               </td>
@@ -431,17 +430,17 @@ export function CatalogItemAnalyticsDrawer({
                                 </p>
                               </td>
                               <td
-                                className={`${EXCEL_TD} text-right font-mono text-zinc-700 tabular-nums dark:text-zinc-300`}
+                                className={`${EXCEL_TD} text-right text-zinc-700 tabular-nums dark:text-zinc-300`}
                               >
                                 {p.answeredCount}
                               </td>
                               <td
-                                className={`${EXCEL_TD} text-right font-mono text-zinc-700 tabular-nums dark:text-zinc-300`}
+                                className={`${EXCEL_TD} text-right text-zinc-700 tabular-nums dark:text-zinc-300`}
                               >
                                 {p.correctCount}
                               </td>
                               <td
-                                className={`${EXCEL_TD} text-right font-mono font-semibold text-emerald-600 tabular-nums dark:text-emerald-400`}
+                                className={`${EXCEL_TD} text-right font-semibold text-emerald-600 tabular-nums dark:text-emerald-400`}
                               >
                                 {p.accuracyPercent}%
                               </td>
@@ -462,7 +461,7 @@ export function CatalogItemAnalyticsDrawer({
                 Article Catalog Entry
               </p>
               <p className="mt-1">Category: {item.category || 'General'}</p>
-              <p className="mt-1 break-all font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+              <p className="mt-1 break-all text-[11px] text-zinc-500 dark:text-zinc-400">
                 {item.sourceUrl || 'No URL'}
               </p>
             </div>
@@ -592,13 +591,14 @@ export function ExamAnalyticsDrawer({ target, users, onClose }: ExamAnalyticsDra
             >
               {title}
             </h3>
-            <p className="mt-0.5 truncate font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+            <p className="mt-0.5 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
               {subId}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
+            data-tip="Close"
             className="rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
             aria-label="Close exam analytics drawer"
           >
@@ -738,7 +738,7 @@ export function ExamAnalyticsDrawer({ target, users, onClose }: ExamAnalyticsDra
                                   </p>
                                 </td>
                                 <td
-                                  className={`${EXCEL_TD} text-right font-mono text-zinc-800 tabular-nums whitespace-nowrap dark:text-zinc-200`}
+                                  className={`${EXCEL_TD} text-right text-zinc-800 tabular-nums whitespace-nowrap dark:text-zinc-200`}
                                 >
                                   {p.obtainedMarks}/{p.totalMarks} ({p.scorePercent}%)
                                 </td>
@@ -749,7 +749,7 @@ export function ExamAnalyticsDrawer({ target, users, onClose }: ExamAnalyticsDra
                                   />
                                 </td>
                                 <td
-                                  className={`${EXCEL_TD} text-right font-mono text-[11px] text-zinc-500 tabular-nums whitespace-nowrap dark:text-zinc-400`}
+                                  className={`${EXCEL_TD} text-right text-[11px] text-zinc-500 tabular-nums whitespace-nowrap dark:text-zinc-400`}
                                 >
                                   {formatDateTime(p.attemptedAt)}
                                 </td>
@@ -790,7 +790,7 @@ export function ExamAnalyticsDrawer({ target, users, onClose }: ExamAnalyticsDra
                                   </p>
                                 </td>
                                 <td
-                                  className={`${EXCEL_TD} text-right font-mono text-[11px] text-zinc-500 tabular-nums whitespace-nowrap dark:text-zinc-400`}
+                                  className={`${EXCEL_TD} text-right text-[11px] text-zinc-500 tabular-nums whitespace-nowrap dark:text-zinc-400`}
                                 >
                                   {formatDateTime(u.enrolledAt)}
                                 </td>
@@ -829,17 +829,17 @@ export function ExamAnalyticsDrawer({ target, users, onClose }: ExamAnalyticsDra
                                     <p className="font-medium text-zinc-900 dark:text-zinc-100">
                                       {entry.participantName}
                                     </p>
-                                    <p className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                                    <p className="text-[10px] text-zinc-500 dark:text-zinc-400">
                                       {entry.userId}
                                     </p>
                                   </td>
                                   <td
-                                    className={`${EXCEL_TD} text-right font-mono font-semibold text-zinc-800 tabular-nums whitespace-nowrap dark:text-zinc-200`}
+                                    className={`${EXCEL_TD} text-right font-semibold text-zinc-800 tabular-nums whitespace-nowrap dark:text-zinc-200`}
                                   >
                                     {entry.obtainedMarks}/{entry.totalMarks}
                                   </td>
                                   <td
-                                    className={`${EXCEL_TD} text-right font-mono text-zinc-500 tabular-nums whitespace-nowrap dark:text-zinc-400`}
+                                    className={`${EXCEL_TD} text-right text-zinc-500 tabular-nums whitespace-nowrap dark:text-zinc-400`}
                                   >
                                     {formatDuration(entry.durationSecondsUsed)}
                                   </td>
@@ -853,7 +853,8 @@ export function ExamAnalyticsDrawer({ target, users, onClose }: ExamAnalyticsDra
                                         })
                                       }
                                       className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-red-900/60 dark:hover:bg-red-950/50 dark:hover:text-red-400"
-                                      title="Remove entry"
+                                      data-tip="Remove Entry"
+                                      aria-label={`Remove ${entry.participantName}`}
                                     >
                                       <Trash2 className="h-3.5 w-3.5" />
                                     </button>
@@ -890,17 +891,17 @@ export function ExamAnalyticsDrawer({ target, users, onClose }: ExamAnalyticsDra
                                   <p className="font-medium text-zinc-900 dark:text-zinc-100">
                                     {entry.participantName}
                                   </p>
-                                  <p className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                                  <p className="text-[10px] text-zinc-500 tabular-nums dark:text-zinc-400">
                                     {entry.examsParticipated} exam(s)
                                   </p>
                                 </td>
                                 <td
-                                  className={`${EXCEL_TD} text-right font-mono font-semibold text-zinc-800 tabular-nums whitespace-nowrap dark:text-zinc-200`}
+                                  className={`${EXCEL_TD} text-right font-semibold text-zinc-800 tabular-nums whitespace-nowrap dark:text-zinc-200`}
                                 >
                                   {entry.totalObtainedMarks}/{entry.totalPossibleMarks}
                                 </td>
                                 <td
-                                  className={`${EXCEL_TD} text-right font-mono text-emerald-600 tabular-nums whitespace-nowrap dark:text-emerald-400`}
+                                  className={`${EXCEL_TD} text-right text-emerald-600 tabular-nums whitespace-nowrap dark:text-emerald-400`}
                                 >
                                   {entry.avgAccuracyPercent.toFixed(1)}%
                                 </td>
@@ -914,7 +915,8 @@ export function ExamAnalyticsDrawer({ target, users, onClose }: ExamAnalyticsDra
                                       })
                                     }
                                     className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-red-900/60 dark:hover:bg-red-950/50 dark:hover:text-red-400"
-                                    title="Remove entry"
+                                    data-tip="Remove Entry"
+                                    aria-label={`Remove ${entry.participantName}`}
                                   >
                                     <Trash2 className="h-3.5 w-3.5" />
                                   </button>

@@ -59,6 +59,7 @@ export function ConfirmDialog({
             onClick={onCancel}
             disabled={loading}
             className="rounded p-1 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-600 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+            data-tip="Close"
             aria-label="Close confirmation dialog"
           >
             <X className="h-4 w-4" />

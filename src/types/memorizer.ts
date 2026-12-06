@@ -175,6 +175,8 @@ export interface ExamCourseCatalogItem {
   isPublished: boolean;
   defaultEnrolled: boolean;
   examCount?: number;
+  linkedBookIds?: string[];
+  linkedBookTitles?: string[];
   sortOrder: number;
   updatedBy?: string;
   updatedAt?: FirestoreDateValue;
