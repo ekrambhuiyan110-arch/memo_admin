@@ -48,6 +48,7 @@ import {
   extractDriveFileId,
   isCourseOrQbSpreadsheet,
   listDriveFolderFiles,
+  resolveCourseIdMatch,
 } from '../../services/driveService';
 import {
   approveOrGrantPackageEnrollment,
@@ -460,8 +461,9 @@ export function PackagesView({
     examControls.forEach((ex) => {
       const cids = ex.courseIds?.length ? ex.courseIds : [ex.courseId];
       cids.forEach((rawCid) => {
-        const cid = rawCid.trim();
-        if (!cid) return;
+        const trimmed = rawCid.trim();
+        if (!trimmed) return;
+        const cid = resolveCourseIdMatch(trimmed, examCourses) || trimmed;
         const list = map.get(cid) ?? [];
         if (!list.some((item) => item.examId === ex.examId)) {
           list.push(ex);
@@ -471,7 +473,7 @@ export function PackagesView({
     });
     map.forEach((list) => list.sort((a, b) => a.serialNumber - b.serialNumber));
     return map;
-  }, [examControls]);
+  }, [examControls, examCourses]);
 
   const activeExamsCountByCourseId = useMemo(() => {
     const map = new Map<string, number>();
@@ -691,26 +693,51 @@ export function PackagesView({
   };
 
   const toggleExamCourseInBundle = (courseId: string) => {
-    const exists = form.includedExamCourseIds.includes(courseId);
-    const nextCourses = exists
-      ? form.includedExamCourseIds.filter((id) => id !== courseId)
-      : [...form.includedExamCourseIds, courseId];
-    // When selecting/deselecting an exam course, also toggle its nested exams if desired or keep explicit
     const childExamIds = (examsByCourseId.get(courseId) ?? []).map((e) => e.examId);
-    const nextExams = exists
-      ? form.includedExamIds.filter((eid) => !childExamIds.includes(eid))
-      : Array.from(new Set([...form.includedExamIds, ...childExamIds]));
+    const courseIncluded = form.includedExamCourseIds.includes(courseId);
+    const allChildrenSelected =
+      childExamIds.length === 0 ||
+      childExamIds.every((eid) => form.includedExamIds.includes(eid));
+
+    // Selecting an Exam Course (or completing a partial selection) auto-selects all inner exams
+    if (!courseIncluded || !allChildrenSelected) {
+      const nextCourses = courseIncluded
+        ? form.includedExamCourseIds
+        : [...form.includedExamCourseIds, courseId];
+      const nextExams = Array.from(new Set([...form.includedExamIds, ...childExamIds]));
+      applyBundleSelections(form.includedCourseIds, form.includedQbIds, nextCourses, nextExams);
+      return;
+    }
+
+    const nextCourses = form.includedExamCourseIds.filter((id) => id !== courseId);
+    const remainingCourseExamIds = new Set(
+      nextCourses.flatMap((cid) => (examsByCourseId.get(cid) ?? []).map((e) => e.examId))
+    );
+    const nextExams = form.includedExamIds.filter(
+      (eid) => !childExamIds.includes(eid) || remainingCourseExamIds.has(eid)
+    );
     applyBundleSelections(form.includedCourseIds, form.includedQbIds, nextCourses, nextExams);
   };
 
-  const toggleSingleExamInBundle = (exam: ExamControlItem) => {
+  const toggleSingleExamInBundle = (exam: ExamControlItem, parentCourseId?: string) => {
+    const resolvedCourseId =
+      parentCourseId || resolveCourseIdMatch(exam.courseId, examCourses) || exam.courseId;
     const exists = form.includedExamIds.includes(exam.examId);
     const nextExams = exists
       ? form.includedExamIds.filter((id) => id !== exam.examId)
       : [...form.includedExamIds, exam.examId];
-    const nextExamCourses = !exists && !form.includedExamCourseIds.includes(exam.courseId)
-      ? [...form.includedExamCourseIds, exam.courseId]
-      : form.includedExamCourseIds;
+
+    const childExamIds = (examsByCourseId.get(resolvedCourseId) ?? []).map((e) => e.examId);
+    const allChildrenSelected =
+      childExamIds.length > 0 && childExamIds.every((eid) => nextExams.includes(eid));
+
+    let nextExamCourses = form.includedExamCourseIds;
+    if (allChildrenSelected && !nextExamCourses.includes(resolvedCourseId)) {
+      nextExamCourses = [...nextExamCourses, resolvedCourseId];
+    } else if (!allChildrenSelected && nextExamCourses.includes(resolvedCourseId)) {
+      nextExamCourses = nextExamCourses.filter((id) => id !== resolvedCourseId);
+    }
+
     applyBundleSelections(form.includedCourseIds, form.includedQbIds, nextExamCourses, nextExams);
   };
 
@@ -806,6 +833,18 @@ export function PackagesView({
     setComboSearch('');
     setPreviewTab('card');
     setPreviewImageFailed(false);
+    const hydratedExamIds = Array.from(
+      new Set([
+        ...pkg.includedExamIds,
+        ...pkg.includedExamCourseIds.flatMap((cid) => {
+          const children = examsByCourseId.get(cid) ?? [];
+          const hasAnyChildSelected = children.some((ch) =>
+            pkg.includedExamIds.includes(ch.examId)
+          );
+          return hasAnyChildSelected ? [] : children.map((ch) => ch.examId);
+        }),
+      ])
+    );
     setForm({
       id: pkg.id,
       bannerMode: pkg.bannerMode,
@@ -821,7 +860,7 @@ export function PackagesView({
       includedCourseIds: [...pkg.includedCourseIds],
       includedQbIds: [...pkg.includedQbIds],
       includedExamCourseIds: [...pkg.includedExamCourseIds],
-      includedExamIds: [...pkg.includedExamIds],
+      includedExamIds: hydratedExamIds,
       bundleItems: [...pkg.bundleItems],
       priceText: pkg.priceText,
       originalPriceText: pkg.originalPriceText,
@@ -2948,8 +2987,18 @@ export function PackagesView({
                       ) : (
                         <div className="space-y-1.5">
                           {filteredComboExamCourses.map((ec) => {
-                            const courseChecked = form.includedExamCourseIds.includes(ec.courseId);
                             const childExams = examsByCourseId.get(ec.courseId) ?? [];
+                            const selectedChildCount = childExams.filter((ex) =>
+                              form.includedExamIds.includes(ex.examId)
+                            ).length;
+                            const allChildrenSelected =
+                              childExams.length > 0 && selectedChildCount === childExams.length;
+                            const someChildrenSelected =
+                              selectedChildCount > 0 && selectedChildCount < childExams.length;
+                            const courseChecked =
+                              childExams.length > 0
+                                ? allChildrenSelected
+                                : form.includedExamCourseIds.includes(ec.courseId);
                             return (
                               <div
                                 key={ec.courseId}
@@ -2959,6 +3008,9 @@ export function PackagesView({
                                   <div className="flex min-w-0 items-center gap-2">
                                     <input
                                       type="checkbox"
+                                      ref={(el) => {
+                                        if (el) el.indeterminate = someChildrenSelected;
+                                      }}
                                       checked={courseChecked}
                                       onChange={() => toggleExamCourseInBundle(ec.courseId)}
                                       className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 focus:ring-indigo-500"
@@ -2968,7 +3020,9 @@ export function PackagesView({
                                     </span>
                                   </div>
                                   <span className="shrink-0 text-[10px] text-zinc-400 tabular-nums">
-                                    {childExams.length} exams
+                                    {selectedChildCount > 0
+                                      ? `${selectedChildCount}/${childExams.length} exams`
+                                      : `${childExams.length} exams`}
                                   </span>
                                 </label>
 
@@ -2985,7 +3039,9 @@ export function PackagesView({
                                             <input
                                               type="checkbox"
                                               checked={exChecked}
-                                              onChange={() => toggleSingleExamInBundle(ex)}
+                                              onChange={() =>
+                                                toggleSingleExamInBundle(ex, ec.courseId)
+                                              }
                                               className="h-3 w-3 rounded border-zinc-300 text-indigo-600"
                                             />
                                             <span className="truncate">{ex.title}</span>

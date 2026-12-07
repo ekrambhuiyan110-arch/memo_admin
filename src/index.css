@@ -2,9 +2,9 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-sans: "Poppins", "Hind Siliguri", ui-sans-serif, system-ui, sans-serif;
-  --font-display: "Poppins", "Hind Siliguri", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", "Poppins", "Hind Siliguri", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: "Poppins", "Kalpurush", "SutonnyOMJ", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Poppins", "Kalpurush", "SutonnyOMJ", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Poppins", "Kalpurush", "SutonnyOMJ", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 @layer base {
