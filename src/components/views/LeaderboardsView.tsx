@@ -25,6 +25,7 @@ import {
   EXCEL_TR,
 } from '../../utils/excelStyles';
 import { formatDateTime, formatDuration, sanitizeDocId } from '../../utils/firestore';
+import { SECTION_THEME } from '../../utils/sectionTheme';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { StatusBadge } from '../StatusBadge';
 
@@ -154,37 +155,42 @@ export function LeaderboardsView({
 
   return (
     <div className="space-y-3.5">
-      <div className="rounded-lg border border-zinc-200 bg-white p-3.5 space-y-3 dark:border-zinc-800 dark:bg-zinc-900">
+      <div className="space-y-3.5 rounded-xl border border-slate-200/85 bg-white p-4 dark:border-slate-800 dark:bg-[#11141B]">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-center gap-0.5 self-start rounded-md bg-zinc-100 p-0.5 dark:bg-zinc-950">
-            <button
-              type="button"
-              onClick={() => handleModeSwitch('exam')}
-              className={`h-7 rounded px-3 text-xs font-medium transition-colors whitespace-nowrap ${
-                mode === 'exam'
-                  ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
-                  : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
-              }`}
-            >
-              Per-Exam Leaderboard
-            </button>
-            <button
-              type="button"
-              onClick={() => handleModeSwitch('course')}
-              className={`h-7 rounded px-3 text-xs font-medium transition-colors whitespace-nowrap ${
-                mode === 'course'
-                  ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
-                  : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
-              }`}
-            >
-              Course Leaderboard
-            </button>
+          <div className="flex items-center gap-2">
+            <span className={`inline-flex h-7 w-7 items-center justify-center rounded-lg ${SECTION_THEME.leaderboards.iconChip}`}>
+              <Trophy className="h-3.5 w-3.5" />
+            </span>
+            <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-900">
+              <button
+                type="button"
+                onClick={() => handleModeSwitch('exam')}
+                className={`h-7 rounded-lg px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                  mode === 'exam'
+                    ? 'bg-orange-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                Per-Exam Leaderboard
+              </button>
+              <button
+                type="button"
+                onClick={() => handleModeSwitch('course')}
+                className={`h-7 rounded-lg px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                  mode === 'course'
+                    ? 'bg-orange-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                Course Leaderboard
+              </button>
+            </div>
           </div>
         </div>
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <div>
-            <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
               {mode === 'exam' ? 'Browse Exam Controls' : 'Browse Exam Courses'}
             </label>
             <select
@@ -193,7 +199,7 @@ export function LeaderboardsView({
                 setSelectedId(e.target.value);
                 setManualId(e.target.value);
               }}
-              className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-xs font-medium text-zinc-800 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:focus:bg-zinc-950"
+              className="mt-1 h-8 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-800 focus:border-orange-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:bg-slate-950"
             >
               <option value="">
                 {mode === 'exam' ? 'Select an exam...' : 'Select a course...'}
@@ -213,7 +219,7 @@ export function LeaderboardsView({
           </div>
 
           <form onSubmit={handleManualSubmit}>
-            <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
               Or Enter Raw / Sanitized {mode === 'exam' ? 'Exam ID' : 'Course ID'}
             </label>
             <div className="mt-1 flex gap-2">
@@ -224,13 +230,13 @@ export function LeaderboardsView({
                 placeholder={
                   mode === 'exam' ? 'e.g. bcs47/exam-01' : 'e.g. bcs_47_preliminary'
                 }
-                className="h-8 flex-1 rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                className="h-8 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900 focus:border-orange-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
               />
               <button
                 type="submit"
                 aria-label="Load Leaderboard"
                 data-tip="Load Leaderboard"
-                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-indigo-600 text-white hover:bg-indigo-700"
+                className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${SECTION_THEME.leaderboards.solidBtn}`}
               >
                 <Search className="h-3.5 w-3.5" />
               </button>

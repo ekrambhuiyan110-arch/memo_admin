@@ -6,8 +6,10 @@ import {
   CalendarCheck2,
   Eraser,
   ExternalLink,
+  FolderKanban,
   HelpCircle,
   Megaphone,
+  Package,
   Plus,
   Send,
   Settings,
@@ -37,6 +39,7 @@ import {
   EXCEL_TR,
 } from '../../utils/excelStyles';
 import { formatRelativeTime, isSafeHttpUrl } from '../../utils/firestore';
+import { SECTION_THEME } from '../../utils/sectionTheme';
 import { StatusBadge, examStatusToTone } from '../StatusBadge';
 
 interface OverviewViewProps {
@@ -121,104 +124,162 @@ export function OverviewView({
     }
   };
 
-  const summaryCards = [
+  const quickLaunchSections: {
+    section: AdminSection;
+    label: string;
+    icon: typeof BookOpen;
+  }[] = [
+    { section: 'courses_catalog', label: 'Courses', icon: BookOpen },
+    { section: 'exams', label: 'Exams', icon: CalendarCheck2 },
+    { section: 'qb_catalog', label: 'Q. Bank', icon: HelpCircle },
+    { section: 'books_catalog', label: 'Books', icon: BookMarked },
+    { section: 'packages', label: 'Packages', icon: Package },
+    { section: 'sources', label: 'Sources', icon: FolderKanban },
+  ];
+
+  const summaryCards: {
+    section: AdminSection;
+    label: string;
+    shortLabel: string;
+    value: string;
+    desktopValue: string;
+    subtext: string;
+    icon: typeof BookOpen;
+  }[] = [
     {
+      section: 'courses_catalog',
       label: 'Courses',
       shortLabel: 'Courses',
       value: `${courseItems.filter((c) => c.isPublished).length}/${courseItems.length}`,
       desktopValue: `${courseItems.filter((c) => c.isPublished).length} / ${courseItems.length}`,
       subtext: 'Active / total',
       icon: BookOpen,
-      iconBadgeClass:
-        'bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400',
-      onClick: () => onNavigate('courses_catalog'),
     },
     {
+      section: 'exams',
       label: 'Exams & Running',
       shortLabel: 'Exams',
       value: `${publishedCoursesCount}/${runningExamsCount}`,
       desktopValue: `${publishedCoursesCount} / ${runningExamsCount}`,
       subtext: `${examControls.length} exams`,
       icon: CalendarCheck2,
-      iconBadgeClass:
-        'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400',
-      onClick: () => onNavigate('exams'),
     },
     {
+      section: 'users',
       label: 'Users',
       shortLabel: 'Users',
       value: String(totalUsers),
       desktopValue: String(totalUsers),
       subtext: `${activeAdmins} admins · ${suspendedUsers} suspended`,
       icon: Users,
-      iconBadgeClass:
-        'bg-sky-50 text-sky-600 dark:bg-sky-950/60 dark:text-sky-400',
-      onClick: () => onNavigate('users'),
     },
     {
+      section: 'books_catalog',
       label: 'Books',
       shortLabel: 'Books',
       value: `${bookItems.filter((b) => b.isPublished).length}/${bookItems.length}`,
       desktopValue: `${bookItems.filter((b) => b.isPublished).length} / ${bookItems.length}`,
       subtext: 'Active / total',
       icon: BookMarked,
-      iconBadgeClass:
-        'bg-amber-50 text-amber-600 dark:bg-amber-950/60 dark:text-amber-400',
-      onClick: () => onNavigate('books_catalog'),
     },
     {
+      section: 'qb_catalog',
       label: 'Question Bank',
       shortLabel: 'QBank',
       value: `${qbItems.filter((q) => q.isPublished).length}/${qbItems.length}`,
       desktopValue: `${qbItems.filter((q) => q.isPublished).length} / ${qbItems.length}`,
       subtext: 'Active / total',
       icon: HelpCircle,
-      iconBadgeClass:
-        'bg-violet-50 text-violet-600 dark:bg-violet-950/60 dark:text-violet-400',
-      onClick: () => onNavigate('qb_catalog'),
     },
   ];
 
   return (
     <div className="space-y-4">
-      {/* Compact Summary KPI Strip */}
+      {/* Able Pro Inspired Compact Blue Hero + Colorized Section Launchpad */}
+      <section className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-blue-600 via-blue-600 to-indigo-600 p-4 text-white shadow-xs sm:p-5">
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 420 140"
+          className="pointer-events-none absolute -right-8 -top-6 h-44 w-auto opacity-15"
+        >
+          <circle cx="320" cy="70" r="90" fill="currentColor" />
+          <circle cx="240" cy="110" r="65" fill="currentColor" />
+        </svg>
+
+        <div className="relative flex flex-col gap-3.5 lg:flex-row lg:items-center lg:justify-between">
+          <div className="min-w-0">
+            <h2 className="font-display text-base font-semibold tracking-tight text-white sm:text-lg">
+              Memorizer Control Center
+            </h2>
+            <p className="mt-0.5 text-xs text-blue-100 tabular-nums">
+              {courseItems.length} courses · {examControls.length} exams · {totalUsers} users · Catalog v{sources.catalogVersion}
+            </p>
+          </div>
+
+          {/* Colorized Section Quick-Jump Buttons */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {quickLaunchSections.map((item) => {
+              const Icon = item.icon;
+              const tokens = SECTION_THEME[item.section];
+              return (
+                <button
+                  key={item.section}
+                  type="button"
+                  onClick={() => onNavigate(item.section)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-white/95 px-2.5 text-xs font-medium text-slate-800 shadow-xs transition-all duration-150 hover:-translate-y-0.5 hover:bg-white dark:bg-slate-900/95 dark:text-slate-100 dark:hover:bg-slate-900"
+                >
+                  <span
+                    className={`inline-flex h-5 w-5 items-center justify-center rounded-md ${tokens.iconChip}`}
+                  >
+                    <Icon className="h-3 w-3" />
+                  </span>
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      {/* Compact Colorized Summary KPI Strip */}
       <section aria-label="Summary Metrics">
-        <div className="grid grid-cols-5 gap-1.5 sm:gap-2.5">
+        <div className="grid grid-cols-5 gap-1.5 sm:gap-3">
           {loading
             ? Array.from({ length: 5 }).map((_, idx) => (
                 <div
                   key={idx}
-                  className="h-[68px] animate-pulse rounded-lg border border-zinc-200 bg-white p-2 sm:h-[82px] sm:p-3 dark:border-zinc-800 dark:bg-zinc-900"
+                  className="h-[74px] animate-pulse rounded-xl border border-slate-200/85 bg-white p-2.5 sm:h-[92px] sm:p-3.5 dark:border-slate-800 dark:bg-[#11141B]"
                 >
-                  <div className="h-2.5 w-10 rounded bg-zinc-200 sm:w-16 dark:bg-zinc-800" />
-                  <div className="mt-2.5 h-4 w-8 rounded bg-zinc-200 sm:h-5 sm:w-14 dark:bg-zinc-800" />
+                  <div className="h-2.5 w-10 rounded bg-slate-200 sm:w-16 dark:bg-slate-800" />
+                  <div className="mt-3 h-4 w-8 rounded bg-slate-200 sm:h-5 sm:w-14 dark:bg-slate-800" />
                 </div>
               ))
             : summaryCards.map((card) => {
                 const Icon = card.icon;
+                const tokens = SECTION_THEME[card.section];
                 return (
                   <button
                     key={card.label}
                     type="button"
-                    onClick={card.onClick}
-                    className="group flex min-w-0 flex-col items-center justify-between rounded-lg border border-zinc-200 bg-white px-1.5 py-2 text-center transition-colors hover:border-indigo-400 sm:items-stretch sm:p-3 sm:text-left dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-indigo-500/70"
+                    onClick={() => onNavigate(card.section)}
+                    className={`group flex min-w-0 flex-col items-center justify-between rounded-xl border border-slate-200/85 bg-white px-1.5 py-2.5 text-center transition-all duration-150 hover:-translate-y-0.5 sm:items-stretch sm:p-3.5 sm:text-left dark:border-slate-800 dark:bg-[#11141B] ${tokens.cardHover}`}
                   >
-                    <div className="flex w-full flex-col items-center gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-2">
-                      <span className="w-full truncate text-[10px] font-medium leading-tight text-zinc-500 sm:order-1 sm:w-auto sm:text-[11px] dark:text-zinc-400">
+                    <div className="flex w-full flex-col items-center gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-2">
+                      <span className="w-full truncate text-[10px] font-medium leading-tight text-slate-500 sm:order-1 sm:w-auto sm:text-xs dark:text-slate-400">
                         <span className="sm:hidden">{card.shortLabel}</span>
                         <span className="hidden sm:inline">{card.label}</span>
                       </span>
                       <span
-                        className={`order-first inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md sm:order-2 sm:h-6 sm:w-6 ${card.iconBadgeClass}`}
+                        className={`order-first inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-transform duration-150 group-hover:scale-105 sm:order-2 sm:h-8 sm:w-8 ${tokens.iconChip}`}
                       >
-                        <Icon className="h-3.5 w-3.5" />
+                        <Icon className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                       </span>
                     </div>
-                    <div className="mt-1 font-display text-xs font-semibold tracking-tight text-zinc-900 tabular-nums sm:mt-1.5 sm:text-xl dark:text-zinc-100">
+                    <div className="mt-1 font-display text-xs font-semibold tracking-tight text-slate-900 tabular-nums sm:mt-2 sm:text-xl dark:text-slate-100">
                       <span className="sm:hidden">{card.value}</span>
                       <span className="hidden sm:inline">{card.desktopValue}</span>
                     </div>
-                    <p className="mt-0.5 hidden truncate text-[11px] text-zinc-500 sm:block dark:text-zinc-400">
+                    <p className="mt-0.5 hidden truncate text-[11px] text-slate-500 sm:block dark:text-slate-400">
                       {card.subtext}
                     </p>
                   </button>
@@ -230,12 +291,17 @@ export function OverviewView({
       {/* Drive Sources Table + Maintenance Notice */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <section className={`${EXCEL_TABLE_WRAPPER} lg:col-span-7`}>
-          <div className="flex items-center justify-between gap-4 border-b border-zinc-200 bg-zinc-50/80 px-3.5 py-2 dark:border-zinc-800 dark:bg-zinc-950/60">
+          <div className="flex items-center justify-between gap-4 border-b border-slate-200/80 bg-slate-50/70 px-4 py-2.5 dark:border-slate-800 dark:bg-slate-900/50">
             <div className="flex items-center gap-2">
-              <h2 className="font-display text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+              <span
+                className={`inline-flex h-6 w-6 items-center justify-center rounded-lg ${SECTION_THEME.sources.iconChip}`}
+              >
+                <FolderKanban className="h-3.5 w-3.5" />
+              </span>
+              <h2 className="font-display text-xs font-semibold text-slate-900 dark:text-slate-100">
                 Drive Sources
               </h2>
-              <span className="text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
+              <span className="text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
                 v{sources.catalogVersion}
               </span>
             </div>
@@ -244,7 +310,7 @@ export function OverviewView({
               onClick={() => onNavigate('sources')}
               aria-label="Manage Sources"
               data-tip="Manage Sources"
-              className="inline-flex h-6 w-6 items-center justify-center rounded border border-zinc-200 bg-white text-indigo-600 hover:bg-indigo-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-indigo-400 dark:hover:bg-indigo-950/50"
+              className={`inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${SECTION_THEME.sources.softBtn}`}
             >
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
@@ -267,12 +333,12 @@ export function OverviewView({
                     <tr key={item.key} className={EXCEL_TR}>
                       <td className={EXCEL_TD_INDEX}>{idx + 1}</td>
                       <td
-                        className={`${EXCEL_TD} font-medium text-zinc-900 whitespace-nowrap dark:text-zinc-100`}
+                        className={`${EXCEL_TD} font-medium text-slate-900 whitespace-nowrap dark:text-slate-100`}
                       >
                         {item.label}
                       </td>
                       <td
-                        className={`${EXCEL_TD} max-w-[260px] truncate text-[11px] text-zinc-500 dark:text-zinc-400`}
+                        className={`${EXCEL_TD} max-w-[260px] truncate text-[11px] text-slate-500 dark:text-slate-400`}
                       >
                         {hasUrl ? item.url : 'Not set'}
                       </td>
@@ -284,7 +350,7 @@ export function OverviewView({
                             rel="noopener noreferrer"
                             aria-label={`Open ${item.label}`}
                             data-tip="Open in Drive"
-                            className="inline-flex h-6 w-6 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:border-indigo-500 dark:hover:text-indigo-300"
+                            className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors ${SECTION_THEME.sources.softBtn}`}
                           >
                             <ExternalLink className="h-3 w-3" />
                           </a>
@@ -294,7 +360,7 @@ export function OverviewView({
                             onClick={() => onNavigate('sources')}
                             aria-label={`Set ${item.label}`}
                             data-tip="Set Source URL"
-                            className="inline-flex h-6 w-6 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                            className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
                           >
                             <Plus className="h-3 w-3" />
                           </button>
@@ -308,12 +374,14 @@ export function OverviewView({
           </div>
         </section>
 
-        <section className="flex flex-col justify-between rounded-lg border border-zinc-200 bg-white p-3.5 lg:col-span-5 dark:border-zinc-800 dark:bg-zinc-900">
+        <section className="flex flex-col justify-between rounded-xl border border-slate-200/85 bg-white p-4 lg:col-span-5 dark:border-slate-800 dark:bg-[#11141B]">
           <div>
-            <div className="flex items-center justify-between gap-3 border-b border-zinc-100 pb-2.5 dark:border-zinc-800">
-              <div className="flex items-center gap-1.5">
-                <Megaphone className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
-                <h2 className="font-display text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+            <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-2.5 dark:border-slate-800">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-amber-50 text-amber-600 dark:bg-amber-950/60 dark:text-amber-400">
+                  <Megaphone className="h-3.5 w-3.5" />
+                </span>
+                <h2 className="font-display text-xs font-semibold text-slate-900 dark:text-slate-100">
                   Maintenance Notice
                 </h2>
               </div>
@@ -328,18 +396,18 @@ export function OverviewView({
               onChange={(e) => setNoticeDraft(e.target.value)}
               rows={4}
               placeholder="Notice message (optional)"
-              className="mt-2.5 w-full rounded-md border border-zinc-200 bg-zinc-50/70 px-2.5 py-2 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-950"
+              className="mt-3 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-950"
             />
           </div>
 
-          <div className="mt-2.5 flex items-center justify-between gap-2">
+          <div className="mt-3 flex items-center justify-between gap-2">
             <button
               type="button"
               disabled={savingNotice || !globalConfig.maintenanceNotice.trim()}
               onClick={() => handleSaveNotice('')}
               aria-label="Clear Notice"
               data-tip="Clear Notice"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 disabled:opacity-45 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-rose-50 hover:text-rose-600 disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-rose-950/50 dark:hover:text-rose-400"
             >
               <Eraser className="h-3.5 w-3.5" />
             </button>
@@ -349,7 +417,7 @@ export function OverviewView({
                 onClick={() => onNavigate('settings')}
                 aria-label="Global Settings"
                 data-tip="Global Settings"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${SECTION_THEME.settings.softBtn}`}
               >
                 <Settings className="h-3.5 w-3.5" />
               </button>
@@ -359,7 +427,7 @@ export function OverviewView({
                 onClick={() => handleSaveNotice(noticeDraft)}
                 aria-label="Publish Notice"
                 data-tip={savingNotice ? 'Publishing...' : 'Publish Notice'}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-60"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white shadow-xs transition-colors hover:bg-blue-700 disabled:opacity-60"
               >
                 <Send className="h-3.5 w-3.5" />
               </button>
@@ -371,28 +439,35 @@ export function OverviewView({
       {/* Recent Exams & Learners Tables */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <section className={EXCEL_TABLE_WRAPPER}>
-          <div className="flex items-center justify-between border-b border-zinc-200 bg-zinc-50/80 px-3.5 py-2 dark:border-zinc-800 dark:bg-zinc-950/60">
-            <h2 className="font-display text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-              Exams ({examControls.length})
-            </h2>
+          <div className="flex items-center justify-between border-b border-slate-200/80 bg-slate-50/70 px-4 py-2.5 dark:border-slate-800 dark:bg-slate-900/50">
+            <div className="flex items-center gap-2">
+              <span
+                className={`inline-flex h-6 w-6 items-center justify-center rounded-lg ${SECTION_THEME.exams.iconChip}`}
+              >
+                <CalendarCheck2 className="h-3.5 w-3.5" />
+              </span>
+              <h2 className="font-display text-xs font-semibold text-slate-900 dark:text-slate-100">
+                Exams ({examControls.length})
+              </h2>
+            </div>
             <button
               type="button"
               onClick={() => onNavigate('exams')}
               aria-label="Manage Exams"
               data-tip="Manage Exams"
-              className="inline-flex h-6 w-6 items-center justify-center rounded border border-zinc-200 bg-white text-indigo-600 hover:bg-indigo-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-indigo-400 dark:hover:bg-indigo-950/50"
+              className={`inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${SECTION_THEME.exams.softBtn}`}
             >
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>
           {loading ? (
-            <div className="space-y-2 p-3">
+            <div className="space-y-2 p-3.5">
               {Array.from({ length: 4 }).map((_, i) => (
-                <div key={i} className="h-7 animate-pulse rounded bg-zinc-100 dark:bg-zinc-800" />
+                <div key={i} className="h-7 animate-pulse rounded-lg bg-slate-100 dark:bg-slate-800" />
               ))}
             </div>
           ) : examControls.length === 0 ? (
-            <p className="py-7 text-center text-xs text-zinc-500 dark:text-zinc-400">
+            <p className="py-7 text-center text-xs text-slate-500 dark:text-slate-400">
               No exams configured.
             </p>
           ) : (
@@ -411,16 +486,16 @@ export function OverviewView({
                   {examControls.slice(0, 6).map((exam) => (
                     <tr key={exam.examId} className={EXCEL_TR}>
                       <td className={EXCEL_TD_INDEX}>{exam.serialNumber}</td>
-                      <td className={`${EXCEL_TD} font-medium text-zinc-900 dark:text-zinc-100`}>
+                      <td className={`${EXCEL_TD} font-medium text-slate-900 dark:text-slate-100`}>
                         <span className="block max-w-[180px] truncate">{exam.title}</span>
                       </td>
                       <td
-                        className={`${EXCEL_TD} text-zinc-600 whitespace-nowrap dark:text-zinc-400`}
+                        className={`${EXCEL_TD} text-slate-600 whitespace-nowrap dark:text-slate-400`}
                       >
                         {exam.subject}
                       </td>
                       <td
-                        className={`${EXCEL_TD} text-[11px] text-zinc-600 tabular-nums whitespace-nowrap dark:text-zinc-400`}
+                        className={`${EXCEL_TD} text-[11px] text-slate-600 tabular-nums whitespace-nowrap dark:text-slate-400`}
                       >
                         {exam.runningDate || exam.examDate || '—'}
                       </td>
@@ -436,28 +511,35 @@ export function OverviewView({
         </section>
 
         <section className={EXCEL_TABLE_WRAPPER}>
-          <div className="flex items-center justify-between border-b border-zinc-200 bg-zinc-50/80 px-3.5 py-2 dark:border-zinc-800 dark:bg-zinc-950/60">
-            <h2 className="font-display text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-              Recent Users ({users.length})
-            </h2>
+          <div className="flex items-center justify-between border-b border-slate-200/80 bg-slate-50/70 px-4 py-2.5 dark:border-slate-800 dark:bg-slate-900/50">
+            <div className="flex items-center gap-2">
+              <span
+                className={`inline-flex h-6 w-6 items-center justify-center rounded-lg ${SECTION_THEME.users.iconChip}`}
+              >
+                <Users className="h-3.5 w-3.5" />
+              </span>
+              <h2 className="font-display text-xs font-semibold text-slate-900 dark:text-slate-100">
+                Recent Users ({users.length})
+              </h2>
+            </div>
             <button
               type="button"
               onClick={() => onNavigate('users')}
               aria-label="View All Users"
               data-tip="View All Users"
-              className="inline-flex h-6 w-6 items-center justify-center rounded border border-zinc-200 bg-white text-indigo-600 hover:bg-indigo-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-indigo-400 dark:hover:bg-indigo-950/50"
+              className={`inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${SECTION_THEME.users.softBtn}`}
             >
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>
           {loading ? (
-            <div className="space-y-2 p-3">
+            <div className="space-y-2 p-3.5">
               {Array.from({ length: 4 }).map((_, i) => (
-                <div key={i} className="h-7 animate-pulse rounded bg-zinc-100 dark:bg-zinc-800" />
+                <div key={i} className="h-7 animate-pulse rounded-lg bg-slate-100 dark:bg-slate-800" />
               ))}
             </div>
           ) : users.length === 0 ? (
-            <p className="py-7 text-center text-xs text-zinc-500 dark:text-zinc-400">
+            <p className="py-7 text-center text-xs text-slate-500 dark:text-slate-400">
               No users found.
             </p>
           ) : (
@@ -476,20 +558,20 @@ export function OverviewView({
                     <tr key={u.uid} className={EXCEL_TR}>
                       <td className={EXCEL_TD_INDEX}>{idx + 1}</td>
                       <td className={EXCEL_TD}>
-                        <p className="max-w-[180px] truncate font-medium text-zinc-900 dark:text-zinc-100">
+                        <p className="max-w-[180px] truncate font-medium text-slate-900 dark:text-slate-100">
                           {u.displayName || 'Unnamed'}
                         </p>
-                        <p className="max-w-[180px] truncate text-[10px] text-zinc-500 dark:text-zinc-400">
+                        <p className="max-w-[180px] truncate text-[10px] text-slate-500 dark:text-slate-400">
                           {u.email || u.phoneNumber || u.uid}
                         </p>
                       </td>
                       <td
-                        className={`${EXCEL_TD} capitalize text-zinc-600 whitespace-nowrap dark:text-zinc-400`}
+                        className={`${EXCEL_TD} capitalize text-slate-600 whitespace-nowrap dark:text-slate-400`}
                       >
                         {u.authMethod}
                       </td>
                       <td
-                        className={`${EXCEL_TD} text-right text-[11px] text-zinc-500 tabular-nums whitespace-nowrap dark:text-zinc-400`}
+                        className={`${EXCEL_TD} text-right text-[11px] text-slate-500 tabular-nums whitespace-nowrap dark:text-slate-400`}
                       >
                         {formatRelativeTime(u.lastActiveAt)}
                       </td>

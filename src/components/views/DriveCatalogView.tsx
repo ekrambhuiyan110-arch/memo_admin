@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Ban,
   BarChart3,
+  BookMarked,
   BookOpen,
   CheckCircle2,
   CheckSquare,
@@ -11,7 +12,9 @@ import {
   Eraser,
   ExternalLink,
   FileSpreadsheet,
+  FileText,
   HardDrive,
+  HelpCircle,
   Layers,
   Pencil,
   Plus,
@@ -55,6 +58,7 @@ import {
   downloadQbTemplate,
 } from '../../services/templateGenerator';
 import type {
+  AdminSection,
   ContentCatalogItem,
   ContentCatalogType,
   DriveFileItem,
@@ -72,6 +76,7 @@ import {
   EXCEL_TR,
 } from '../../utils/excelStyles';
 import { isSafeHttpUrl, sanitizeDocId } from '../../utils/firestore';
+import { SECTION_THEME } from '../../utils/sectionTheme';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { ExcelSheetPreviewModal } from '../ExcelSheetPreviewModal';
 import { StatusBadge } from '../StatusBadge';
@@ -155,6 +160,21 @@ export function DriveCatalogView({
   const { showToast } = useToast();
 
   const meta = CONFIG_BY_TYPE[type];
+  const sectionMap: Record<ContentCatalogType, AdminSection> = {
+    course: 'courses_catalog',
+    book: 'books_catalog',
+    qb: 'qb_catalog',
+    article: 'articles_catalog',
+  };
+  const sectionTheme = SECTION_THEME[sectionMap[type]];
+  const HeaderIcon =
+    type === 'book'
+      ? BookMarked
+      : type === 'qb'
+        ? HelpCircle
+        : type === 'article'
+          ? FileText
+          : BookOpen;
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
@@ -1004,17 +1024,20 @@ export function DriveCatalogView({
       )}
 
       {/* Drive Sync Header Card */}
-      <div className="flex flex-col gap-2.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 lg:flex-row lg:items-center lg:justify-between dark:border-zinc-800 dark:bg-zinc-900">
-        <div className="min-w-0">
+      <div className="flex flex-col gap-2.5 rounded-xl border border-slate-200/85 bg-white px-4 py-3 lg:flex-row lg:items-center lg:justify-between dark:border-slate-800 dark:bg-[#11141B]">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${sectionTheme.iconChip}`}>
+            <HeaderIcon className="h-4 w-4" />
+          </span>
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+            <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
               {meta.heading}
             </h2>
-            <span className="text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
+            <span className="text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
               {counts.active} active · {counts.inactive} inactive
             </span>
             {boundSourceUrls.length > 1 && (
-              <span className="rounded border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 text-[10px] text-zinc-600 tabular-nums dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300">
+              <span className="rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-600 tabular-nums dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
                 {boundSourceUrls.length} sources
               </span>
             )}
@@ -1030,7 +1053,7 @@ export function DriveCatalogView({
                 disabled={scanningDrive || boundSourceUrls.length === 0}
                 data-tip={scanningDrive ? 'Syncing Drive...' : 'Sync Drive'}
                 aria-label="Sync Drive"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-indigo-200 bg-indigo-50 text-indigo-700 transition-colors hover:bg-indigo-100 disabled:opacity-60 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors disabled:opacity-60 ${sectionTheme.softBtn}`}
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${scanningDrive ? 'animate-spin' : ''}`} />
               </button>
@@ -1041,7 +1064,7 @@ export function DriveCatalogView({
                   disabled={reconnectingDrive || scanningDrive}
                   data-tip={reconnectingDrive ? 'Connecting Drive...' : 'Connect Google Drive'}
                   aria-label="Connect Google Drive"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 disabled:opacity-60 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300 dark:hover:bg-amber-950"
                 >
                   <HardDrive className="h-3.5 w-3.5" />
                 </button>
@@ -1056,7 +1079,7 @@ export function DriveCatalogView({
                 onClick={handleQuickDownloadTemplate}
                 data-tip="Download Template"
                 aria-label="Download Template"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
               >
                 <Download className="h-3.5 w-3.5" />
               </button>
@@ -1066,7 +1089,7 @@ export function DriveCatalogView({
                   onClick={() => onOpenTemplatesGuide(type)}
                   data-tip="Templates Guide"
                   aria-label="Templates Guide"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                  className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${SECTION_THEME.templates.softBtn}`}
                 >
                   <BookOpen className="h-3.5 w-3.5" />
                 </button>
@@ -1079,7 +1102,7 @@ export function DriveCatalogView({
             onClick={openAddModal}
             data-tip={meta.addLabel.replace(/^\+\s*/, '')}
             aria-label={meta.addLabel.replace(/^\+\s*/, '')}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-indigo-600 text-white transition-colors hover:bg-indigo-700"
+            className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${sectionTheme.solidBtn}`}
           >
             <Plus className="h-4 w-4" />
           </button>
@@ -1142,17 +1165,17 @@ export function DriveCatalogView({
       )}
 
       {/* Search, Filters & Bulk Actions */}
-      <div className="flex flex-col gap-2.5 rounded-lg border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900">
+      <div className="flex flex-col gap-2.5 rounded-xl border border-slate-200/85 bg-white p-3 dark:border-slate-800 dark:bg-[#11141B]">
         <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:flex-1">
             <div className="relative flex-1 sm:max-w-xs">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
               <input
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={`Search ${meta.heading.toLowerCase()}...`}
-                className="h-8 w-full rounded-md border border-zinc-200 bg-zinc-50 pl-8 pr-3 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-950"
+                className="h-8 w-full rounded-lg border border-slate-200 bg-slate-50 pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-950"
               />
             </div>
 
@@ -1160,7 +1183,7 @@ export function DriveCatalogView({
               <select
                 value={categoryFilter}
                 onChange={(e) => setCategoryFilter(e.target.value)}
-                className="h-8 rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-xs font-medium text-zinc-800 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:focus:bg-zinc-950"
+                className="h-8 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-800 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:focus:bg-slate-950"
               >
                 <option value="all">All Categories</option>
                 {categories.map((cat) => (
@@ -1173,14 +1196,14 @@ export function DriveCatalogView({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            <div className="flex items-center gap-0.5 rounded-md bg-zinc-100 p-0.5 dark:bg-zinc-950">
+            <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-900">
               {(
                 [
-                  { id: 'all', label: `All (${counts.all})` },
-                  { id: 'active', label: `Active (${counts.active})` },
-                  { id: 'inactive', label: `Inactive (${counts.inactive})` },
+                  { id: 'all', label: `All (${counts.all})`, activeCls: sectionTheme.solidBtn },
+                  { id: 'active', label: `Active (${counts.active})`, activeCls: 'bg-emerald-600 text-white shadow-xs' },
+                  { id: 'inactive', label: `Inactive (${counts.inactive})`, activeCls: 'bg-slate-700 text-white shadow-xs' },
                   ...(counts.deleted > 0 || statusFilter === 'deleted'
-                    ? [{ id: 'deleted' as const, label: `Deleted (${counts.deleted})` }]
+                    ? [{ id: 'deleted' as const, label: `Deleted (${counts.deleted})`, activeCls: 'bg-rose-600 text-white shadow-xs' }]
                     : []),
                 ] as const
               ).map((tab) => (
@@ -1188,10 +1211,10 @@ export function DriveCatalogView({
                   key={tab.id}
                   type="button"
                   onClick={() => setStatusFilter(tab.id)}
-                  className={`h-7 rounded px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                  className={`h-7 rounded-lg px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
                     statusFilter === tab.id
-                      ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
-                      : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
+                      ? tab.activeCls
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
                   }`}
                 >
                   {tab.label}

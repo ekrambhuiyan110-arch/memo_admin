@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, Copy, RefreshCw, Save, ShieldCheck } from 'lucide-react';
+import { Check, Copy, RefreshCw, Save, Settings, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import {
@@ -8,6 +8,7 @@ import {
 } from '../../services/memorizerService';
 import type { GlobalAppConfig } from '../../types/memorizer';
 import { formatDateTime } from '../../utils/firestore';
+import { SECTION_THEME } from '../../utils/sectionTheme';
 
 interface SettingsViewProps {
   loading: boolean;
@@ -343,19 +344,24 @@ export function SettingsView({
     <div className="space-y-4">
       <form
         onSubmit={handleSave}
-        className="rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900"
+        className="rounded-xl border border-slate-200/85 bg-white p-4.5 dark:border-slate-800 dark:bg-[#11141B]"
       >
-        <div className="flex items-center justify-between gap-2.5 border-b border-zinc-100 pb-3 dark:border-zinc-800">
-          <div>
-            <h2 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              Global Config
-            </h2>
-            {globalConfig.updatedBy && (
-              <p className="mt-0.5 text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
-                Updated by {globalConfig.updatedBy}
-                {globalConfig.updatedAt ? ` (${formatDateTime(globalConfig.updatedAt)})` : ''}
-              </p>
-            )}
+        <div className="flex items-center justify-between gap-2.5 border-b border-slate-100 pb-3 dark:border-slate-800">
+          <div className="flex items-center gap-2.5">
+            <span className={`inline-flex h-7 w-7 items-center justify-center rounded-lg ${SECTION_THEME.settings.iconChip}`}>
+              <Settings className="h-3.5 w-3.5" />
+            </span>
+            <div>
+              <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Global Config
+              </h2>
+              {globalConfig.updatedBy && (
+                <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                  Updated by {globalConfig.updatedBy}
+                  {globalConfig.updatedAt ? ` (${formatDateTime(globalConfig.updatedAt)})` : ''}
+                </p>
+              )}
+            </div>
           </div>
 
           <div className="flex items-center gap-1.5">
@@ -365,7 +371,7 @@ export function SettingsView({
               onClick={handleForceRefresh}
               aria-label="Force Catalog Refresh"
               data-tip="Force Catalog Refresh"
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-cyan-200/80 bg-cyan-50 text-cyan-700 transition-colors hover:bg-cyan-100 disabled:opacity-60 dark:border-cyan-800/60 dark:bg-cyan-950/50 dark:text-cyan-300 dark:hover:bg-cyan-950"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${forcingRefresh ? 'animate-spin' : ''}`} />
             </button>
@@ -375,7 +381,7 @@ export function SettingsView({
               disabled={saving || loading}
               aria-label="Save Global Config"
               data-tip={saving ? 'Saving...' : 'Save Global Config'}
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-indigo-600 text-white transition-colors hover:bg-indigo-700 disabled:opacity-60"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white shadow-xs transition-colors hover:bg-blue-700 disabled:opacity-60"
             >
               <Save className="h-3.5 w-3.5" />
             </button>
@@ -473,11 +479,13 @@ export function SettingsView({
       </form>
 
       {/* Firestore Security Rule Snippets */}
-      <section className="rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
-        <div className="flex items-center justify-between gap-2.5 border-b border-zinc-100 pb-3 dark:border-zinc-800">
+      <section className="rounded-xl border border-slate-200/85 bg-white p-4.5 dark:border-slate-800 dark:bg-[#11141B]">
+        <div className="flex items-center justify-between gap-2.5 border-b border-slate-100 pb-3 dark:border-slate-800">
           <div className="flex items-center gap-2">
-            <ShieldCheck className="h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
-            <h2 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+            <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400">
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+            </span>
+            <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
               Firestore Security Rules
             </h2>
           </div>
@@ -487,7 +495,7 @@ export function SettingsView({
             onClick={handleCopyRules}
             aria-label="Copy Firestore Rules"
             data-tip={copied ? 'Copied' : 'Copy Rules'}
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
           >
             {copied ? (
               <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />

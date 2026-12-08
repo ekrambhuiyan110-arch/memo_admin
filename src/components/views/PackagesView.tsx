@@ -98,6 +98,7 @@ import {
   isSafeHttpUrl,
   sanitizeDocId,
 } from '../../utils/firestore';
+import { SECTION_THEME } from '../../utils/sectionTheme';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { StatusBadge } from '../StatusBadge';
 
@@ -1405,15 +1406,18 @@ export function PackagesView({
 
   return (
     <div className="space-y-3.5">
-      {/* Compact Header & Sub-Tabs */}
-      <div className="flex flex-col gap-3 rounded-lg border border-zinc-200 bg-white px-3.5 py-3 dark:border-zinc-800 dark:bg-zinc-900">
+      {/* Compact Header & Colorized Sub-Tabs */}
+      <div className="flex flex-col gap-3 rounded-xl border border-slate-200/85 bg-white px-4 py-3.5 dark:border-slate-800 dark:bg-[#11141B]">
         <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${SECTION_THEME.packages.iconChip}`}>
+              <Package className="h-4 w-4" />
+            </span>
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
                 Packages &amp; Checkout
               </h2>
-              <span className="text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
+              <span className="text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
                 {counts.active} active · {counts.hidden} hidden
               </span>
             </div>
@@ -1426,7 +1430,7 @@ export function PackagesView({
               data-tip="Student Storefront"
               data-tip-pos="bottom"
               aria-label="Open Student Storefront"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 transition-colors hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${SECTION_THEME.packages.softBtn}`}
             >
               <Store className="h-3.5 w-3.5" />
             </button>
@@ -1438,7 +1442,7 @@ export function PackagesView({
                 data-tip="New Package"
                 data-tip-pos="bottom"
                 aria-label="Create New Package"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-indigo-600 text-white transition-colors hover:bg-indigo-700"
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${SECTION_THEME.packages.solidBtn}`}
               >
                 <Plus className="h-3.5 w-3.5" />
               </button>
@@ -1446,19 +1450,39 @@ export function PackagesView({
           </div>
         </div>
 
-        {/* Sub-navigation Tabs */}
-        <div className="flex flex-wrap items-center gap-1 rounded-md bg-zinc-100 p-0.5 self-start dark:bg-zinc-950">
+        {/* Colorized Sub-navigation Tabs */}
+        <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1 self-start dark:bg-slate-900">
           {(
             [
-              { id: 'packages', label: `Packages (${counts.all})`, icon: Package },
-              { id: 'payment', label: 'Payment & Backup Drive', icon: CreditCard },
+              {
+                id: 'packages',
+                label: `Packages (${counts.all})`,
+                icon: Package,
+                activeCls: 'bg-blue-600 text-white shadow-xs',
+                iconCls: 'text-blue-600 dark:text-blue-400',
+              },
+              {
+                id: 'payment',
+                label: 'Payment & Backup Drive',
+                icon: CreditCard,
+                activeCls: 'bg-emerald-600 text-white shadow-xs',
+                iconCls: 'text-emerald-600 dark:text-emerald-400',
+              },
               {
                 id: 'enrollments',
                 label: 'Approvals & Enrollments',
                 icon: Users,
                 badge: pendingEnrollments.length,
+                activeCls: 'bg-amber-500 text-white shadow-xs',
+                iconCls: 'text-amber-600 dark:text-amber-400',
               },
-              { id: 'setup', label: 'Rules & App Sync', icon: ShieldCheck },
+              {
+                id: 'setup',
+                label: 'Rules & App Sync',
+                icon: ShieldCheck,
+                activeCls: 'bg-violet-600 text-white shadow-xs',
+                iconCls: 'text-violet-600 dark:text-violet-400',
+              },
             ] as const
           ).map((tab) => {
             const Icon = tab.icon;
@@ -1469,20 +1493,20 @@ export function PackagesView({
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex h-7 items-center gap-1.5 rounded px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
                   active
-                    ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
-                    : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
+                    ? tab.activeCls
+                    : 'text-slate-600 hover:bg-white/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200'
                 }`}
               >
-                <Icon
-                  className={`h-3.5 w-3.5 ${
-                    active ? 'text-indigo-600 dark:text-indigo-400' : 'text-zinc-400'
-                  }`}
-                />
+                <Icon className={`h-3.5 w-3.5 ${active ? 'text-white' : tab.iconCls}`} />
                 {tab.label}
                 {badgeCount > 0 && (
-                  <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white tabular-nums">
+                  <span
+                    className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold leading-none tabular-nums ${
+                      active ? 'bg-white/25 text-white' : 'bg-amber-500 text-white'
+                    }`}
+                  >
                     {badgeCount}
                   </span>
                 )}
@@ -1588,16 +1612,16 @@ export function PackagesView({
               );
             })()}
 
-          <div className="flex flex-col gap-2.5 rounded-lg border border-zinc-200 bg-white p-3 lg:flex-row lg:items-center lg:justify-between dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="flex flex-col gap-2.5 rounded-xl border border-slate-200/85 bg-white p-3 lg:flex-row lg:items-center lg:justify-between dark:border-slate-800 dark:bg-[#11141B]">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:flex-1">
               <div className="relative flex-1 sm:max-w-xs">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                 <input
                   type="search"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search packages, courses, badges..."
-                  className="h-8 w-full rounded-md border border-zinc-200 bg-zinc-50 pl-8 pr-3 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500"
+                  className="h-8 w-full rounded-lg border border-slate-200 bg-slate-50 pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500"
                 />
               </div>
 
@@ -1605,7 +1629,7 @@ export function PackagesView({
                 value={modeFilter}
                 onChange={(e) => setModeFilter(e.target.value as ModeFilter)}
                 aria-label="Filter by banner mode"
-                className="h-8 rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-xs font-medium text-zinc-800 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
+                className="h-8 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-800 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
               >
                 <option value="all">All Banner Modes</option>
                 <option value="template">Template Card</option>
@@ -1613,22 +1637,22 @@ export function PackagesView({
               </select>
             </div>
 
-            <div className="flex items-center gap-0.5 self-start rounded-md bg-zinc-100 p-0.5 lg:self-auto dark:bg-zinc-950">
+            <div className="flex items-center gap-1 self-start rounded-xl bg-slate-100 p-1 lg:self-auto dark:bg-slate-900">
               {(
                 [
-                  { id: 'all', label: `All (${counts.all})` },
-                  { id: 'active', label: `Active (${counts.active})` },
-                  { id: 'hidden', label: `Hidden (${counts.hidden})` },
+                  { id: 'all', label: `All (${counts.all})`, activeCls: 'bg-blue-600 text-white shadow-xs' },
+                  { id: 'active', label: `Active (${counts.active})`, activeCls: 'bg-emerald-600 text-white shadow-xs' },
+                  { id: 'hidden', label: `Hidden (${counts.hidden})`, activeCls: 'bg-slate-700 text-white shadow-xs' },
                 ] as const
               ).map((tab) => (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => setStatusFilter(tab.id)}
-                  className={`h-7 rounded px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                  className={`h-7 rounded-lg px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
                     statusFilter === tab.id
-                      ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
-                      : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
+                      ? tab.activeCls
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
                   }`}
                 >
                   {tab.label}
@@ -2297,7 +2321,7 @@ export function PackagesView({
                   disabled={grantBusy || sortedPackages.length === 0}
                   data-tip={grantBusy ? 'Granting...' : 'Grant Access'}
                   aria-label="Grant Access"
-                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-60"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-500 text-white shadow-xs hover:bg-amber-600 disabled:opacity-60"
                 >
                   <Check className="h-3.5 w-3.5" />
                 </button>

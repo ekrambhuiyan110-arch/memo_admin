@@ -85,6 +85,7 @@ import {
   EXCEL_TR,
 } from '../../utils/excelStyles';
 import { isSafeHttpUrl, sanitizeDocId } from '../../utils/firestore';
+import { SECTION_THEME } from '../../utils/sectionTheme';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { ExcelSheetPreviewModal } from '../ExcelSheetPreviewModal';
 import { MobileExamViewModal } from '../MobileExamViewModal';
@@ -1791,33 +1792,40 @@ export function ExamsHierarchyView({
   return (
     <div className="space-y-3.5">
       {/* Top Toolbar */}
-      <div className="flex flex-col gap-2.5 rounded-lg border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900">
+      <div className="flex flex-col gap-2.5 rounded-xl border border-slate-200/85 bg-white p-3.5 dark:border-slate-800 dark:bg-[#11141B]">
         <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:flex-1">
             <div className="relative flex-1 sm:max-w-xs">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
               <input
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search exams, subjects, courses..."
-                className="h-8 w-full rounded-md border border-zinc-200 bg-zinc-50 pl-8 pr-3 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-950"
+                className="h-8 w-full rounded-lg border border-slate-200 bg-slate-50 pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-950"
               />
             </div>
 
-            <div className="flex flex-wrap items-center gap-0.5 rounded-md bg-zinc-100 p-0.5 dark:bg-zinc-950">
-              {(['all', 'Running', 'Upcoming', 'Archive'] as const).map((st) => (
+            <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-900">
+              {(
+                [
+                  { id: 'all', label: 'All', activeCls: SECTION_THEME.exams.solidBtn },
+                  { id: 'Running', label: 'Running', activeCls: 'bg-emerald-600 text-white shadow-xs' },
+                  { id: 'Upcoming', label: 'Upcoming', activeCls: 'bg-amber-500 text-white shadow-xs' },
+                  { id: 'Archive', label: 'Archive', activeCls: 'bg-slate-700 text-white shadow-xs' },
+                ] as const
+              ).map((st) => (
                 <button
-                  key={st}
+                  key={st.id}
                   type="button"
-                  onClick={() => setStatusFilter(st)}
-                  className={`h-7 rounded px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                    statusFilter === st
-                      ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
-                      : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
+                  onClick={() => setStatusFilter(st.id)}
+                  className={`h-7 rounded-lg px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                    statusFilter === st.id
+                      ? st.activeCls
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
                   }`}
                 >
-                  {st === 'all' ? 'All' : st}
+                  {st.label}
                 </button>
               ))}
             </div>
@@ -1830,7 +1838,7 @@ export function ExamsHierarchyView({
                 onClick={() => setMobileViewCourse(courses[0])}
                 data-tip="Mobile Exam View"
                 aria-label="Mobile Exam View"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-800 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-sky-200/80 bg-sky-50 text-sky-700 hover:bg-sky-100 dark:border-sky-800/60 dark:bg-sky-950/50 dark:text-sky-300 dark:hover:bg-sky-950"
               >
                 <Smartphone className="h-3.5 w-3.5" />
               </button>
@@ -1843,7 +1851,7 @@ export function ExamsHierarchyView({
               }}
               data-tip="Download .xlsx Template"
               aria-label="Download .xlsx Template"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               <FileSpreadsheet className="h-3.5 w-3.5" />
             </button>
@@ -1855,7 +1863,7 @@ export function ExamsHierarchyView({
               }}
               data-tip="Download .csv Template"
               aria-label="Download .csv Template"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               <Download className="h-3.5 w-3.5" />
             </button>
@@ -1865,7 +1873,7 @@ export function ExamsHierarchyView({
                 onClick={() => onOpenTemplatesGuide('exam')}
                 data-tip="Exam Workbook Guide"
                 aria-label="Exam Workbook Guide"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${SECTION_THEME.templates.softBtn}`}
               >
                 <BookOpen className="h-3.5 w-3.5" />
               </button>
@@ -1877,7 +1885,7 @@ export function ExamsHierarchyView({
                 onClick={() => handleSyncAllFromExamFolder(false, false)}
                 data-tip={syncingFolderAll ? 'Syncing Drive Exams...' : 'Sync Drive Exams'}
                 aria-label="Sync Drive Exams"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 disabled:opacity-60 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors disabled:opacity-60 ${SECTION_THEME.exams.softBtn}`}
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${syncingFolderAll ? 'animate-spin' : ''}`} />
               </button>
@@ -1887,7 +1895,7 @@ export function ExamsHierarchyView({
               onClick={openImportModal}
               data-tip="Import Workbook"
               aria-label="Import Workbook"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${SECTION_THEME.sources.softBtn}`}
             >
               <Upload className="h-3.5 w-3.5" />
             </button>
@@ -1896,7 +1904,7 @@ export function ExamsHierarchyView({
               onClick={openAddCourse}
               data-tip="Add Exam Course"
               aria-label="Add Exam Course"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${SECTION_THEME.courses_catalog.softBtn}`}
             >
               <FolderPlus className="h-3.5 w-3.5" />
             </button>
@@ -1905,7 +1913,7 @@ export function ExamsHierarchyView({
               onClick={() => openAddControl()}
               data-tip="Add Exam"
               aria-label="Add Exam"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-indigo-600 text-white hover:bg-indigo-700"
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${SECTION_THEME.exams.solidBtn}`}
             >
               <Plus className="h-4 w-4" />
             </button>
@@ -2007,7 +2015,7 @@ export function ExamsHierarchyView({
             return (
               <section key={course.courseId} className={EXCEL_TABLE_WRAPPER}>
                 {/* Course Group Header */}
-                <div className="flex flex-col justify-between gap-2 bg-zinc-100/80 px-3.5 py-2.5 lg:flex-row lg:items-center dark:bg-zinc-950/70">
+                <div className="flex flex-col justify-between gap-2 border-b border-slate-200/80 bg-slate-50/80 px-4 py-2.5 lg:flex-row lg:items-center dark:border-slate-800 dark:bg-slate-900/60">
                   <div className="flex min-w-0 items-center gap-2">
                     <button
                       type="button"

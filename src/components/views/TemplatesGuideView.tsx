@@ -42,6 +42,7 @@ import {
   EXCEL_TR,
 } from '../../utils/excelStyles';
 import { isSafeHttpUrl } from '../../utils/firestore';
+import { SECTION_THEME } from '../../utils/sectionTheme';
 
 export type TemplateGuideTab = 'course' | 'qb' | 'exam' | 'book' | 'workflow' | 'guidelines';
 
@@ -63,13 +64,51 @@ const TABS: {
   id: TemplateGuideTab;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
+  activeCls: string;
+  chipCls: string;
 }[] = [
-  { id: 'course', label: 'Course Template', icon: BookOpen },
-  { id: 'qb', label: 'Question Bank (QB)', icon: HelpCircle },
-  { id: 'exam', label: 'Exam Workbook', icon: CalendarClock },
-  { id: 'book', label: 'E-Book Guidelines', icon: BookMarked },
-  { id: 'workflow', label: 'Drive & Workflow', icon: ListChecks },
-  { id: 'guidelines', label: 'Admin Guidelines', icon: ShieldCheck },
+  {
+    id: 'course',
+    label: 'Course Template',
+    icon: BookOpen,
+    activeCls: 'bg-indigo-600 text-white shadow-xs',
+    chipCls: 'text-indigo-600 dark:text-indigo-400',
+  },
+  {
+    id: 'qb',
+    label: 'Question Bank (QB)',
+    icon: HelpCircle,
+    activeCls: 'bg-violet-600 text-white shadow-xs',
+    chipCls: 'text-violet-600 dark:text-violet-400',
+  },
+  {
+    id: 'exam',
+    label: 'Exam Workbook',
+    icon: CalendarClock,
+    activeCls: 'bg-emerald-600 text-white shadow-xs',
+    chipCls: 'text-emerald-600 dark:text-emerald-400',
+  },
+  {
+    id: 'book',
+    label: 'E-Book Guidelines',
+    icon: BookMarked,
+    activeCls: 'bg-amber-600 text-white shadow-xs',
+    chipCls: 'text-amber-600 dark:text-amber-400',
+  },
+  {
+    id: 'workflow',
+    label: 'Drive & Workflow',
+    icon: ListChecks,
+    activeCls: 'bg-cyan-600 text-white shadow-xs',
+    chipCls: 'text-cyan-600 dark:text-cyan-400',
+  },
+  {
+    id: 'guidelines',
+    label: 'Admin Guidelines',
+    icon: ShieldCheck,
+    activeCls: 'bg-teal-600 text-white shadow-xs',
+    chipCls: 'text-teal-600 dark:text-teal-400',
+  },
 ];
 
 const COURSE_SPECS: ColumnSpecRow[] = [
@@ -309,25 +348,30 @@ export function TemplatesGuideView({
 
   return (
     <div className="space-y-3.5">
-      {/* Header & Tabs */}
-      <div className="rounded-lg border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-900">
+      {/* Header & Colorized Tabs */}
+      <div className="rounded-xl border border-slate-200/85 bg-white p-4 dark:border-slate-800 dark:bg-[#11141B]">
         <div className="flex items-center justify-between gap-2.5">
-          <h2 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-            Templates &amp; Column Specs
-          </h2>
+          <div className="flex items-center gap-2.5">
+            <span className={`inline-flex h-7 w-7 items-center justify-center rounded-lg ${SECTION_THEME.templates.iconChip}`}>
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+            </span>
+            <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Templates &amp; Column Specs
+            </h2>
+          </div>
           <button
             type="button"
             onClick={() => onNavigate('sources')}
             data-tip="Drive Sources"
             data-tip-pos="bottom"
             aria-label="Drive Sources"
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors ${SECTION_THEME.sources.softBtn}`}
           >
             <FolderKanban className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="mt-2.5 flex flex-wrap gap-0.5 rounded-md bg-zinc-100 p-0.5 dark:bg-zinc-950">
+        <div className="mt-3 flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-900">
           {TABS.map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
@@ -336,15 +380,15 @@ export function TemplatesGuideView({
                 key={tab.id}
                 type="button"
                 onClick={() => onTabChange(tab.id)}
-                className={`inline-flex h-7 items-center gap-1.5 rounded px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
                   active
-                    ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
-                    : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
+                    ? tab.activeCls
+                    : 'text-slate-600 hover:bg-white/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200'
                 }`}
               >
                 <Icon
                   className={`h-3.5 w-3.5 ${
-                    active ? 'text-indigo-600 dark:text-indigo-400' : 'text-zinc-400'
+                    active ? 'text-white' : tab.chipCls
                   }`}
                 />
                 {tab.label}

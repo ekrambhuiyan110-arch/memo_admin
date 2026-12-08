@@ -8,6 +8,7 @@ import {
   Shield,
   ShieldOff,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import { useToast } from '../../contexts/ToastContext';
@@ -230,56 +231,86 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
 
   return (
     <div className="space-y-3.5">
-      {/* Compact Summary Strip */}
+      {/* Compact Colorized Summary Strip */}
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
         {[
-          { label: 'Total Users', value: counts.all },
-          { label: 'Active', value: counts.active },
-          { label: 'Admins', value: counts.admins },
-          { label: 'Suspended', value: counts.suspended },
-        ].map((stat) => (
-          <div
-            key={stat.label}
-            className="rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 dark:border-zinc-800 dark:bg-zinc-900"
-          >
-            <p className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">{stat.label}</p>
-            <p className="mt-0.5 font-display text-lg font-semibold text-zinc-900 tabular-nums dark:text-zinc-100">
-              {loading ? '—' : stat.value}
-            </p>
-          </div>
-        ))}
+          {
+            label: 'Total Users',
+            value: counts.all,
+            icon: Users,
+            chip: 'bg-sky-50 text-sky-600 dark:bg-sky-950/60 dark:text-sky-400',
+          },
+          {
+            label: 'Active',
+            value: counts.active,
+            icon: CheckCircle2,
+            chip: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400',
+          },
+          {
+            label: 'Admins',
+            value: counts.admins,
+            icon: Shield,
+            chip: 'bg-violet-50 text-violet-600 dark:bg-violet-950/60 dark:text-violet-400',
+          },
+          {
+            label: 'Suspended',
+            value: counts.suspended,
+            icon: Ban,
+            chip: 'bg-rose-50 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400',
+          },
+        ].map((stat) => {
+          const StatIcon = stat.icon;
+          return (
+            <div
+              key={stat.label}
+              className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/85 bg-white px-3.5 py-3 dark:border-slate-800 dark:bg-[#11141B]"
+            >
+              <div>
+                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  {stat.label}
+                </p>
+                <p className="mt-0.5 font-display text-lg font-semibold text-slate-900 tabular-nums dark:text-slate-100">
+                  {loading ? '—' : stat.value}
+                </p>
+              </div>
+              <span className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${stat.chip}`}>
+                <StatIcon className="h-4 w-4" />
+              </span>
+            </div>
+          );
+        })}
       </div>
 
-      {/* Search & Filter Toolbar */}
-      <div className="flex flex-col gap-2.5 rounded-lg border border-zinc-200 bg-white p-3 sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800 dark:bg-zinc-900">
+      {/* Search & Colorized Filter Toolbar */}
+      <div className="flex flex-col gap-2.5 rounded-xl border border-slate-200/85 bg-white p-3 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800 dark:bg-[#11141B]">
         <div className="relative flex-1 sm:max-w-xs">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
           <input
             type="search"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search name, email, or phone..."
-            className="h-8 w-full rounded-md border border-zinc-200 bg-zinc-50 pl-8 pr-3 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-950"
+            className="h-8 w-full rounded-lg border border-slate-200 bg-slate-50 pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-950"
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-0.5 rounded-md bg-zinc-100 p-0.5 dark:bg-zinc-950">
+        <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-900">
           {(
             [
-              { id: 'all', label: `All (${counts.all})` },
-              { id: 'active', label: `Active (${counts.active})` },
-              { id: 'admins', label: `Admins (${counts.admins})` },
-              { id: 'suspended', label: `Suspended (${counts.suspended})` },
+              { id: 'all', label: `All (${counts.all})`, activeCls: 'bg-sky-600 text-white shadow-xs' },
+              { id: 'active', label: `Active (${counts.active})`, activeCls: 'bg-emerald-600 text-white shadow-xs' },
+              { id: 'admins', label: `Admins (${counts.admins})`, activeCls: 'bg-violet-600 text-white shadow-xs' },
+              { id: 'suspended', label: `Suspended (${counts.suspended})`, activeCls: 'bg-rose-600 text-white shadow-xs' },
             ] as const
           ).map((tab) => (
             <button
               key={tab.id}
               type="button"
               onClick={() => setFilter(tab.id)}
-              className={`h-7 rounded px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+              className={`h-7 rounded-lg px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
                 filter === tab.id
-                  ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
-                  : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
+                  ? tab.activeCls
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
               }`}
             >
               {tab.label}
