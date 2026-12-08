@@ -209,6 +209,9 @@ export interface ExamControlItem {
   negativeMark?: number;
   sheetName?: string;
   questionCount?: number;
+  sourceUrl?: string;
+  driveFileId?: string;
+  fileName?: string;
   syllabus: string;
   instruction?: string;
   isPublished: boolean;

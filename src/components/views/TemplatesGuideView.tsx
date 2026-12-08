@@ -530,7 +530,7 @@ export function TemplatesGuideView({
 
           <div className="rounded-lg border border-indigo-200/80 bg-indigo-50/40 p-3.5 text-xs leading-relaxed text-zinc-700 dark:border-indigo-900/50 dark:bg-indigo-950/25 dark:text-zinc-300">
             <p className="font-semibold text-indigo-950 dark:text-indigo-200">
-              Single-File-Per-Exam-Course Structure
+              Multi-Sheet &amp; Single-Sheet (CSV / Excel) Exam Structure
             </p>
             <ul className="mt-1 space-y-1">
               <li>
@@ -538,12 +538,15 @@ export function TemplatesGuideView({
                 <span>instruction</span> থাকবে (আলাদা <span>Courses</span> শিট লাগবে না)।
               </li>
               <li>
-                • <span className="font-semibold">Multiple Courses (Comma-separated):</span>{' '}
-                <span>CourseID</span> কলামে কমা দিয়ে একাধিক কোর্স লিখলে (যেমন{' '}
-                <span>bcs_47, bank_prep</span>) একটি পরীক্ষাই সব কোর্সের এক্সাম লিস্টে দেখাবে।
+                • <span className="font-semibold">CourseID Matching:</span>{' '}
+                <span>CourseID</span> কলামে অন্য কোনো ফাইলের <span>courseId</span> দিলে সেই এক্সামগুলো ওই বিদ্যমান কোর্সে যুক্ত হবে (আর কমা দিয়ে একাধিক দিলে সবগুলোতে দেখাবে); না মিললে <span>Course</span> নাম অনুযায়ী নতুন এক্সাম কোর্স তৈরি হবে।
               </li>
               <li>
-                • <span className="font-semibold">Sheet 2+ (&lt;SheetName&gt;):</span> প্রতিটি পরীক্ষার প্রশ্নের শিট — নামের সাথে প্রথম শিটের{' '}
+                • <span className="font-semibold">Single-Sheet (CSV / Excel):</span>{' '}
+                <span>Serial</span> কলাম অনুযায়ী এক্সাম কাউন্ট হবে—যতগুলো রো-তে একই <span>Serial</span> নম্বর থাকবে, সবগুলো মিলে একটি এক্সাম তৈরি হবে (<span>Status</span> কলাম লাগবে না; <span>RunningDate</span> থেকেই স্বয়ংক্রিয়ভাবে নির্ধারিত হবে)।
+              </li>
+              <li>
+                • <span className="font-semibold">Sheet 2+ (&lt;SheetName&gt;):</span> মাল্টি-শিট ফাইলে প্রতিটি পরীক্ষার প্রশ্নের শিট — নামের সাথে প্রথম শিটের{' '}
                 <span>SheetName</span> কলাম মিল থাকতে হবে।
               </li>
             </ul>
@@ -563,7 +566,7 @@ export function TemplatesGuideView({
               onCopy={handleCopyHeaders}
             />
             <HeaderCopyStrip
-              label="Single-Sheet CSV"
+              label="Single-Sheet CSV / Excel"
               headers={EXAM_CSV_HEADERS}
               copiedKey={copiedKey}
               onCopy={handleCopyHeaders}

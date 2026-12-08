@@ -233,13 +233,13 @@ export const EXAM_QUESTIONS_HEADERS = [
 ];
 
 export const EXAM_CSV_HEADERS = [
-  'Id',
+  'CourseID',
   'Course',
   'Serial',
   'ExamTitle',
   'Subject',
-  'Status',
   'RunningDate',
+  'Duration',
   'Syllabus',
   'Question',
   'Opt1',
@@ -248,7 +248,9 @@ export const EXAM_CSV_HEADERS = [
   'Opt4',
   'Answer',
   'Explanation',
+  'Stem',
   'Marks',
+  'NegMarks',
 ];
 
 export function downloadExamMultiSheetTemplate() {
@@ -356,18 +358,19 @@ export function downloadExamMultiSheetTemplate() {
   downloadWorkbook(wb, 'Memorizer_Exam_Course_Template.xlsx');
 }
 
-export function downloadExamSingleSheetCsvTemplate() {
+function buildSingleSheetSampleWorksheet() {
   const today = getTodayDateString();
+  const upcomingDate = addDaysToDateString(today, 2);
   const rows = [
     {
-      Id: 1,
-      Course: 'bcs_47_preliminary',
+      CourseID: 'bcs_47_preliminary',
+      Course: 'BCS 47 Preliminary',
       Serial: 1,
       ExamTitle: 'BCS 47 Quick Practice 01',
       Subject: 'English',
-      Status: 'Running',
       RunningDate: today,
-      Syllabus: 'Prepositions & Idioms',
+      Duration: 20,
+      Syllabus: 'Prepositions & Reading Comprehension',
       Question: 'He is proficient ___ English.',
       Opt1: 'at',
       Opt2: 'in',
@@ -375,17 +378,39 @@ export function downloadExamSingleSheetCsvTemplate() {
       Opt4: 'for',
       Answer: 'B',
       Explanation: 'Use "proficient in" a subject or skill.',
+      Stem: 'Passage1: Proficiency in English requires consistent reading and practice of grammar structures.',
       Marks: 1,
+      NegMarks: 0.25,
     },
     {
-      Id: 2,
-      Course: 'bcs_47_preliminary',
+      CourseID: 'bcs_47_preliminary',
+      Course: 'BCS 47 Preliminary',
       Serial: 1,
       ExamTitle: 'BCS 47 Quick Practice 01',
       Subject: 'English',
-      Status: 'Running',
       RunningDate: today,
-      Syllabus: 'Prepositions & Idioms',
+      Duration: 20,
+      Syllabus: 'Prepositions & Reading Comprehension',
+      Question: 'According to the passage, what builds proficiency in English?',
+      Opt1: 'Consistent reading and grammar practice',
+      Opt2: 'Memorizing random dates',
+      Opt3: 'Ignoring vocabulary',
+      Opt4: 'Skipping comprehension',
+      Answer: 'A',
+      Explanation: 'The passage highlights consistent reading and grammar practice.',
+      Stem: 'Passage1',
+      Marks: 1,
+      NegMarks: 0.25,
+    },
+    {
+      CourseID: 'bcs_47_preliminary',
+      Course: 'BCS 47 Preliminary',
+      Serial: 2,
+      ExamTitle: 'BCS 47 Bangla Practice 02',
+      Subject: 'Bangla',
+      RunningDate: upcomingDate,
+      Duration: 25,
+      Syllabus: 'সমার্থক শব্দ ও বাগধারা',
       Question: '"কপোল" শব্দের অর্থ কী?',
       Opt1: 'কপাল',
       Opt2: 'গাল',
@@ -393,12 +418,25 @@ export function downloadExamSingleSheetCsvTemplate() {
       Opt4: 'নাক',
       Answer: 'B',
       Explanation: 'কপোল অর্থ গাল বা গণ্ডদেশ।',
+      Stem: '',
       Marks: 1,
+      NegMarks: 0.25,
     },
   ];
 
-  const ws = XLSX.utils.json_to_sheet(rows, { header: EXAM_CSV_HEADERS });
+  return XLSX.utils.json_to_sheet(rows, { header: EXAM_CSV_HEADERS });
+}
+
+export function downloadExamSingleSheetCsvTemplate() {
+  const ws = buildSingleSheetSampleWorksheet();
   downloadCsvFromSheet(ws, 'Memorizer_Exam_SingleSheet_Template.csv');
+}
+
+export function downloadExamSingleSheetExcelTemplate() {
+  const ws = buildSingleSheetSampleWorksheet();
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Exams');
+  downloadWorkbook(wb, 'Memorizer_Exam_SingleSheet_Template.xlsx');
 }
 
 /* ============================================================

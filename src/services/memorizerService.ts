@@ -1530,6 +1530,18 @@ export async function fetchExamControls(): Promise<ExamControlItem[]> {
             ? data.sheetName.trim()
             : undefined,
         questionCount: typeof data.questionCount === 'number' ? data.questionCount : undefined,
+        sourceUrl:
+          typeof data.sourceUrl === 'string' && data.sourceUrl.trim()
+            ? data.sourceUrl.trim()
+            : undefined,
+        driveFileId:
+          typeof data.driveFileId === 'string' && data.driveFileId.trim()
+            ? data.driveFileId.trim()
+            : undefined,
+        fileName:
+          typeof data.fileName === 'string' && data.fileName.trim()
+            ? data.fileName.trim()
+            : undefined,
         syllabus: String(data.syllabus ?? ''),
         instruction: typeof data.instruction === 'string' ? data.instruction : '',
         isPublished: typeof data.isPublished === 'boolean' ? data.isPublished : true,
@@ -1605,6 +1617,9 @@ export async function saveExamControl(
           typeof input.questionCount === 'number' && Number.isFinite(input.questionCount)
             ? input.questionCount
             : null,
+        ...(input.sourceUrl?.trim() ? { sourceUrl: input.sourceUrl.trim() } : {}),
+        ...(input.driveFileId?.trim() ? { driveFileId: input.driveFileId.trim() } : {}),
+        ...(input.fileName?.trim() ? { fileName: input.fileName.trim() } : {}),
         syllabus: input.syllabus.trim(),
         instruction: (input.instruction ?? '').trim(),
         isPublished: Boolean(input.isPublished),
@@ -1889,6 +1904,9 @@ export async function importParsedExamWorkbook(
             typeof exam.questionCount === 'number' && Number.isFinite(exam.questionCount)
               ? exam.questionCount
               : null,
+          ...(exam.sourceUrl?.trim() ? { sourceUrl: exam.sourceUrl.trim() } : {}),
+          ...(exam.driveFileId?.trim() ? { driveFileId: exam.driveFileId.trim() } : {}),
+          ...(exam.fileName?.trim() ? { fileName: exam.fileName.trim() } : {}),
           syllabus: exam.syllabus.trim(),
           instruction: (exam.instruction ?? '').trim(),
           isPublished: Boolean(exam.isPublished),

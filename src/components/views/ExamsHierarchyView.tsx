@@ -1038,6 +1038,10 @@ export function ExamsHierarchyView({
       let workbooksToParse = Array.from(workbooksMap.values());
       if (onlyNewWorkbooks) {
         workbooksToParse = workbooksToParse.filter((wb) => {
+          const hasLinkedExamDirectly = examControls.some(
+            (ex) => (wb.fileId && ex.driveFileId === wb.fileId) || ex.sourceUrl === wb.url
+          );
+          if (hasLinkedExamDirectly) return false;
           const linkedCourses = courses.filter(
             (c) => (wb.fileId && c.driveFileId === wb.fileId) || c.sourceUrl === wb.url
           );
@@ -1071,12 +1075,39 @@ export function ExamsHierarchyView({
         );
         const parsed = parseExamWorkbookBuffer(buffer, wb.url, wb.fileId, wb.fileName);
         parsed.courses.forEach((c) => {
-          parsedCoursesBatch.push(c);
-          const existingCourse = mergedCoursesMap.get(c.courseId);
-          mergedCoursesMap.set(c.courseId, {
+          const currentCourses = Array.from(mergedCoursesMap.values());
+          const matchedId =
+            resolveCourseIdMatch(c.courseId, currentCourses) ||
+            (c.title ? resolveCourseIdMatch(c.title, currentCourses) : undefined);
+          const existingCourse = matchedId ? mergedCoursesMap.get(matchedId) : undefined;
+          const isDifferentSourceFile = Boolean(
+            existingCourse &&
+              ((c.driveFileId &&
+                existingCourse.driveFileId &&
+                existingCourse.driveFileId !== c.driveFileId) ||
+                (c.sourceUrl &&
+                  existingCourse.sourceUrl &&
+                  existingCourse.sourceUrl !== c.sourceUrl) ||
+                (!c.driveFileId &&
+                  !c.sourceUrl &&
+                  (existingCourse.driveFileId || existingCourse.sourceUrl)))
+          );
+
+          if (isDifferentSourceFile && existingCourse) {
+            // Matched an existing course from another file: merge exams into it without overwriting its metadata
+            return;
+          }
+
+          const targetCid = existingCourse ? existingCourse.courseId : c.courseId;
+          const coursePayload: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'> = {
             ...c,
+            courseId: targetCid,
             linkedBookIds: existingCourse?.linkedBookIds,
             linkedBookTitles: existingCourse?.linkedBookTitles,
+          };
+          parsedCoursesBatch.push(coursePayload);
+          mergedCoursesMap.set(targetCid, {
+            ...coursePayload,
             updatedBy: user.email!,
           });
         });
@@ -1294,21 +1325,64 @@ export function ExamsHierarchyView({
     if (!parsedResult || !user?.email || !user?.uid) return;
     setImportingToFirestore(true);
     try {
-      // Merge locally first so we can compute exact active exam counts per course
+      // Merge locally first so matched CourseIDs attach exams to existing courses without overwriting other files
       const courseMap = new Map(courses.map((c) => [c.courseId, c]));
+      const coursesToWrite: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'>[] = [];
       parsedResult.courses.forEach((c) => {
-        const existingCourse = courseMap.get(c.courseId);
-        courseMap.set(c.courseId, {
+        const currentCourses = Array.from(courseMap.values());
+        const matchedId =
+          resolveCourseIdMatch(c.courseId, currentCourses) ||
+          (c.title ? resolveCourseIdMatch(c.title, currentCourses) : undefined);
+        const existingCourse = matchedId ? courseMap.get(matchedId) : undefined;
+        const isDifferentSourceFile = Boolean(
+          existingCourse &&
+            ((c.driveFileId &&
+              existingCourse.driveFileId &&
+              existingCourse.driveFileId !== c.driveFileId) ||
+              (c.sourceUrl &&
+                existingCourse.sourceUrl &&
+                existingCourse.sourceUrl !== c.sourceUrl) ||
+              (!c.driveFileId &&
+                !c.sourceUrl &&
+                (existingCourse.driveFileId || existingCourse.sourceUrl)))
+        );
+
+        if (isDifferentSourceFile && existingCourse) {
+          return;
+        }
+
+        const targetCid = existingCourse ? existingCourse.courseId : c.courseId;
+        const coursePayload: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'> = {
           ...c,
+          courseId: targetCid,
           linkedBookIds: existingCourse?.linkedBookIds,
           linkedBookTitles: existingCourse?.linkedBookTitles,
+        };
+        coursesToWrite.push(coursePayload);
+        courseMap.set(targetCid, {
+          ...coursePayload,
           updatedBy: user.email!,
         });
       });
 
+      const allCoursesSnapshot = Array.from(courseMap.values());
       const examMap = new Map(examControls.map((ex) => [ex.examId, ex]));
-      parsedResult.exams.forEach((ex) => {
-        examMap.set(ex.examId, { ...ex, updatedBy: user.email! });
+      const examsToWrite: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'>[] = [];
+      parsedResult.exams.forEach((rawEx) => {
+        const rawCourseIds = getExamCourseIdsList(rawEx);
+        const resolvedCourseIds = Array.from(
+          new Set(
+            rawCourseIds.map((cid) => resolveCourseIdMatch(cid, allCoursesSnapshot) || cid)
+          )
+        );
+        const resolvedCid = resolvedCourseIds[0] || rawEx.courseId;
+        const finalExam: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
+          ...rawEx,
+          courseId: resolvedCid,
+          courseIds: resolvedCourseIds,
+        };
+        examsToWrite.push(finalExam);
+        examMap.set(finalExam.examId, { ...finalExam, updatedBy: user.email! });
       });
 
       const allCourses = Array.from(courseMap.values());
@@ -1328,8 +1402,8 @@ export function ExamsHierarchyView({
       });
 
       const nextVersion = await importParsedExamWorkbook(
-        parsedResult.courses,
-        parsedResult.exams,
+        coursesToWrite,
+        examsToWrite,
         user.email,
         user.uid,
         countsByCourse
@@ -2389,17 +2463,17 @@ export function ExamsHierarchyView({
               )}
             </div>
 
-            {/* Option B: Local Excel Upload */}
+            {/* Option B: Local Excel / CSV Upload */}
             <div className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60">
               <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
-                2. Or Upload Local .xlsx / .csv File
+                2. Or Upload Local .xlsx / .xls / .csv File (Multi-Sheet or Single-Sheet)
               </label>
               <label className="mt-2 inline-flex h-8 cursor-pointer items-center gap-2 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800">
                 <Upload className="h-3.5 w-3.5" />
                 Choose Workbook File
                 <input
                   type="file"
-                  accept=".xlsx,.xls,.csv"
+                  accept=".xlsx,.xls,.csv,.tsv"
                   onChange={handleLocalExcelUpload}
                   className="sr-only"
                 />

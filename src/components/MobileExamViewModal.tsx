@@ -144,7 +144,11 @@ export function MobileExamViewModal({
       setAnswersByQid({});
     }
 
-    const fileRef = course?.driveFileId || course?.sourceUrl?.trim();
+    const fileRef =
+      exam.driveFileId ||
+      exam.sourceUrl?.trim() ||
+      course?.driveFileId ||
+      course?.sourceUrl?.trim();
     if (!fileRef) {
       setQuestionsError('Course workbook URL is not configured.');
       return;
@@ -155,17 +159,24 @@ export function MobileExamViewModal({
       const buffer = await downloadDriveWorkbookBuffer(fileRef, undefined, driveAccessToken);
       const parsed = parseExamWorkbookBuffer(
         buffer,
-        course?.sourceUrl || '',
-        course?.driveFileId || '',
-        course?.fileName || ''
+        exam.sourceUrl || course?.sourceUrl || '',
+        exam.driveFileId || course?.driveFileId || '',
+        exam.fileName || course?.fileName || ''
       );
 
       let resolved = parsed.questionsByExamId[exam.examId] ?? [];
 
       if (resolved.length === 0) {
-        const matchedParsedExam = parsed.exams.find(
-          (pe) => pe.title.trim().toLowerCase() === exam.title.trim().toLowerCase()
-        );
+        const matchedParsedExam =
+          parsed.exams.find(
+            (pe) =>
+              pe.serialNumber === exam.serialNumber &&
+              pe.title.trim().toLowerCase() === exam.title.trim().toLowerCase()
+          ) ??
+          parsed.exams.find(
+            (pe) => pe.title.trim().toLowerCase() === exam.title.trim().toLowerCase()
+          ) ??
+          parsed.exams.find((pe) => pe.serialNumber === exam.serialNumber);
         if (matchedParsedExam) {
           resolved = parsed.questionsByExamId[matchedParsedExam.examId] ?? [];
         }

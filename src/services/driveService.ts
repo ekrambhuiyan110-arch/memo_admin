@@ -442,9 +442,12 @@ const KNOWN_EXAM_HEADER_KEYS = new Set([
   'courseid',
   'cid',
   'coursecode',
+  'course',
   'coursetitle',
   'coursename',
   'coursetittle',
+  'serial',
+  'serialnumber',
   'examid',
   'eid',
   'examtitle',
@@ -460,6 +463,19 @@ const KNOWN_EXAM_HEADER_KEYS = new Set([
   'ques',
   'opt1',
   'option1',
+  'opt2',
+  'opt3',
+  'opt4',
+  'answer',
+  'ans',
+  'explanation',
+  'stem',
+  'marks',
+  'marksperquestion',
+  'negmarks',
+  'negmark',
+  'negativemark',
+  'negativemarks',
   'subject',
   'syllabus',
   'instruction',
@@ -590,14 +606,17 @@ export function parseExamQuestionsFromRows(
     }
   });
 
-  // Pass 2: parse rows uniquely keyed by Id and resolve Opt5 conditionally (4 vs 5 options)
+  // Pass 2: parse rows (auto-number when Id column is absent in Single-Sheet format) and resolve Opt5 conditionally (4 vs 5 options)
   rawRows.forEach((raw) => {
     const n = normalizeRowKeys(raw);
-    const id = pickStr(n, 'id', 'qid', 'questionid', 'sl', 'no');
+    const explicitId = pickStr(n, 'id', 'qid', 'questionid', 'sl', 'no');
     const question = pickStr(n, 'question', 'ques', 'prompt', 'questiontext');
-    if (!id || !question) return;
-    if (seenIds.has(id)) return;
-    seenIds.add(id);
+    if (!question) return;
+    if (explicitId) {
+      if (seenIds.has(explicitId)) return;
+      seenIds.add(explicitId);
+    }
+    const id = explicitId || String(parsed.length + 1);
 
     const opt1 = pickStr(n, 'opt1', 'option1', 'a');
     const opt2 = pickStr(n, 'opt2', 'option2', 'b');
@@ -670,6 +689,22 @@ export function parseExamWorkbookBuffer(
     hasAnyHeader(sheetName, ['question', 'questiontext', 'ques', 'opt1', 'option1']) &&
     !hasAnyHeader(sheetName, ['examtitle', 'examname', 'examtittle', 'coursetitle', 'coursename']);
 
+  const isSingleSheetExamQuestions = (sheetName: string | undefined) =>
+    Boolean(sheetName) &&
+    hasAnyHeader(sheetName, ['question', 'questiontext', 'ques', 'opt1', 'option1']) &&
+    hasAnyHeader(sheetName, [
+      'courseid',
+      'cid',
+      'course',
+      'serial',
+      'serialnumber',
+      'examtitle',
+      'examname',
+      'examtittle',
+      'runningdate',
+      'examdate',
+    ]);
+
   const findSheet = (candidates: string[], exclude?: Set<string>) =>
     sheetNames.find((name) => {
       if (exclude?.has(name)) return false;
@@ -678,8 +713,9 @@ export function parseExamWorkbookBuffer(
     });
 
   // Sheet 1 detection: explicit course sheet OR Sheet 1 with course headers (legacy 2-metadata format)
-  // Note: When Sheet 1 has ExamTitle + CourseID (single-file-per-exam-course format), do NOT misdetect it as Courses sheet.
+  // Note: Single-Sheet exam+question files and single-file-per-exam-course files must NOT be misdetected as Courses sheet.
   let coursesSheetName = sheetNames.find((name) => {
+    if (isSingleSheetExamQuestions(name)) return false;
     const lower = name.trim().toLowerCase();
     if (!lower.includes('course')) return false;
     if (
@@ -695,8 +731,10 @@ export function parseExamWorkbookBuffer(
   });
 
   if (!coursesSheetName) {
-    coursesSheetName = sheetNames.find((name) =>
-      hasAnyHeader(name, ['coursetitle', 'coursename', 'coursetittle'])
+    coursesSheetName = sheetNames.find(
+      (name) =>
+        !isSingleSheetExamQuestions(name) &&
+        hasAnyHeader(name, ['coursetitle', 'coursename', 'coursetittle'])
     );
   }
 
@@ -704,12 +742,14 @@ export function parseExamWorkbookBuffer(
     const first = sheetNames[0];
     const firstRows = parsedSheets.get(first)?.rows ?? [];
     const firstIsPureQuestions = isQuestionSheet(first);
+    const firstIsSingleSheet = isSingleSheetExamQuestions(first);
     const firstIsExamOnly =
       hasAnyHeader(first, ['examtitle', 'examname', 'examtittle', 'examid', 'runningdate', 'sheetname']) &&
       !hasAnyHeader(first, ['coursetitle', 'coursename', 'coursetittle']);
 
     if (
       !firstIsPureQuestions &&
+      !firstIsSingleSheet &&
       !firstIsExamOnly &&
       (hasAnyHeader(first, ['courseid', 'cid', 'coursecode', 'title', 'name', 'id']) ||
         firstRows.length > 0)
@@ -856,132 +896,429 @@ export function parseExamWorkbookBuffer(
 
   const targetExamSheet =
     examsSheetName ||
+    sheetNames.find((name) => !excludeCourseSheet.has(name) && isSingleSheetExamQuestions(name)) ||
     (!coursesSheetName && !questionsSheetName ? sheetNames[0] : undefined);
 
   const sheetToExamId = new Map<string, string>();
+  const courseTitlesById = new Map<string, string>();
 
   if (targetExamSheet) {
     const rawRows = parsedSheets.get(targetExamSheet)?.rows ?? [];
-    const seenExamIds = new Set<string>();
-    const singleSheetQuestionsByExam = new Map<string, Record<string, unknown>[]>();
+    const singleSheetMode =
+      isSingleSheetExamQuestions(targetExamSheet) ||
+      rawRows.some((r) => {
+        const nr = normalizeRowKeys(r);
+        return pickStr(nr, 'question', 'ques', 'prompt', 'questiontext') !== '';
+      });
 
-    rawRows.forEach((raw, idx) => {
-      const n = normalizeRowKeys(raw);
-      const sheetTabName = pickStr(n, 'sheetname', 'sheet', 'tab', 'questionsheet');
-      const title = pickStr(
-        n,
-        'examtitle',
-        'examname',
-        'examtittle',
-        'testtitle',
-        'testname',
-        'title',
-        'name',
-        'exam'
-      );
-      const explicitExamId = pickStr(n, 'examid', 'eid', 'code', 'testid');
-      const hasQuestionCol = pickStr(n, 'question', 'ques', 'prompt', 'questiontext') !== '';
-      const rawCourseId = pickStr(
-        n,
-        'courseid',
-        'cid',
-        'coursecode',
-        'course',
-        'group',
-        'examcourseid',
-        'coursetitle',
-        'coursename'
-      );
+    if (singleSheetMode) {
+      // Single-Sheet CSV / Excel mode:
+      // Rows with the same Serial (within the same CourseID) combine into ONE exam.
+      interface SingleSheetExamGroup {
+        key: string;
+        courseId: string;
+        courseIds: string[];
+        serialKey: string;
+        rows: Record<string, unknown>[];
+        normalizedRows: Record<string, unknown>[];
+      }
 
-      const rawCourseTokens = rawCourseId
-        ? rawCourseId
-            .split(',')
-            .map((tok) => tok.trim())
-            .filter(Boolean)
-        : [];
-      const resolvedCourseIdsList = Array.from(
-        new Set(
-          rawCourseTokens
-            .map((tok) => resolveSheet1CourseId(tok) || toAndroidExamCourseId(tok))
-            .filter(Boolean)
-        )
-      );
-      const courseId =
-        resolvedCourseIdsList[0] ||
-        courses[0]?.courseId ||
-        'exam_course_general_exams';
-      const courseIds =
-        resolvedCourseIdsList.length > 0 ? resolvedCourseIdsList : [courseId];
+      const groups = new Map<string, SingleSheetExamGroup>();
+      let lastCourseRaw = '';
+      let lastSerialKey = '';
 
-      const rawExamRef = explicitExamId || title || sheetTabName || `${idx + 1}`;
-      if (!title && !explicitExamId && !sheetTabName) return;
+      rawRows.forEach((raw, idx) => {
+        const n = normalizeRowKeys(raw);
+        const explicitCourseId = pickStr(n, 'courseid', 'cid', 'coursecode', 'examcourseid');
+        const explicitCourseName = pickStr(
+          n,
+          'course',
+          'coursetitle',
+          'coursename',
+          'coursetittle',
+          'group'
+        );
+        const rawSerial = pickStr(n, 'serial', 'serialnumber', 'sl', 'no', 'order');
+        const rowTitle = pickStr(
+          n,
+          'examtitle',
+          'examname',
+          'examtittle',
+          'testtitle',
+          'testname',
+          'title',
+          'name',
+          'exam'
+        );
+        const explicitExamId = pickStr(n, 'examid', 'eid', 'code', 'testid');
+        const hasQuestion =
+          pickStr(n, 'question', 'ques', 'prompt', 'questiontext') !== '';
 
-      let examId = toAndroidExamId(rawExamRef);
+        if (
+          !explicitCourseId &&
+          !explicitCourseName &&
+          !rawSerial &&
+          !rowTitle &&
+          !explicitExamId &&
+          !hasQuestion
+        ) {
+          return;
+        }
 
-      if (seenExamIds.has(examId)) {
+        const effectiveCourseRaw =
+          explicitCourseId ||
+          explicitCourseName ||
+          lastCourseRaw ||
+          (fileName ? stripFileExtension(fileName) : '');
+        if (explicitCourseId || explicitCourseName) {
+          lastCourseRaw = explicitCourseId || explicitCourseName;
+        }
+
+        const rawCourseTokens = effectiveCourseRaw
+          ? effectiveCourseRaw
+              .split(',')
+              .map((tok) => tok.trim())
+              .filter(Boolean)
+          : [];
+        const resolvedCourseIdsList = Array.from(
+          new Set(
+            rawCourseTokens
+              .map((tok) => resolveSheet1CourseId(tok) || toAndroidExamCourseId(tok))
+              .filter(Boolean)
+          )
+        );
+        const courseId =
+          resolvedCourseIdsList[0] ||
+          courses[0]?.courseId ||
+          'exam_course_general_exams';
+        const courseIds =
+          resolvedCourseIdsList.length > 0 ? resolvedCourseIdsList : [courseId];
+
+        if (explicitCourseName) {
+          courseIds.forEach((cid) => {
+            if (!courseTitlesById.has(cid)) {
+              courseTitlesById.set(cid, explicitCourseName);
+            }
+          });
+        }
+
+        let serialKey = '';
+        if (rawSerial) {
+          serialKey = rawSerial;
+          lastSerialKey = rawSerial;
+        } else if (hasQuestion && lastSerialKey && !rowTitle && !explicitExamId) {
+          serialKey = lastSerialKey;
+        } else if (explicitExamId || rowTitle) {
+          serialKey = `ref_${toAndroidExamId(explicitExamId || rowTitle)}`;
+          lastSerialKey = serialKey;
+        } else {
+          serialKey = `row_${idx + 1}`;
+        }
+
+        const groupKey = `${courseId}::${serialKey}`;
+        let group = groups.get(groupKey);
+        if (!group) {
+          group = {
+            key: groupKey,
+            courseId,
+            courseIds,
+            serialKey,
+            rows: [],
+            normalizedRows: [],
+          };
+          groups.set(groupKey, group);
+        } else {
+          courseIds.forEach((cid) => {
+            if (!group!.courseIds.includes(cid)) group!.courseIds.push(cid);
+          });
+        }
+        group.rows.push(raw);
+        group.normalizedRows.push(n);
+      });
+
+      const seenExamIds = new Set<string>();
+      const serialCounterByCourse = new Map<string, number>();
+
+      Array.from(groups.values()).forEach((group, groupIdx) => {
+        const pickGroupStr = (...keys: string[]): string => {
+          for (const nr of group.normalizedRows) {
+            const val = pickStr(nr, ...keys);
+            if (val) return val;
+          }
+          return '';
+        };
+        const pickGroupNum = (defaultVal: number, ...keys: string[]): number => {
+          for (const nr of group.normalizedRows) {
+            for (const k of keys) {
+              const rawVal = nr[k];
+              if (rawVal !== undefined && rawVal !== null && String(rawVal).trim() !== '') {
+                const parsedNum = Number(rawVal);
+                if (Number.isFinite(parsedNum)) return parsedNum;
+              }
+            }
+          }
+          return defaultVal;
+        };
+        const pickGroupBool = (defaultVal: boolean, ...keys: string[]): boolean => {
+          for (const nr of group.normalizedRows) {
+            for (const k of keys) {
+              const rawVal = nr[k];
+              if (rawVal !== undefined && rawVal !== null && rawVal !== '') {
+                return pickBool(nr, defaultVal, k);
+              }
+            }
+          }
+          return defaultVal;
+        };
+        const pickGroupRaw = (...keys: string[]): unknown => {
+          for (const nr of group.normalizedRows) {
+            const val = pickRaw(nr, ...keys);
+            if (val !== undefined && val !== null && String(val).trim() !== '') {
+              return val;
+            }
+          }
+          return '';
+        };
+
+        const parsedSerial = Number(group.serialKey);
+        const nextCourseSerial = (serialCounterByCourse.get(group.courseId) ?? 0) + 1;
+        const serialNumber =
+          Number.isFinite(parsedSerial) && parsedSerial > 0 ? parsedSerial : nextCourseSerial;
+        serialCounterByCourse.set(
+          group.courseId,
+          Math.max(nextCourseSerial, serialNumber)
+        );
+
+        const courseSlug = group.courseId.replace(/^exam_course_/, '');
+        const explicitExamId = pickGroupStr('examid', 'eid', 'code', 'testid');
+        const courseFriendlyTitle = courseTitlesById.get(group.courseId) || '';
+        const title =
+          pickGroupStr(
+            'examtitle',
+            'examname',
+            'examtittle',
+            'testtitle',
+            'testname',
+            'title',
+            'name',
+            'exam'
+          ) || (courseFriendlyTitle ? `${courseFriendlyTitle} · Exam ${serialNumber}` : `Exam ${serialNumber}`);
+
+        let examId = explicitExamId
+          ? toAndroidExamId(explicitExamId)
+          : toAndroidExamId(`${courseSlug}_s${serialNumber}_${title}`);
+        if (seenExamIds.has(examId)) {
+          examId = toAndroidExamId(`${courseSlug}_s${serialNumber}_${groupIdx + 1}`);
+        }
+        seenExamIds.add(examId);
+
+        const sheetTabName = pickGroupStr('sheetname', 'sheet', 'tab', 'questionsheet');
+        if (sheetTabName) {
+          sheetToExamId.set(sheetTabName.trim().toLowerCase(), examId);
+        }
+
+        const subject =
+          pickGroupStr('subject', 'subgroup', 'topic', 'section', 'category') || 'General';
+        const runningDate = normalizeIsoDate(
+          pickGroupRaw('runningdate', 'examdate', 'date')
+        );
+        const explicitStatus = normalizeExamStatus(pickGroupStr('status', 'state'));
+        const status = resolveExamStatusByDate(explicitStatus, runningDate);
+        const durationMinutes = pickGroupNum(30, 'duration', 'durationminutes', 'time', 'minutes');
+        const marksPerQuestion = pickGroupNum(1, 'marksperquestion', 'marks', 'mark', 'positive');
+        const negativeMark = pickGroupNum(
+          0,
+          'negmarks',
+          'negmark',
+          'negativemark',
+          'negativemarks',
+          'negative',
+          'neg',
+          'penalty'
+        );
+        const instruction = pickGroupStr('instruction', 'instructions', 'inst');
+        const syllabus = pickGroupStr('syllabus', 'topics', 'description');
+
+        const parsedQs = parseExamQuestionsFromRows(group.rows);
+        questionsByExamId[examId] = parsedQs;
+        questionCountsByExamId[examId] = parsedQs.length;
+
+        exams.push({
+          examId,
+          courseId: group.courseId,
+          courseIds: group.courseIds,
+          title,
+          subject,
+          serialNumber,
+          status,
+          runningDate,
+          examDate: runningDate,
+          startTime: pickGroupStr('starttime', 'start') || '10:00',
+          endTime: pickGroupStr('endtime', 'end') || '11:00',
+          durationMinutes,
+          marksPerQuestion,
+          negativeMark,
+          sheetName: sheetTabName || undefined,
+          questionCount: parsedQs.length,
+          sourceUrl: fallbackSourceUrl || undefined,
+          driveFileId: resolvedDriveId || undefined,
+          fileName: fileName || undefined,
+          syllabus,
+          instruction: instruction || undefined,
+          isPublished: pickGroupBool(true, 'ispublished', 'published', 'active', 'isactive'),
+        });
+      });
+    } else {
+      const seenExamIds = new Set<string>();
+      const singleSheetQuestionsByExam = new Map<string, Record<string, unknown>[]>();
+
+      rawRows.forEach((raw, idx) => {
+        const n = normalizeRowKeys(raw);
+        const sheetTabName = pickStr(n, 'sheetname', 'sheet', 'tab', 'questionsheet');
+        const title = pickStr(
+          n,
+          'examtitle',
+          'examname',
+          'examtittle',
+          'testtitle',
+          'testname',
+          'title',
+          'name',
+          'exam'
+        );
+        const explicitExamId = pickStr(n, 'examid', 'eid', 'code', 'testid');
+        const hasQuestionCol = pickStr(n, 'question', 'ques', 'prompt', 'questiontext') !== '';
+        const explicitCourseName = pickStr(
+          n,
+          'course',
+          'coursetitle',
+          'coursename',
+          'coursetittle',
+          'group'
+        );
+        const rawCourseId = pickStr(
+          n,
+          'courseid',
+          'cid',
+          'coursecode',
+          'examcourseid',
+          'course',
+          'group',
+          'coursetitle',
+          'coursename'
+        );
+
+        const rawCourseTokens = rawCourseId
+          ? rawCourseId
+              .split(',')
+              .map((tok) => tok.trim())
+              .filter(Boolean)
+          : [];
+        const resolvedCourseIdsList = Array.from(
+          new Set(
+            rawCourseTokens
+              .map((tok) => resolveSheet1CourseId(tok) || toAndroidExamCourseId(tok))
+              .filter(Boolean)
+          )
+        );
+        const courseId =
+          resolvedCourseIdsList[0] ||
+          courses[0]?.courseId ||
+          'exam_course_general_exams';
+        const courseIds =
+          resolvedCourseIdsList.length > 0 ? resolvedCourseIdsList : [courseId];
+
+        if (explicitCourseName) {
+          courseIds.forEach((cid) => {
+            if (!courseTitlesById.has(cid)) {
+              courseTitlesById.set(cid, explicitCourseName);
+            }
+          });
+        }
+
+        const rawExamRef = explicitExamId || title || sheetTabName || `${idx + 1}`;
+        if (!title && !explicitExamId && !sheetTabName) return;
+
+        let examId = toAndroidExamId(rawExamRef);
+
+        if (seenExamIds.has(examId)) {
+          if (hasQuestionCol) {
+            const list = singleSheetQuestionsByExam.get(examId) ?? [];
+            list.push(raw);
+            singleSheetQuestionsByExam.set(examId, list);
+            return;
+          }
+          const courseSlug = courseId.replace(/^exam_course_/, '');
+          const scopedId = toAndroidExamId(`${courseSlug}_${rawExamRef}`);
+          examId = seenExamIds.has(scopedId)
+            ? toAndroidExamId(`${courseSlug}_${rawExamRef}_${idx + 1}`)
+            : scopedId;
+        }
+        seenExamIds.add(examId);
+
+        if (sheetTabName) {
+          sheetToExamId.set(sheetTabName.trim().toLowerCase(), examId);
+        }
+
         if (hasQuestionCol) {
           const list = singleSheetQuestionsByExam.get(examId) ?? [];
           list.push(raw);
           singleSheetQuestionsByExam.set(examId, list);
-          return;
         }
-        const courseSlug = courseId.replace(/^exam_course_/, '');
-        const scopedId = toAndroidExamId(`${courseSlug}_${rawExamRef}`);
-        examId = seenExamIds.has(scopedId)
-          ? toAndroidExamId(`${courseSlug}_${rawExamRef}_${idx + 1}`)
-          : scopedId;
-      }
-      seenExamIds.add(examId);
 
-      if (sheetTabName) {
-        sheetToExamId.set(sheetTabName.trim().toLowerCase(), examId);
-      }
+        const subject =
+          pickStr(n, 'subject', 'subgroup', 'topic', 'section', 'category') || 'General';
+        const runningDate = normalizeIsoDate(
+          pickRaw(n, 'runningdate', 'examdate', 'date')
+        );
+        const explicitStatus = normalizeExamStatus(pickStr(n, 'status', 'state'));
+        const status = resolveExamStatusByDate(explicitStatus, runningDate);
+        const durationMinutes = pickNum(n, 30, 'duration', 'durationminutes', 'time', 'minutes');
+        const marksPerQuestion = pickNum(n, 1, 'marksperquestion', 'marks', 'mark', 'positive');
+        const negativeMark = pickNum(
+          n,
+          0,
+          'negmarks',
+          'negmark',
+          'negativemark',
+          'negativemarks',
+          'negative',
+          'neg',
+          'penalty'
+        );
+        const instruction = pickStr(n, 'instruction', 'instructions', 'inst');
 
-      if (hasQuestionCol) {
-        const list = singleSheetQuestionsByExam.get(examId) ?? [];
-        list.push(raw);
-        singleSheetQuestionsByExam.set(examId, list);
-      }
-
-      const subject =
-        pickStr(n, 'subject', 'subgroup', 'topic', 'section', 'category') || 'General';
-      const runningDate = normalizeIsoDate(
-        pickRaw(n, 'runningdate', 'examdate', 'date')
-      );
-      const explicitStatus = normalizeExamStatus(pickStr(n, 'status', 'state'));
-      const status = resolveExamStatusByDate(explicitStatus, runningDate);
-      const durationMinutes = pickNum(n, 30, 'duration', 'durationminutes', 'time', 'minutes');
-      const marksPerQuestion = pickNum(n, 1, 'marksperquestion', 'marks', 'mark', 'positive');
-      const negativeMark = pickNum(n, 0, 'negativemark', 'negative', 'negativemarks', 'penalty');
-      const instruction = pickStr(n, 'instruction', 'instructions', 'inst');
-
-      exams.push({
-        examId,
-        courseId,
-        courseIds,
-        title: title || sheetTabName || examId,
-        subject,
-        serialNumber: pickNum(n, idx + 1, 'serialnumber', 'serial', 'sl', 'no', 'order'),
-        status,
-        runningDate,
-        examDate: runningDate,
-        startTime: pickStr(n, 'starttime', 'start') || '10:00',
-        endTime: pickStr(n, 'endtime', 'end') || '11:00',
-        durationMinutes,
-        marksPerQuestion,
-        negativeMark,
-        sheetName: sheetTabName || undefined,
-        syllabus: pickStr(n, 'syllabus', 'topics', 'description'),
-        instruction: instruction || undefined,
-        isPublished: pickBool(n, true, 'ispublished', 'published', 'active', 'isactive'),
+        exams.push({
+          examId,
+          courseId,
+          courseIds,
+          title: title || sheetTabName || examId,
+          subject,
+          serialNumber: pickNum(n, idx + 1, 'serialnumber', 'serial', 'sl', 'no', 'order'),
+          status,
+          runningDate,
+          examDate: runningDate,
+          startTime: pickStr(n, 'starttime', 'start') || '10:00',
+          endTime: pickStr(n, 'endtime', 'end') || '11:00',
+          durationMinutes,
+          marksPerQuestion,
+          negativeMark,
+          sheetName: sheetTabName || undefined,
+          sourceUrl: fallbackSourceUrl || undefined,
+          driveFileId: resolvedDriveId || undefined,
+          fileName: fileName || undefined,
+          syllabus: pickStr(n, 'syllabus', 'topics', 'description'),
+          instruction: instruction || undefined,
+          isPublished: pickBool(n, true, 'ispublished', 'published', 'active', 'isactive'),
+        });
       });
-    });
 
-    singleSheetQuestionsByExam.forEach((rows, eid) => {
-      const parsedQs = parseExamQuestionsFromRows(rows);
-      questionsByExamId[eid] = parsedQs;
-      questionCountsByExamId[eid] = parsedQs.length;
-    });
+      singleSheetQuestionsByExam.forEach((rows, eid) => {
+        const parsedQs = parseExamQuestionsFromRows(rows);
+        questionsByExamId[eid] = parsedQs;
+        questionCountsByExamId[eid] = parsedQs.length;
+      });
+    }
   }
 
   // Parse questions from SheetName-matched question tabs (Sheet 3+)
@@ -1040,17 +1377,19 @@ export function parseExamWorkbookBuffer(
         .replace(/^exam_course_/, '')
         .replace(/[_-]+/g, ' ')
         .trim();
+      const explicitCourseTitle = courseTitlesById.get(cid);
       const fallbackTitle =
-        uniqueCourseIds.length === 1 && fileName
+        explicitCourseTitle ||
+        (uniqueCourseIds.length === 1 && fileName
           ? stripFileExtension(fileName).replace(/[_-]+/g, ' ')
-          : slugTitle.replace(/\b\w/g, (ch) => ch.toUpperCase()) || cid;
+          : slugTitle.replace(/\b\w/g, (ch) => ch.toUpperCase()) || cid);
       const matchingExamCount = exams.filter((e) =>
         (e.courseIds && e.courseIds.length > 0 ? e.courseIds : [e.courseId]).includes(cid)
       ).length;
       courses.push({
         courseId: cid,
         title: fallbackTitle,
-        subtitle: `${matchingExamCount} exams imported`,
+        subtitle: `${matchingExamCount} exam${matchingExamCount === 1 ? '' : 's'} imported`,
         description: '',
         sourceUrl: fallbackSourceUrl,
         driveFileId: resolvedDriveId || undefined,
