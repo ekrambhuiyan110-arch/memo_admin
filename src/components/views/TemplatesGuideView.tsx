@@ -15,8 +15,10 @@ import {
   ListChecks,
   Package,
   ShieldCheck,
+  Terminal,
 } from 'lucide-react';
 import { useToast } from '../../contexts/ToastContext';
+import { AiPromptStudio } from './AiPromptStudio';
 import {
   COURSE_TEMPLATE_HEADERS,
   downloadBookStarterTemplate,
@@ -44,7 +46,14 @@ import {
 import { isSafeHttpUrl } from '../../utils/firestore';
 import { SECTION_THEME } from '../../utils/sectionTheme';
 
-export type TemplateGuideTab = 'course' | 'qb' | 'exam' | 'book' | 'workflow' | 'guidelines';
+export type TemplateGuideTab =
+  | 'course'
+  | 'qb'
+  | 'exam'
+  | 'book'
+  | 'prompts'
+  | 'workflow'
+  | 'guidelines';
 
 interface TemplatesGuideViewProps {
   sources: ContentSourcesConfig;
@@ -94,6 +103,13 @@ const TABS: {
     icon: BookMarked,
     activeCls: 'bg-amber-600 text-white shadow-xs',
     chipCls: 'text-amber-600 dark:text-amber-400',
+  },
+  {
+    id: 'prompts',
+    label: 'AI Prompts',
+    icon: Terminal,
+    activeCls: 'bg-blue-600 text-white shadow-xs',
+    chipCls: 'text-blue-600 dark:text-blue-400',
   },
   {
     id: 'workflow',
@@ -462,6 +478,12 @@ export function TemplatesGuideView({
           />
 
           <SpecTable rows={COURSE_SPECS} />
+
+          <AiPromptStudio
+            sectionIds={['course']}
+            title="Course AI Prompts (Single-Sheet Excel / CSV)"
+            subtitle="যেকোনো AI মডেল দিয়ে ফ্ল্যাশকার্ড Course ফাইল বানানোর ২টি প্রম্পট।"
+          />
         </div>
       )}
 
@@ -510,6 +532,12 @@ export function TemplatesGuideView({
           />
 
           <SpecTable rows={QB_SPECS} />
+
+          <AiPromptStudio
+            sectionIds={['qb']}
+            title="Question Bank (QB) AI Prompts (Multi-Sheet .xlsx / Single .csv)"
+            subtitle="যেকোনো AI মডেল দিয়ে Question Bank ফাইল বানানোর ২টি প্রম্পট।"
+          />
         </div>
       )}
 
@@ -643,6 +671,13 @@ export function TemplatesGuideView({
               </table>
             </div>
           </div>
+
+          <AiPromptStudio
+            sectionIds={['exam_single', 'exam_multi']}
+            defaultSectionId="exam_single"
+            title="Exam Workbook AI Prompts (Single-Sheet & Multi-Sheet)"
+            subtitle="Single-Sheet (.csv/.xlsx) অথবা Multi-Sheet (.xlsx) সিলেক্ট করে ২ মোডের প্রম্পট কপি করুন।"
+          />
         </div>
       )}
 
@@ -731,7 +766,23 @@ export function TemplatesGuideView({
               </table>
             </div>
           </div>
+
+          <AiPromptStudio
+            sectionIds={['book']}
+            title="E-Book AI Prompts (HTML / Markdown)"
+            subtitle="Excel ছাড়া সরাসরি UTF-8 Unicode ইবুক কনটেন্ট বানানোর ২টি প্রম্পট।"
+          />
         </div>
+      )}
+
+      {/* TAB: Dedicated All-in-One AI Prompts Studio */}
+      {activeTab === 'prompts' && (
+        <AiPromptStudio
+          sectionIds={['course', 'qb', 'exam_single', 'exam_multi', 'book']}
+          defaultSectionId="course"
+          title="All-in-One AI Prompt Library"
+          subtitle="Course, Question Bank, Exam (Single-Sheet / Multi-Sheet) এবং E-Book—প্রতিটি সেকশনের ২টি করে কপিযোগ্য প্রম্পট।"
+        />
       )}
 
       {/* TAB 5: Drive Sharing & Admin Workflow */}

@@ -51,6 +51,17 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/transactionClaims/$(trxId)).data.claimedByUid == userId;
     }
 
+    function isFreePackageDoc(packageId) {
+      return packageId is string
+        && packageId.size() > 0
+        && exists(/databases/$(database)/documents/packages/$(packageId))
+        && get(/databases/$(database)/documents/packages/$(packageId)).data.isActive == true
+        && get(/databases/$(database)/documents/packages/$(packageId)).data.priceText in [
+          'Free', 'free', 'FREE', 'Free Access', 'free access', 'ফ্রি',
+          '0', '0.0', '0.00', '৳0', '৳ 0', 'BDT 0', '0 TK'
+        ];
+    }
+
     function isValidUserDoc(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'authMethod', 'role', 'isAdmin', 'isSuspended'])
         && data.uid is string
@@ -103,7 +114,13 @@ service cloud.firestore {
         allow write: if isAdmin() || (
           isOwner(userId)
           && isNotSuspended(userId)
-          && hasVerifiedTransactionClaim(userId, request.resource.data.lastVerifiedTransactionId)
+          && (
+            hasVerifiedTransactionClaim(userId, request.resource.data.lastVerifiedTransactionId)
+            || (
+              'lastVerifiedPackageId' in request.resource.data
+              && isFreePackageDoc(request.resource.data.lastVerifiedPackageId)
+            )
+          )
         );
       }
 
@@ -147,8 +164,11 @@ service cloud.firestore {
         allow write: if isAdmin() || (
           isOwner(userId)
           && isNotSuspended(userId)
-          && hasVerifiedTransactionClaim(userId, request.resource.data.normalizedTransactionId)
           && request.resource.data.packageId == packageId
+          && (
+            hasVerifiedTransactionClaim(userId, request.resource.data.normalizedTransactionId)
+            || isFreePackageDoc(packageId)
+          )
         );
       }
     }
@@ -175,12 +195,39 @@ service cloud.firestore {
       allow delete: if isOwner(userId) || isAdmin();
     }
 
+    match /examQuestionStats/{examId}/questions/{questionId} {
+      allow read: if isSignedIn();
+      allow create: if (isSignedIn() && isNotSuspended(request.auth.uid)
+        && request.resource.data.keys().hasAll(['examId', 'questionId', 'rightCount', 'wrongCount', 'skippedCount', 'totalCount'])
+        && request.resource.data.examId == examId
+        && request.resource.data.questionId == questionId
+        && request.resource.data.rightCount is int && request.resource.data.rightCount >= 0 && request.resource.data.rightCount <= 1
+        && request.resource.data.wrongCount is int && request.resource.data.wrongCount >= 0 && request.resource.data.wrongCount <= 1
+        && request.resource.data.skippedCount is int && request.resource.data.skippedCount >= 0 && request.resource.data.skippedCount <= 1
+        && request.resource.data.totalCount == 1
+        && (request.resource.data.rightCount + request.resource.data.wrongCount + request.resource.data.skippedCount) == 1)
+        || isAdmin();
+      allow update: if (isSignedIn() && isNotSuspended(request.auth.uid)
+        && request.resource.data.examId == examId
+        && request.resource.data.questionId == questionId
+        && resource.data.rightCount is int
+        && resource.data.wrongCount is int
+        && resource.data.skippedCount is int
+        && resource.data.totalCount is int
+        && request.resource.data.rightCount is int && request.resource.data.rightCount >= resource.data.rightCount && request.resource.data.rightCount <= resource.data.rightCount + 1
+        && request.resource.data.wrongCount is int && request.resource.data.wrongCount >= resource.data.wrongCount && request.resource.data.wrongCount <= resource.data.wrongCount + 1
+        && request.resource.data.skippedCount is int && request.resource.data.skippedCount >= resource.data.skippedCount && request.resource.data.skippedCount <= resource.data.skippedCount + 1
+        && request.resource.data.totalCount == resource.data.totalCount + 1
+        && (request.resource.data.rightCount + request.resource.data.wrongCount + request.resource.data.skippedCount) == request.resource.data.totalCount)
+        || isAdmin();
+      allow delete: if isAdmin();
+    }
+
     match /appConfig/{configId} {
       allow read: if configId == 'payment' || isSignedIn();
       allow write: if isAdmin();
     }
 
-    // Remote Catalogs & Exam Controls managed from Web Admin Console
     match /contentCatalog/{itemId} {
       allow read: if isSignedIn();
       allow write: if isAdmin();
@@ -214,19 +261,42 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
 
-    match /packageEnrollments/{enrollmentId} {
-      allow get: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
-      allow create, update: if (isSignedIn()
-        && request.resource.data.userId == request.auth.uid
-        && request.resource.data.userEmail is string
+    match /emailEntitlements/{emailLower} {
+      allow get: if isSignedIn()
         && request.auth.token.email is string
-        && request.resource.data.userEmail.lower() == request.auth.token.email.lower()
-        && isNotSuspended(request.auth.uid)) || isAdmin();
-      allow delete: if isAdmin();
+        && request.auth.token.email.lower() == emailLower;
+      allow list, create, update, delete: if isAdmin();
     }
 
-    // Admin CollectionGroup Read Rules for Cross-User Analytics
+    match /packageEnrollments/{enrollmentId} {
+      allow get, list: if isAdmin() || (
+        isSignedIn() && (
+          resource.data.userId == request.auth.uid
+          || (
+            request.auth.token.email is string
+            && (
+              resource.data.userEmailLower == request.auth.token.email.lower()
+              || (resource.data.userEmail is string && resource.data.userEmail.lower() == request.auth.token.email.lower())
+            )
+          )
+        )
+      );
+      allow create: if isAdmin() || (
+        isSignedIn()
+        && isNotSuspended(request.auth.uid)
+        && request.resource.data.status == 'pending'
+        && (
+          request.resource.data.userId == request.auth.uid
+          || (
+            request.auth.token.email is string
+            && request.resource.data.userEmailLower is string
+            && request.resource.data.userEmailLower == request.auth.token.email.lower()
+          )
+        )
+      );
+      allow update, delete: if isAdmin();
+    }
+
     match /{path=**}/courses/{docId} {
       allow read: if isAdmin();
     }

@@ -128,12 +128,20 @@ export function CourseThemesView({
     [courses, selectedCourseId]
   );
 
+  const selectedCourseIdValue = selectedCourse?.courseId ?? '';
+  const selectedThemeAccent = selectedCourse?.theme?.accent ?? '';
+  const selectedThemeTint = selectedCourse?.theme?.tint ?? '';
+
   useEffect(() => {
-    if (!selectedCourse) return;
-    const resolved = resolveCourseTheme(selectedCourse.theme);
+    if (!selectedCourseIdValue) return;
+    const resolved = resolveCourseTheme(
+      selectedThemeAccent
+        ? { accent: selectedThemeAccent, tint: selectedThemeTint }
+        : undefined
+    );
     setDraftAccent(resolved.accent);
     setHexInput(resolved.accent);
-  }, [selectedCourse]);
+  }, [selectedCourseIdValue, selectedThemeAccent, selectedThemeTint]);
 
   const savedTheme = useMemo(
     () => resolveCourseTheme(selectedCourse?.theme),

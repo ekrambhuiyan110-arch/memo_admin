@@ -117,6 +117,28 @@ function getCurrentUser() {
   return auth?.currentUser ?? null;
 }
 
+function withFirestoreTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = globalThis.setTimeout(() => {
+      reject(
+        new Error(
+          `${label} timed out after ${Math.round(ms / 1000)}s. Check your network connection or Firestore rules and try again.`
+        )
+      );
+    }, ms);
+    promise.then(
+      (val) => {
+        globalThis.clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        globalThis.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 export async function bumpCatalogVersion(adminUid?: string): Promise<number | null> {
   const firestore = requireDb();
   const path = 'appConfig/sources';
@@ -1764,19 +1786,33 @@ export async function updateExamCourseTheme(
   const theme = buildCourseTheme(accentHex);
   const path = `examCourseCatalog/${docId}`;
   try {
-    await setDoc(
-      doc(firestore, 'examCourseCatalog', docId),
-      {
-        theme: {
-          accent: theme.accent,
-          tint: theme.tint,
+    await withFirestoreTimeout(
+      setDoc(
+        doc(firestore, 'examCourseCatalog', docId),
+        {
+          courseId: docId,
+          theme: {
+            accent: theme.accent,
+            tint: theme.tint,
+          },
+          updatedBy: adminEmail,
+          updatedAt: serverTimestamp(),
         },
-        updatedBy: adminEmail,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
+        { merge: true }
+      ),
+      15000,
+      'Saving course theme'
     );
-    const nextVersion = await bumpCatalogVersion(adminUid);
+    let nextVersion: number | null = null;
+    try {
+      nextVersion = await withFirestoreTimeout(
+        bumpCatalogVersion(adminUid),
+        8000,
+        'Catalog version update'
+      );
+    } catch {
+      nextVersion = null;
+    }
     return { theme, nextVersion };
   } catch (error) {
     throw formatFirestoreError(error, OperationType.UPDATE, path, getCurrentUser());
@@ -1804,6 +1840,7 @@ export async function initializeDefaultExamCourseThemes(
         batch.set(
           doc(firestore, 'examCourseCatalog', docId),
           {
+            courseId: docId,
             theme: {
               accent: DEFAULT_COURSE_THEME.accent,
               tint: DEFAULT_COURSE_THEME.tint,
@@ -1814,9 +1851,18 @@ export async function initializeDefaultExamCourseThemes(
           { merge: true }
         );
       });
-      await batch.commit();
+      await withFirestoreTimeout(batch.commit(), 15000, 'Initializing default themes');
     }
-    const nextVersion = await bumpCatalogVersion(adminUid);
+    let nextVersion: number | null = null;
+    try {
+      nextVersion = await withFirestoreTimeout(
+        bumpCatalogVersion(adminUid),
+        8000,
+        'Catalog version update'
+      );
+    } catch {
+      nextVersion = null;
+    }
     return { updatedCount: missing.length, nextVersion };
   } catch (error) {
     throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());
