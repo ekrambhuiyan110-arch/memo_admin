@@ -39,12 +39,9 @@ import {
   extractDriveFileId,
   extractDriveFolderId,
   isCourseOrQbSpreadsheet,
-  isOneDriveFolderUrl,
-  isOneDriveUrl,
   listDriveFolderFiles,
   parseExamWorkbookBuffer,
   resolveCourseIdMatch,
-  type OneDriveDownloadHints,
   type ParsedExamWorkbookResult,
 } from '../../services/driveService';
 import {
@@ -434,11 +431,6 @@ export function ExamsHierarchyView({
       sourceUrl: c.sourceUrl,
       driveFileId: c.driveFileId,
       fileName: c.fileName,
-      storageProvider: c.storageProvider,
-      downloadUrl: c.downloadUrl,
-      oneDriveShareUrl: c.oneDriveShareUrl,
-      oneDriveItemId: c.oneDriveItemId,
-      oneDriveDriveId: c.oneDriveDriveId,
       isPublished: c.isPublished,
       defaultEnrolled: c.defaultEnrolled,
       linkedBookIds: c.linkedBookIds ? [...c.linkedBookIds] : [],
@@ -790,11 +782,6 @@ export function ExamsHierarchyView({
           sourceUrl: item.sourceUrl,
           driveFileId: item.driveFileId,
           fileName: item.fileName,
-          storageProvider: item.storageProvider,
-          downloadUrl: item.downloadUrl,
-          oneDriveShareUrl: item.oneDriveShareUrl,
-          oneDriveItemId: item.oneDriveItemId,
-          oneDriveDriveId: item.oneDriveDriveId,
           syllabus: item.syllabus,
           instruction: item.instruction,
           isPublished: item.isPublished,
@@ -857,11 +844,6 @@ export function ExamsHierarchyView({
         sourceUrl: item.sourceUrl,
         driveFileId: item.driveFileId,
         fileName: item.fileName,
-        storageProvider: item.storageProvider,
-        downloadUrl: item.downloadUrl,
-        oneDriveShareUrl: item.oneDriveShareUrl,
-        oneDriveItemId: item.oneDriveItemId,
-        oneDriveDriveId: item.oneDriveDriveId,
         syllabus: item.syllabus,
         instruction: item.instruction,
         isPublished: item.isPublished,
@@ -989,11 +971,6 @@ export function ExamsHierarchyView({
         sourceUrl: item.sourceUrl,
         driveFileId: item.driveFileId,
         fileName: item.fileName,
-        storageProvider: item.storageProvider,
-        downloadUrl: item.downloadUrl,
-        oneDriveShareUrl: item.oneDriveShareUrl,
-        oneDriveItemId: item.oneDriveItemId,
-        oneDriveDriveId: item.oneDriveDriveId,
         syllabus: inlineDraft.syllabus,
         instruction: inlineDraft.instruction.trim() || undefined,
       };
@@ -1055,7 +1032,7 @@ export function ExamsHierarchyView({
   ) => {
     if (boundExamUrls.length === 0 || !user?.email || !user?.uid) {
       if (!silentIfEmpty) {
-        showToast('Exam source URL not set', 'info', 'Set examsSourceUrl or examsOneDriveUrl under Drive Sources.');
+        showToast('Exam source URL not set', 'info', 'Set examsSourceUrl under Drive Sources.');
       }
       return;
     }
@@ -1069,33 +1046,11 @@ export function ExamsHierarchyView({
           fileId?: string;
           fileName?: string;
           mimeType?: string;
-          provider?: 'google' | 'onedrive';
-          downloadUrl?: string;
-          oneDriveShareUrl?: string;
-          oneDriveItemId?: string;
-          oneDriveDriveId?: string;
         }
       >();
 
       for (const sourceUrl of boundExamUrls) {
-        if (isOneDriveUrl(sourceUrl)) {
-          const files = await listDriveFolderFiles(sourceUrl, driveAccessToken);
-          const sheets = files.filter(isCourseOrQbSpreadsheet);
-          sheets.forEach((f) => {
-            if (!workbooksMap.has(f.id)) {
-              workbooksMap.set(f.id, {
-                url: f.oneDriveShareUrl || f.webViewLink || f.downloadUrl || sourceUrl,
-                fileName: f.name,
-                mimeType: f.mimeType,
-                provider: 'onedrive',
-                downloadUrl: f.downloadUrl,
-                oneDriveShareUrl: f.oneDriveShareUrl || f.webViewLink || sourceUrl,
-                oneDriveItemId: f.oneDriveItemId || f.id,
-                oneDriveDriveId: f.oneDriveDriveId,
-              });
-            }
-          });
-        } else if (extractDriveFolderId(sourceUrl)) {
+        if (extractDriveFolderId(sourceUrl)) {
           const files = await listDriveFolderFiles(sourceUrl, driveAccessToken);
           const sheets = files.filter(isCourseOrQbSpreadsheet);
           sheets.forEach((f) => {
@@ -1105,7 +1060,6 @@ export function ExamsHierarchyView({
                 fileId: f.id,
                 fileName: f.name,
                 mimeType: f.mimeType,
-                provider: 'google',
               });
             }
           });
@@ -1113,7 +1067,7 @@ export function ExamsHierarchyView({
           const fid = extractDriveFileId(sourceUrl) ?? undefined;
           const key = fid || sourceUrl;
           if (!workbooksMap.has(key)) {
-            workbooksMap.set(key, { url: sourceUrl, fileId: fid, provider: 'google' });
+            workbooksMap.set(key, { url: sourceUrl, fileId: fid });
           }
         }
       }
@@ -1124,16 +1078,12 @@ export function ExamsHierarchyView({
           const hasLinkedExamDirectly = examControls.some(
             (ex) =>
               (wb.fileId && ex.driveFileId === wb.fileId) ||
-              (wb.oneDriveItemId && ex.oneDriveItemId === wb.oneDriveItemId) ||
-              (wb.oneDriveShareUrl && ex.oneDriveShareUrl === wb.oneDriveShareUrl) ||
               ex.sourceUrl === wb.url
           );
           if (hasLinkedExamDirectly) return false;
           const linkedCourses = courses.filter(
             (c) =>
               (wb.fileId && c.driveFileId === wb.fileId) ||
-              (wb.oneDriveItemId && c.oneDriveItemId === wb.oneDriveItemId) ||
-              (wb.oneDriveShareUrl && c.oneDriveShareUrl === wb.oneDriveShareUrl) ||
               c.sourceUrl === wb.url
           );
           if (linkedCourses.length === 0) return true;
@@ -1159,36 +1109,16 @@ export function ExamsHierarchyView({
       let lastNextVersion: number | null = null;
 
       for (const wb of workbooksToParse) {
-        const isOd = wb.provider === 'onedrive' || isOneDriveUrl(wb.url);
-        const odHints: OneDriveDownloadHints | undefined = isOd
-          ? {
-              shareUrl: wb.oneDriveShareUrl || wb.url,
-              itemId: wb.oneDriveItemId,
-              driveId: wb.oneDriveDriveId,
-              downloadUrl: wb.downloadUrl,
-              fileName: wb.fileName,
-            }
-          : undefined;
         const buffer = await downloadDriveWorkbookBuffer(
-          isOd ? wb.oneDriveShareUrl || wb.url : wb.fileId || wb.url,
+          wb.fileId || wb.url,
           wb.mimeType,
-          driveAccessToken,
-          odHints
+          driveAccessToken
         );
         const parsed = parseExamWorkbookBuffer(
           buffer,
           wb.url,
-          isOd ? undefined : wb.fileId,
-          wb.fileName,
-          isOd
-            ? {
-                storageProvider: 'onedrive',
-                downloadUrl: wb.downloadUrl,
-                oneDriveShareUrl: wb.oneDriveShareUrl || wb.url,
-                oneDriveItemId: wb.oneDriveItemId,
-                oneDriveDriveId: wb.oneDriveDriveId,
-              }
-            : undefined
+          wb.fileId,
+          wb.fileName
         );
         parsed.courses.forEach((c) => {
           const currentCourses = Array.from(mergedCoursesMap.values());
@@ -1360,7 +1290,7 @@ export function ExamsHierarchyView({
     const url = importSourceUrl.trim();
     if (!url) {
       setImportError(
-        'Enter a Google Drive or Microsoft OneDrive Folder/File URL, Google Sheet URL, or upload a local .xlsx file.'
+        'Enter a Google Drive Folder/File URL, Google Sheet URL, or upload a local .xlsx file.'
       );
       return;
     }
@@ -1372,17 +1302,7 @@ export function ExamsHierarchyView({
     setParsedResult(null);
 
     try {
-      if (isOneDriveUrl(url)) {
-        const files = await listDriveFolderFiles(url, token);
-        const workbooks = files.filter(isCourseOrQbSpreadsheet);
-        if (workbooks.length === 0) {
-          setImportError('No .xlsx, .xls, or .csv files found at this OneDrive link.');
-        } else if (workbooks.length === 1 && !isOneDriveFolderUrl(url)) {
-          await handleSelectDriveWorkbook(workbooks[0]);
-        } else {
-          setDriveFolderFiles(workbooks);
-        }
-      } else if (extractDriveFolderId(url)) {
+      if (extractDriveFolderId(url)) {
         const files = await listDriveFolderFiles(url, token);
         const workbooks = files.filter(isCourseOrQbSpreadsheet);
         if (workbooks.length === 0) {
@@ -1400,7 +1320,7 @@ export function ExamsHierarchyView({
       if (err instanceof DriveAuthError) {
         clearDriveToken();
       }
-      setImportError(err instanceof Error ? err.message : 'Unable to scan cloud source.');
+      setImportError(err instanceof Error ? err.message : 'Unable to scan Drive source.');
     } finally {
       setScanningImport(false);
     }
@@ -1410,41 +1330,17 @@ export function ExamsHierarchyView({
     setScanningImport(true);
     setImportError(null);
     try {
-      const isOd =
-        file.provider === 'onedrive' ||
-        isOneDriveUrl(file.oneDriveShareUrl || file.webViewLink || '');
-      const shareUrl = isOd
-        ? file.oneDriveShareUrl || file.webViewLink || file.downloadUrl || ''
-        : file.webViewLink || `https://drive.google.com/file/d/${file.id}/view`;
-      const odHints: OneDriveDownloadHints | undefined = isOd
-        ? {
-            shareUrl,
-            itemId: file.oneDriveItemId || file.id,
-            driveId: file.oneDriveDriveId,
-            downloadUrl: file.downloadUrl,
-            fileName: file.name,
-          }
-        : undefined;
+      const shareUrl = file.webViewLink || `https://drive.google.com/file/d/${file.id}/view`;
       const buffer = await downloadDriveWorkbookBuffer(
-        isOd ? shareUrl || file.id : file.id,
+        file.id,
         file.mimeType,
-        driveAccessToken,
-        odHints
+        driveAccessToken
       );
       const parsed = parseExamWorkbookBuffer(
         buffer,
         shareUrl,
-        isOd ? undefined : file.id,
-        file.name,
-        isOd
-          ? {
-              storageProvider: 'onedrive',
-              downloadUrl: file.downloadUrl,
-              oneDriveShareUrl: shareUrl || undefined,
-              oneDriveItemId: file.oneDriveItemId || file.id,
-              oneDriveDriveId: file.oneDriveDriveId,
-            }
-          : undefined
+        file.id,
+        file.name
       );
       setParsedResult(parsed);
     } catch (err) {
@@ -1465,21 +1361,14 @@ export function ExamsHierarchyView({
       const buffer = await file.arrayBuffer();
       const trimmedInput = importSourceUrl.trim();
       const fallbackUrl =
-        trimmedInput && !extractDriveFolderId(trimmedInput) && !isOneDriveFolderUrl(trimmedInput)
+        trimmedInput && !extractDriveFolderId(trimmedInput)
           ? trimmedInput
           : '';
-      const isOdFallback = Boolean(fallbackUrl && isOneDriveUrl(fallbackUrl));
       const parsed = parseExamWorkbookBuffer(
         buffer,
         fallbackUrl,
-        fallbackUrl && !isOdFallback ? (extractDriveFileId(fallbackUrl) ?? undefined) : undefined,
-        file.name,
-        isOdFallback
-          ? {
-              storageProvider: 'onedrive',
-              oneDriveShareUrl: fallbackUrl,
-            }
-          : undefined
+        fallbackUrl ? (extractDriveFileId(fallbackUrl) ?? undefined) : undefined,
+        file.name
       );
       setParsedResult(parsed);
     } catch (err) {
@@ -2177,7 +2066,7 @@ export function ExamsHierarchyView({
       {boundExamUrls.length === 0 && (
         <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/35 dark:text-amber-200">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-400" />
-          <span>Exam Google Drive / OneDrive source URL not configured.</span>
+          <span>Exam Google Drive source URL not configured.</span>
         </div>
       )}
 
@@ -2591,14 +2480,14 @@ export function ExamsHierarchyView({
             {/* Option A: Google Drive Folder or Sheet URL */}
             <div className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3.5 space-y-2.5 dark:border-zinc-800 dark:bg-zinc-950/60">
               <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
-                1. Scan Google Drive / Microsoft OneDrive Folder or Spreadsheet URL
+                1. Scan Google Drive Folder or Spreadsheet URL
               </label>
               <div className="flex flex-col gap-2 sm:flex-row">
                 <input
                   type="url"
                   value={importSourceUrl}
                   onChange={(e) => setImportSourceUrl(e.target.value)}
-                  placeholder="https://drive.google.com/... or https://1drv.ms/..."
+                  placeholder="https://drive.google.com/... or https://docs.google.com/spreadsheets/..."
                   className="h-8 flex-1 rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                 />
                 <button
@@ -2702,7 +2591,7 @@ export function ExamsHierarchyView({
                 </div>
                 {parsedResult.courses.some((c) => !c.sourceUrl.trim()) && (
                   <p className="mt-1.5 rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-200">
-                    Warning: Local files have no cloud URL. Paste the Google Drive / OneDrive URL in step 1 (or edit the course later) so app users can download the exam questions.
+                    Warning: Local files have no Drive URL. Paste the Google Drive URL in step 1 (or edit the course later) so app users can download the exam questions.
                   </p>
                 )}
               </div>

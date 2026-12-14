@@ -74,8 +74,6 @@ import {
 import {
   extractDriveFileId,
   inferCategoryFromFilename,
-  isOneDriveFolderUrl,
-  isOneDriveUrl,
   normalizeCourseKey,
   stripFileExtension,
 } from './driveService';
@@ -381,38 +379,12 @@ export async function fetchContentCatalog(): Promise<ContentCatalogItem[]> {
           ? rawType
           : 'course';
       const sourceUrl = String(data.sourceUrl ?? '');
-      const oneDriveShareUrl =
-        typeof data.oneDriveShareUrl === 'string' && data.oneDriveShareUrl.trim()
-          ? data.oneDriveShareUrl.trim()
-          : undefined;
-      const oneDriveItemId =
-        typeof data.oneDriveItemId === 'string' && data.oneDriveItemId.trim()
-          ? data.oneDriveItemId.trim()
-          : undefined;
-      const oneDriveDriveId =
-        typeof data.oneDriveDriveId === 'string' && data.oneDriveDriveId.trim()
-          ? data.oneDriveDriveId.trim()
-          : undefined;
-      const downloadUrl =
-        typeof data.downloadUrl === 'string' && data.downloadUrl.trim()
-          ? data.downloadUrl.trim()
-          : undefined;
-      const storageProvider: 'google' | 'onedrive' | undefined =
-        data.storageProvider === 'onedrive'
-          ? 'onedrive'
-          : data.storageProvider === 'google'
-            ? 'google'
-            : isOneDriveUrl(sourceUrl) || Boolean(oneDriveShareUrl || oneDriveItemId)
-              ? 'onedrive'
-              : undefined;
       const inferredDriveId =
-        storageProvider === 'onedrive'
-          ? undefined
-          : typeof data.driveFileId === 'string' && data.driveFileId.trim()
-            ? data.driveFileId.trim()
-            : sourceUrl && !sourceUrl.includes('/drive/folders/')
-              ? (extractDriveFileId(sourceUrl) ?? undefined)
-              : undefined;
+        typeof data.driveFileId === 'string' && data.driveFileId.trim()
+          ? data.driveFileId.trim()
+          : sourceUrl && !sourceUrl.includes('/drive/folders/')
+            ? (extractDriveFileId(sourceUrl) ?? undefined)
+            : undefined;
       return {
         id: String(data.id ?? d.id),
         type,
@@ -430,11 +402,6 @@ export async function fetchContentCatalog(): Promise<ContentCatalogItem[]> {
             ? data.courseKey.trim()
             : normalizeCourseKey(String(data.title ?? d.id)),
         splitBySheet: Boolean(data.splitBySheet),
-        storageProvider,
-        downloadUrl,
-        oneDriveShareUrl,
-        oneDriveItemId,
-        oneDriveDriveId,
         sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : 0,
         linkedBookIds: Array.isArray(data.linkedBookIds)
           ? Array.from(
@@ -469,14 +436,9 @@ export async function saveContentCatalogItem(
     throw new Error('Item ID is required.');
   }
   const cleanUrl = input.sourceUrl.trim();
-  const isOneDrive =
-    input.storageProvider === 'onedrive' ||
-    isOneDriveUrl(cleanUrl) ||
-    Boolean(input.oneDriveShareUrl || input.oneDriveItemId);
-  const driveFileId = isOneDrive
-    ? ''
-    : input.driveFileId?.trim() ||
-      (cleanUrl && !cleanUrl.includes('/drive/folders/') ? (extractDriveFileId(cleanUrl) ?? '') : '');
+  const driveFileId =
+    input.driveFileId?.trim() ||
+    (cleanUrl && !cleanUrl.includes('/drive/folders/') ? (extractDriveFileId(cleanUrl) ?? '') : '');
   const inferredFileName =
     input.fileName?.trim() ||
     (/\.(xlsx|xls|csv|tsv|docx|doc|rtf|txt|html?|md|markdown|epub|mobi|odt|pdf)$/i.test(
@@ -505,12 +467,7 @@ export async function saveContentCatalogItem(
         sourceUrl: cleanUrl,
         isPublished: Boolean(input.isPublished),
         isDeleted: Boolean(input.isDeleted),
-        driveFileId: isOneDrive ? null : driveFileId || null,
-        storageProvider: isOneDrive ? 'onedrive' : driveFileId ? 'google' : null,
-        downloadUrl: isOneDrive ? input.downloadUrl?.trim() || null : null,
-        oneDriveShareUrl: isOneDrive ? input.oneDriveShareUrl?.trim() || cleanUrl || null : null,
-        oneDriveItemId: isOneDrive ? input.oneDriveItemId?.trim() || null : null,
-        oneDriveDriveId: isOneDrive ? input.oneDriveDriveId?.trim() || null : null,
+        driveFileId: driveFileId || null,
         fileName: inferredFileName || null,
         sheetName: input.sheetName?.trim() || null,
         courseKey,
@@ -653,26 +610,12 @@ function buildCatalogDocIdFromFilename(type: ContentCatalogType, filename: strin
   return sanitizeDocId(`${type}_${base || Date.now().toString(36)}`);
 }
 
-function isOneDriveCatalogFile(file: DriveFileItem): boolean {
-  return (
-    file.provider === 'onedrive' ||
-    isOneDriveUrl(file.webViewLink || '') ||
-    Boolean(file.oneDriveShareUrl || file.oneDriveItemId || file.downloadUrl)
-  );
-}
-
 export async function syncDriveFilesToCatalog(
   type: ContentCatalogType,
   driveFiles: DriveFileItem[],
   existingItems: ContentCatalogItem[],
   adminActor: string,
-  adminUid: string,
-  options?: {
-    scannedProviders?: {
-      google?: boolean;
-      onedrive?: boolean;
-    };
-  }
+  adminUid: string
 ): Promise<{
   mergedItems: ContentCatalogItem[];
   addedCount: number;
@@ -687,51 +630,26 @@ export async function syncDriveFilesToCatalog(
 
   const byDriveFileIdWhole = new Map<string, ContentCatalogItem>();
   const splitDriveFileIds = new Set<string>();
-  const byOneDriveItemIdWhole = new Map<string, ContentCatalogItem>();
-  const splitOneDriveItemIds = new Set<string>();
-  const byOneDriveShareUrlWhole = new Map<string, ContentCatalogItem>();
   const byNormalizedTitle = new Map<string, ContentCatalogItem>();
 
   existingOfType.forEach((item) => {
-    const isOd =
-      item.storageProvider === 'onedrive' ||
-      isOneDriveUrl(item.sourceUrl) ||
-      Boolean(item.oneDriveShareUrl || item.oneDriveItemId) ||
-      item.id.startsWith(`${type}_od_`);
-    if (isOd) {
-      const odKey =
-        item.oneDriveItemId ||
-        (item.id.startsWith(`${type}_od_`) ? item.id.slice(`${type}_od_`.length) : '');
-      if (odKey) {
-        if (item.splitBySheet || item.sheetName) {
-          splitOneDriveItemIds.add(odKey);
-        } else {
-          byOneDriveItemIdWhole.set(odKey, item);
-        }
-      }
-      const shareUrlKey = (item.oneDriveShareUrl || item.sourceUrl || '').trim();
-      if (shareUrlKey && !item.splitBySheet && !item.sheetName) {
-        byOneDriveShareUrlWhole.set(shareUrlKey, item);
-      }
-    } else {
-      const driveId =
-        item.driveFileId ||
-        (!item.sourceUrl.includes('/drive/folders/') ? extractDriveFileId(item.sourceUrl) : null);
-      if (driveId) {
-        if (item.splitBySheet || item.sheetName) {
-          splitDriveFileIds.add(driveId);
-        } else {
-          byDriveFileIdWhole.set(driveId, item);
-        }
+    const driveId =
+      item.driveFileId ||
+      (!item.sourceUrl.includes('/drive/folders/') ? extractDriveFileId(item.sourceUrl) : null);
+    if (driveId) {
+      if (item.splitBySheet || item.sheetName) {
+        splitDriveFileIds.add(driveId);
+      } else {
+        byDriveFileIdWhole.set(driveId, item);
       }
     }
 
     if (!item.sheetName) {
       const titleKey = normalizeCourseKey(item.title);
       const prev = byNormalizedTitle.get(titleKey);
-      const hasCloudLink = Boolean(item.driveFileId || item.oneDriveItemId || item.oneDriveShareUrl);
-      const prevHasCloudLink = Boolean(prev?.driveFileId || prev?.oneDriveItemId || prev?.oneDriveShareUrl);
-      if (!prev || (!prevHasCloudLink && hasCloudLink) || (prev.isDeleted && !item.isDeleted)) {
+      const hasDriveLink = Boolean(item.driveFileId);
+      const prevHasDriveLink = Boolean(prev?.driveFileId);
+      if (!prev || (!prevHasDriveLink && hasDriveLink) || (prev.isDeleted && !item.isDeleted)) {
         byNormalizedTitle.set(titleKey, item);
       }
     }
@@ -752,92 +670,24 @@ export async function syncDriveFilesToCatalog(
     existingItems.map((item) => [item.id, item])
   );
 
-  const scannedGoogleIds = new Set<string>();
-  const scannedOneDriveIds = new Set<string>();
+  const scannedDriveIds = new Set<string>();
 
   driveFiles.forEach((file) => {
-    const isOneDrive = isOneDriveCatalogFile(file);
-    const odItemKey = file.oneDriveItemId || file.id;
-
-    if (isOneDrive) {
-      scannedOneDriveIds.add(file.id);
-      if (file.oneDriveItemId) scannedOneDriveIds.add(file.oneDriveItemId);
-      if (splitOneDriveItemIds.has(file.id) || (file.oneDriveItemId && splitOneDriveItemIds.has(file.oneDriveItemId))) {
-        return;
-      }
-    } else {
-      scannedGoogleIds.add(file.id);
-      // If this Drive file has already been switched to multi-sheet mode, skip whole-file import
-      if (splitDriveFileIds.has(file.id)) {
-        return;
-      }
+    scannedDriveIds.add(file.id);
+    // If this Drive file has already been switched to multi-sheet mode, skip whole-file import
+    if (splitDriveFileIds.has(file.id)) {
+      return;
     }
 
     const cleanTitle = stripFileExtension(file.name) || file.name.trim();
     const incomingNormKey = normalizeCourseKey(cleanTitle);
-    const canonicalDocId = sanitizeDocId(
-      isOneDrive ? `${type}_od_${file.id}` : `${type}_drive_${file.id}`
-    );
-    const shareOrWebUrl = isOneDrive
-      ? file.oneDriveShareUrl || file.webViewLink || file.downloadUrl || ''
-      : file.webViewLink || `https://drive.google.com/file/d/${file.id}/view`;
+    const canonicalDocId = sanitizeDocId(`${type}_drive_${file.id}`);
+    const shareOrWebUrl = file.webViewLink || `https://drive.google.com/file/d/${file.id}/view`;
 
-    const existing = isOneDrive
-      ? byOneDriveItemIdWhole.get(file.id) ||
-        (file.oneDriveItemId ? byOneDriveItemIdWhole.get(file.oneDriveItemId) : undefined) ||
-        (shareOrWebUrl ? byOneDriveShareUrlWhole.get(shareOrWebUrl.trim()) : undefined) ||
-        existingOfType.find((it) => it.id === canonicalDocId) ||
-        (() => {
-          const titleMatch = byNormalizedTitle.get(incomingNormKey);
-          return titleMatch &&
-            (titleMatch.storageProvider === 'onedrive' ||
-              isOneDriveUrl(titleMatch.sourceUrl) ||
-              (!titleMatch.driveFileId && !titleMatch.oneDriveItemId))
-            ? titleMatch
-            : undefined;
-        })()
-      : byDriveFileIdWhole.get(file.id) ||
-        existingOfType.find((it) => it.id === canonicalDocId) ||
-        (() => {
-          const titleMatch = byNormalizedTitle.get(incomingNormKey);
-          return titleMatch && titleMatch.storageProvider !== 'onedrive' ? titleMatch : undefined;
-        })();
-
-    const cloudFieldsForItem = isOneDrive
-      ? {
-          driveFileId: undefined,
-          storageProvider: 'onedrive' as const,
-          downloadUrl: file.downloadUrl || undefined,
-          oneDriveShareUrl: file.oneDriveShareUrl || shareOrWebUrl || undefined,
-          oneDriveItemId: odItemKey,
-          oneDriveDriveId: file.oneDriveDriveId || undefined,
-        }
-      : {
-          driveFileId: file.id,
-          storageProvider: 'google' as const,
-          downloadUrl: undefined,
-          oneDriveShareUrl: undefined,
-          oneDriveItemId: undefined,
-          oneDriveDriveId: undefined,
-        };
-
-    const cloudFieldsForFirestore = isOneDrive
-      ? {
-          driveFileId: null,
-          storageProvider: 'onedrive',
-          downloadUrl: file.downloadUrl || null,
-          oneDriveShareUrl: file.oneDriveShareUrl || shareOrWebUrl || null,
-          oneDriveItemId: odItemKey,
-          oneDriveDriveId: file.oneDriveDriveId || null,
-        }
-      : {
-          driveFileId: file.id,
-          storageProvider: 'google',
-          downloadUrl: null,
-          oneDriveShareUrl: null,
-          oneDriveItemId: null,
-          oneDriveDriveId: null,
-        };
+    const existing =
+      byDriveFileIdWhole.get(file.id) ||
+      existingOfType.find((it) => it.id === canonicalDocId) ||
+      byNormalizedTitle.get(incomingNormKey);
 
     if (existing) {
       const existingNormKey = normalizeCourseKey(
@@ -846,7 +696,7 @@ export async function syncDriveFilesToCatalog(
       const isSameBookTitle = existingNormKey === incomingNormKey;
 
       // Never resurrect soft-deleted items when it is still the same deleted book,
-      // but if the cloud file was renamed/replaced with a different book, import the new one.
+      // but if the Drive file was renamed/replaced with a different book, import the new one.
       if (existing.isDeleted && isSameBookTitle) {
         skippedDeletedCount += 1;
         return;
@@ -856,7 +706,7 @@ export async function syncDriveFilesToCatalog(
         if (existing.id === canonicalDocId) {
           const replacedItem: ContentCatalogItem = {
             ...existing,
-            ...cloudFieldsForItem,
+            driveFileId: file.id,
             title: cleanTitle,
             subtitle: file.name,
             category: inferCategoryFromFilename(file.name),
@@ -878,7 +728,7 @@ export async function syncDriveFilesToCatalog(
               isPublished: true,
               isDeleted: false,
               deletedAt: null,
-              ...cloudFieldsForFirestore,
+              driveFileId: file.id,
               fileName: file.name,
               courseKey: incomingNormKey,
               updatedBy: adminActor,
@@ -891,19 +741,18 @@ export async function syncDriveFilesToCatalog(
           return;
         }
 
-        // Legacy deleted doc with a different ID: detach its cloud link and create a clean keyed item
+        // Legacy deleted doc with a different ID: detach its driveFileId and create a clean keyed item
         pendingWrites.push({
           op: 'set',
           docId: existing.id,
           payload: {
             driveFileId: null,
-            oneDriveItemId: null,
             updatedBy: adminActor,
             updatedAt: serverTimestamp(),
           },
           merge: true,
         });
-        nextById.set(existing.id, { ...existing, driveFileId: undefined, oneDriveItemId: undefined });
+        nextById.set(existing.id, { ...existing, driveFileId: undefined });
 
         maxSortOrder += 1;
         const newItem: ContentCatalogItem = {
@@ -915,7 +764,7 @@ export async function syncDriveFilesToCatalog(
           sourceUrl: shareOrWebUrl,
           isPublished: true,
           isDeleted: false,
-          ...cloudFieldsForItem,
+          driveFileId: file.id,
           fileName: file.name,
           courseKey: incomingNormKey,
           splitBySheet: false,
@@ -927,7 +776,6 @@ export async function syncDriveFilesToCatalog(
           docId: canonicalDocId,
           payload: {
             ...newItem,
-            ...cloudFieldsForFirestore,
             updatedAt: serverTimestamp(),
           },
           merge: false,
@@ -940,36 +788,24 @@ export async function syncDriveFilesToCatalog(
       const wasRenamedInDrive =
         (Boolean(existing.fileName) && existing.fileName !== file.name) ||
         (!existing.fileName &&
-          (existing.id.startsWith(`${type}_drive_`) || existing.id.startsWith(`${type}_od_`)) &&
+          existing.id.startsWith(`${type}_drive_`) &&
           normalizeCourseKey(existing.title) !== incomingNormKey);
 
-      const needsUpdate = isOneDrive
-        ? !existing.sourceUrl ||
-          isOneDriveFolderUrl(existing.sourceUrl) ||
-          existing.sourceUrl !== shareOrWebUrl ||
-          existing.storageProvider !== 'onedrive' ||
-          Boolean(existing.driveFileId) ||
-          (file.downloadUrl && existing.downloadUrl !== file.downloadUrl) ||
-          existing.oneDriveItemId !== odItemKey ||
-          (file.oneDriveDriveId && existing.oneDriveDriveId !== file.oneDriveDriveId) ||
-          !existing.fileName ||
-          existing.fileName !== file.name ||
-          wasRenamedInDrive ||
-          !existing.title
-        : !existing.sourceUrl ||
-          existing.sourceUrl.includes('/drive/folders/') ||
-          existing.sourceUrl !== shareOrWebUrl ||
-          !existing.driveFileId ||
-          !existing.fileName ||
-          existing.fileName !== file.name ||
-          wasRenamedInDrive ||
-          !existing.title;
+      const needsUpdate =
+        !existing.sourceUrl ||
+        existing.sourceUrl.includes('/drive/folders/') ||
+        existing.sourceUrl !== shareOrWebUrl ||
+        !existing.driveFileId ||
+        !existing.fileName ||
+        existing.fileName !== file.name ||
+        wasRenamedInDrive ||
+        !existing.title;
 
       if (needsUpdate) {
         const nextTitle = wasRenamedInDrive ? cleanTitle : existing.title || cleanTitle;
         const updatedItem: ContentCatalogItem = {
           ...existing,
-          ...cloudFieldsForItem,
+          driveFileId: file.id,
           title: nextTitle,
           subtitle: wasRenamedInDrive ? file.name : existing.subtitle || file.name,
           category: wasRenamedInDrive ? inferCategoryFromFilename(file.name) : existing.category,
@@ -988,7 +824,7 @@ export async function syncDriveFilesToCatalog(
             subtitle: updatedItem.subtitle,
             category: updatedItem.category,
             sourceUrl: shareOrWebUrl,
-            ...cloudFieldsForFirestore,
+            driveFileId: file.id,
             fileName: file.name,
             courseKey: updatedItem.courseKey,
             updatedBy: adminActor,
@@ -1011,7 +847,7 @@ export async function syncDriveFilesToCatalog(
         sourceUrl: shareOrWebUrl,
         isPublished: true,
         isDeleted: false,
-        ...cloudFieldsForItem,
+        driveFileId: file.id,
         fileName: file.name,
         courseKey: incomingNormKey,
         splitBySheet: false,
@@ -1023,7 +859,6 @@ export async function syncDriveFilesToCatalog(
         docId,
         payload: {
           ...newItem,
-          ...cloudFieldsForFirestore,
           updatedAt: serverTimestamp(),
         },
         merge: false,
@@ -1033,41 +868,19 @@ export async function syncDriveFilesToCatalog(
     }
   });
 
-  const scanGoogle =
-    options?.scannedProviders?.google ?? driveFiles.some((f) => !isOneDriveCatalogFile(f));
-  const scanOneDrive =
-    options?.scannedProviders?.onedrive ?? driveFiles.some((f) => isOneDriveCatalogFile(f));
-
-  // Remove synced catalog entries whose source file was deleted or moved out of its scanned provider folder
+  // Remove synced catalog entries whose source file was deleted or moved out of Drive
   existingOfType.forEach((existing) => {
-    if (existing.id.startsWith(`${type}_drive_`)) {
-      if (!scanGoogle) return;
-      if (splitDriveFileIds.has(existing.driveFileId || '')) return;
-      const itemDriveId =
-        existing.driveFileId ||
-        (!existing.sourceUrl.includes('/drive/folders/')
-          ? extractDriveFileId(existing.sourceUrl)
-          : null);
-      if (!itemDriveId || !scannedGoogleIds.has(itemDriveId)) {
-        pendingWrites.push({ op: 'delete', docId: existing.id });
-        nextById.delete(existing.id);
-        removedCount += 1;
-      }
-      return;
-    }
-
-    if (existing.id.startsWith(`${type}_od_`)) {
-      if (!scanOneDrive) return;
-      const odIdFromDoc = existing.id.slice(`${type}_od_`.length);
-      const itemOdId = existing.oneDriveItemId || odIdFromDoc;
-      if (splitOneDriveItemIds.has(odIdFromDoc) || (itemOdId && splitOneDriveItemIds.has(itemOdId))) {
-        return;
-      }
-      if (!scannedOneDriveIds.has(odIdFromDoc) && (!itemOdId || !scannedOneDriveIds.has(itemOdId))) {
-        pendingWrites.push({ op: 'delete', docId: existing.id });
-        nextById.delete(existing.id);
-        removedCount += 1;
-      }
+    if (!existing.id.startsWith(`${type}_drive_`)) return;
+    if (splitDriveFileIds.has(existing.driveFileId || '')) return;
+    const itemDriveId =
+      existing.driveFileId ||
+      (!existing.sourceUrl.includes('/drive/folders/')
+        ? extractDriveFileId(existing.sourceUrl)
+        : null);
+    if (!itemDriveId || !scannedDriveIds.has(itemDriveId)) {
+      pendingWrites.push({ op: 'delete', docId: existing.id });
+      nextById.delete(existing.id);
+      removedCount += 1;
     }
   });
 
@@ -1124,7 +937,7 @@ export function getCatalogDuplicateIds(
   activeOfType.forEach((item) => {
     const baseKey = normalizeCourseKey(item.title || item.subtitle || item.id);
     const key = item.sheetName
-      ? `sheet::${item.driveFileId || item.oneDriveItemId || baseKey}::${item.sheetName.trim().toLowerCase()}`
+      ? `sheet::${item.driveFileId || baseKey}::${item.sheetName.trim().toLowerCase()}`
       : `whole::${baseKey}`;
     const list = groups.get(key) ?? [];
     list.push(item);
@@ -1134,10 +947,10 @@ export function getCatalogDuplicateIds(
   const duplicateIds = new Set<string>();
   const scoreItem = (item: ContentCatalogItem): number => {
     let score = 0;
-    if (item.driveFileId || item.oneDriveItemId) score += 100;
-    if (item.id.startsWith(`${type}_drive_`) || item.id.startsWith(`${type}_od_`)) score += 20;
+    if (item.driveFileId) score += 100;
+    if (item.id.startsWith(`${type}_drive_`)) score += 20;
     if (item.isPublished) score += 10;
-    if (item.sourceUrl && !item.sourceUrl.includes('/drive/folders/') && !isOneDriveFolderUrl(item.sourceUrl)) {
+    if (item.sourceUrl && !item.sourceUrl.includes('/drive/folders/')) {
       score += 5;
     }
     return score;
@@ -1202,8 +1015,6 @@ export async function removeBrokenFolderCatalogItems(
       .filter(
         (item) =>
           item.type === type &&
-          item.storageProvider !== 'onedrive' &&
-          !isOneDriveUrl(item.sourceUrl) &&
           !item.driveFileId &&
           item.sourceUrl.includes('/drive/folders/')
       )
@@ -1244,23 +1055,14 @@ export async function splitCourseFileIntoSheets(
   nextVersion: number | null;
 }> {
   const firestore = requireDb();
-  const isOneDrive =
-    sourceItem.storageProvider === 'onedrive' ||
-    isOneDriveUrl(sourceItem.sourceUrl) ||
-    Boolean(sourceItem.oneDriveItemId || sourceItem.oneDriveShareUrl);
-  const driveFileId = isOneDrive
-    ? null
-    : sourceItem.driveFileId ||
-      (!sourceItem.sourceUrl.includes('/drive/folders/')
-        ? extractDriveFileId(sourceItem.sourceUrl)
-        : null);
-  const oneDriveKey = isOneDrive
-    ? sourceItem.oneDriveItemId || sourceItem.id.replace(/^course_od_/, '')
-    : null;
-  const cloudKey = isOneDrive ? oneDriveKey : driveFileId;
+  const driveFileId =
+    sourceItem.driveFileId ||
+    (!sourceItem.sourceUrl.includes('/drive/folders/')
+      ? extractDriveFileId(sourceItem.sourceUrl)
+      : null);
 
-  if (!cloudKey) {
-    throw new Error('This course does not have a Google Drive or OneDrive file reference to split by sheet.');
+  if (!driveFileId) {
+    throw new Error('This course does not have a Google Drive file ID to split by sheet.');
   }
   if (sheetNames.length === 0) {
     throw new Error('No sheets were found inside this workbook.');
@@ -1274,12 +1076,13 @@ export async function splitCourseFileIntoSheets(
     .filter((i) => i.type === 'course')
     .reduce((max, i) => Math.max(max, i.sortOrder), 0);
 
-  // Soft-delete any whole-file item for this file so only per-sheet courses remain active
+  // Soft-delete any whole-file item for this Drive file so only per-sheet courses remain active
   existingItems.forEach((it) => {
-    const sameCloudFile = isOneDrive
-      ? it.oneDriveItemId === cloudKey || it.id === sanitizeDocId(`course_od_${cloudKey}`)
-      : it.driveFileId === cloudKey;
-    if (it.type === 'course' && (it.id === sourceItem.id || sameCloudFile) && !it.sheetName) {
+    if (
+      it.type === 'course' &&
+      (it.id === sourceItem.id || it.driveFileId === driveFileId) &&
+      !it.sheetName
+    ) {
       batch.set(
         doc(firestore, 'contentCatalog', it.id),
         {
@@ -1311,47 +1114,15 @@ export async function splitCourseFileIntoSheets(
       .replace(/\s+/g, '_')
       .replace(/[^\p{L}\p{N}_-]+/gu, '_')
       .replace(/^_+|_+$/g, '');
-    const docPrefix = isOneDrive ? 'course_od_' : 'course_drive_';
-    const docId = sanitizeDocId(`${docPrefix}${cloudKey}_${sheetSlug || 'sheet'}`);
+    const docId = sanitizeDocId(`course_drive_${driveFileId}_${sheetSlug || 'sheet'}`);
     const existingSheetItem = nextById.get(docId);
-
-    const cloudFieldsForItem = isOneDrive
-      ? {
-          storageProvider: 'onedrive' as const,
-          downloadUrl: sourceItem.downloadUrl,
-          oneDriveShareUrl: sourceItem.oneDriveShareUrl || sourceItem.sourceUrl,
-          oneDriveItemId: cloudKey,
-          oneDriveDriveId: sourceItem.oneDriveDriveId,
-        }
-      : {
-          storageProvider: 'google' as const,
-          driveFileId: cloudKey,
-        };
-
-    const cloudFieldsForFirestore = isOneDrive
-      ? {
-          driveFileId: null,
-          storageProvider: 'onedrive',
-          downloadUrl: sourceItem.downloadUrl || null,
-          oneDriveShareUrl: sourceItem.oneDriveShareUrl || sourceItem.sourceUrl || null,
-          oneDriveItemId: cloudKey,
-          oneDriveDriveId: sourceItem.oneDriveDriveId || null,
-        }
-      : {
-          driveFileId: cloudKey,
-          storageProvider: 'google',
-          downloadUrl: null,
-          oneDriveShareUrl: null,
-          oneDriveItemId: null,
-          oneDriveDriveId: null,
-        };
 
     if (existingSheetItem) {
       if (existingSheetItem.isDeleted) {
         // Reactivate previously merged sheet item
         const restored: ContentCatalogItem = {
           ...existingSheetItem,
-          ...cloudFieldsForItem,
+          driveFileId,
           isDeleted: false,
           isPublished: true,
           splitBySheet: true,
@@ -1360,15 +1131,15 @@ export async function splitCourseFileIntoSheets(
         };
         batch.set(
           doc(firestore, 'contentCatalog', docId),
-          stripUndefinedFields({
+          {
             isDeleted: false,
             isPublished: true,
             splitBySheet: true,
-            ...cloudFieldsForFirestore,
+            driveFileId,
             sheetName: cleanSheet,
             updatedBy: adminActor,
             updatedAt: serverTimestamp(),
-          }),
+          },
           { merge: true }
         );
         nextById.set(docId, restored);
@@ -1390,7 +1161,7 @@ export async function splitCourseFileIntoSheets(
       fileName: sourceItem.fileName,
       isPublished: true,
       isDeleted: false,
-      ...cloudFieldsForItem,
+      driveFileId,
       sheetName: cleanSheet,
       courseKey: normalizeCourseKey(displayTitle),
       splitBySheet: true,
@@ -1401,7 +1172,6 @@ export async function splitCourseFileIntoSheets(
       doc(firestore, 'contentCatalog', docId),
       stripUndefinedFields({
         ...newItem,
-        ...cloudFieldsForFirestore,
         updatedAt: serverTimestamp(),
       })
     );
@@ -1425,7 +1195,7 @@ export async function splitCourseFileIntoSheets(
 }
 
 export async function mergeCourseSheetsIntoWholeFile(
-  fileKey: string,
+  driveFileId: string,
   existingItems: ContentCatalogItem[],
   adminActor: string,
   adminUid: string
@@ -1440,23 +1210,12 @@ export async function mergeCourseSheetsIntoWholeFile(
   );
 
   const related = existingItems.filter(
-    (it) =>
-      it.type === 'course' &&
-      (it.driveFileId === fileKey ||
-        it.oneDriveItemId === fileKey ||
-        it.id.startsWith(`course_od_${sanitizeDocId(fileKey)}_`) ||
-        it.id === sanitizeDocId(`course_od_${fileKey}`))
+    (it) => it.type === 'course' && it.driveFileId === driveFileId
   );
   const sample = related[0];
   if (!sample) {
     return { mergedItems: existingItems, nextVersion: null };
   }
-
-  const isOneDrive =
-    sample.storageProvider === 'onedrive' ||
-    isOneDriveUrl(sample.sourceUrl) ||
-    Boolean(sample.oneDriveItemId || sample.oneDriveShareUrl) ||
-    sample.id.startsWith('course_od_');
 
   // Soft-delete per-sheet rows
   related.forEach((it) => {
@@ -1483,47 +1242,15 @@ export async function mergeCourseSheetsIntoWholeFile(
   });
 
   // Restore or create whole-file doc
-  const wholeDocId = sanitizeDocId(isOneDrive ? `course_od_${fileKey}` : `course_drive_${fileKey}`);
+  const wholeDocId = sanitizeDocId(`course_drive_${driveFileId}`);
   const existingWhole = nextById.get(wholeDocId);
   const rawFilename = sample.subtitle.replace(/\s*\[[^\]]+\]\s*$/, '').trim() || sample.title;
   const cleanTitle = stripFileExtension(rawFilename);
 
-  const cloudFieldsForItem = isOneDrive
-    ? {
-        driveFileId: undefined,
-        storageProvider: 'onedrive' as const,
-        downloadUrl: sample.downloadUrl,
-        oneDriveShareUrl: sample.oneDriveShareUrl || sample.sourceUrl,
-        oneDriveItemId: sample.oneDriveItemId || fileKey,
-        oneDriveDriveId: sample.oneDriveDriveId,
-      }
-    : {
-        driveFileId: fileKey,
-        storageProvider: 'google' as const,
-      };
-
-  const cloudFieldsForFirestore = isOneDrive
-    ? {
-        driveFileId: null,
-        storageProvider: 'onedrive',
-        downloadUrl: sample.downloadUrl || null,
-        oneDriveShareUrl: sample.oneDriveShareUrl || sample.sourceUrl || null,
-        oneDriveItemId: sample.oneDriveItemId || fileKey,
-        oneDriveDriveId: sample.oneDriveDriveId || null,
-      }
-    : {
-        driveFileId: fileKey,
-        storageProvider: 'google',
-        downloadUrl: null,
-        oneDriveShareUrl: null,
-        oneDriveItemId: null,
-        oneDriveDriveId: null,
-      };
-
   const wholeItem: ContentCatalogItem = existingWhole
     ? {
         ...existingWhole,
-        ...cloudFieldsForItem,
+        driveFileId,
         isDeleted: false,
         isPublished: true,
         splitBySheet: false,
@@ -1540,7 +1267,7 @@ export async function mergeCourseSheetsIntoWholeFile(
         fileName: sample.fileName,
         isPublished: true,
         isDeleted: false,
-        ...cloudFieldsForItem,
+        driveFileId,
         courseKey: normalizeCourseKey(cleanTitle),
         splitBySheet: false,
         sortOrder: sample.sortOrder,
@@ -1551,7 +1278,6 @@ export async function mergeCourseSheetsIntoWholeFile(
     doc(firestore, 'contentCatalog', wholeDocId),
     stripUndefinedFields({
       ...wholeItem,
-      ...cloudFieldsForFirestore,
       sheetName: null,
       updatedAt: serverTimestamp(),
     }),
@@ -1652,30 +1378,6 @@ export async function fetchExamCourseCatalog(): Promise<ExamCourseCatalogItem[]>
     const items = snap.docs.map((d) => {
       const data = d.data();
       const sourceUrl = String(data.sourceUrl ?? '');
-      const oneDriveShareUrl =
-        typeof data.oneDriveShareUrl === 'string' && data.oneDriveShareUrl.trim()
-          ? data.oneDriveShareUrl.trim()
-          : undefined;
-      const oneDriveItemId =
-        typeof data.oneDriveItemId === 'string' && data.oneDriveItemId.trim()
-          ? data.oneDriveItemId.trim()
-          : undefined;
-      const oneDriveDriveId =
-        typeof data.oneDriveDriveId === 'string' && data.oneDriveDriveId.trim()
-          ? data.oneDriveDriveId.trim()
-          : undefined;
-      const downloadUrl =
-        typeof data.downloadUrl === 'string' && data.downloadUrl.trim()
-          ? data.downloadUrl.trim()
-          : undefined;
-      const storageProvider: 'google' | 'onedrive' | undefined =
-        data.storageProvider === 'onedrive'
-          ? 'onedrive'
-          : data.storageProvider === 'google'
-            ? 'google'
-            : isOneDriveUrl(sourceUrl) || Boolean(oneDriveShareUrl || oneDriveItemId)
-              ? 'onedrive'
-              : undefined;
       return {
         courseId: String(data.courseId ?? d.id),
         title: String(data.title ?? ''),
@@ -1683,17 +1385,10 @@ export async function fetchExamCourseCatalog(): Promise<ExamCourseCatalogItem[]>
         description: String(data.description ?? ''),
         sourceUrl,
         driveFileId:
-          storageProvider === 'onedrive'
-            ? undefined
-            : typeof data.driveFileId === 'string' && data.driveFileId.trim()
-              ? data.driveFileId.trim()
-              : undefined,
+          typeof data.driveFileId === 'string' && data.driveFileId.trim()
+            ? data.driveFileId.trim()
+            : undefined,
         fileName: typeof data.fileName === 'string' && data.fileName.trim() ? data.fileName.trim() : undefined,
-        storageProvider,
-        downloadUrl,
-        oneDriveShareUrl,
-        oneDriveItemId,
-        oneDriveDriveId,
         isPublished: Boolean(data.isPublished),
         defaultEnrolled: Boolean(data.defaultEnrolled),
         examCount:
@@ -1741,14 +1436,9 @@ export async function saveExamCourse(
     throw new Error('Course ID is required.');
   }
   const cleanUrl = input.sourceUrl.trim();
-  const isOneDrive =
-    input.storageProvider === 'onedrive' ||
-    isOneDriveUrl(cleanUrl) ||
-    Boolean(input.oneDriveShareUrl || input.oneDriveItemId);
-  const driveFileId = isOneDrive
-    ? ''
-    : input.driveFileId?.trim() ||
-      (cleanUrl && !cleanUrl.includes('/drive/folders/') ? (extractDriveFileId(cleanUrl) ?? '') : '');
+  const driveFileId =
+    input.driveFileId?.trim() ||
+    (cleanUrl && !cleanUrl.includes('/drive/folders/') ? (extractDriveFileId(cleanUrl) ?? '') : '');
   const linkedBookIds = Array.isArray(input.linkedBookIds)
     ? Array.from(new Set(input.linkedBookIds.map((id) => id.trim()).filter(Boolean)))
     : [];
@@ -1766,12 +1456,7 @@ export async function saveExamCourse(
         subtitle: input.subtitle.trim(),
         description: input.description.trim(),
         sourceUrl: cleanUrl,
-        driveFileId: isOneDrive ? null : driveFileId || null,
-        storageProvider: isOneDrive ? 'onedrive' : driveFileId ? 'google' : null,
-        downloadUrl: isOneDrive ? input.downloadUrl?.trim() || null : null,
-        oneDriveShareUrl: isOneDrive ? input.oneDriveShareUrl?.trim() || cleanUrl || null : null,
-        oneDriveItemId: isOneDrive ? input.oneDriveItemId?.trim() || null : null,
-        oneDriveDriveId: isOneDrive ? input.oneDriveDriveId?.trim() || null : null,
+        driveFileId: driveFileId || null,
         fileName: input.fileName?.trim() || null,
         isPublished: Boolean(input.isPublished),
         defaultEnrolled: Boolean(input.defaultEnrolled),
@@ -1978,30 +1663,6 @@ export async function fetchExamControls(): Promise<ExamControlItem[]> {
         typeof data.sourceUrl === 'string' && data.sourceUrl.trim()
           ? data.sourceUrl.trim()
           : undefined;
-      const oneDriveShareUrl =
-        typeof data.oneDriveShareUrl === 'string' && data.oneDriveShareUrl.trim()
-          ? data.oneDriveShareUrl.trim()
-          : undefined;
-      const oneDriveItemId =
-        typeof data.oneDriveItemId === 'string' && data.oneDriveItemId.trim()
-          ? data.oneDriveItemId.trim()
-          : undefined;
-      const oneDriveDriveId =
-        typeof data.oneDriveDriveId === 'string' && data.oneDriveDriveId.trim()
-          ? data.oneDriveDriveId.trim()
-          : undefined;
-      const downloadUrl =
-        typeof data.downloadUrl === 'string' && data.downloadUrl.trim()
-          ? data.downloadUrl.trim()
-          : undefined;
-      const storageProvider: 'google' | 'onedrive' | undefined =
-        data.storageProvider === 'onedrive'
-          ? 'onedrive'
-          : data.storageProvider === 'google'
-            ? 'google'
-            : isOneDriveUrl(sourceUrl || '') || Boolean(oneDriveShareUrl || oneDriveItemId)
-              ? 'onedrive'
-              : undefined;
       return {
         examId: String(data.examId ?? d.id),
         courseId: primaryCourseId || courseIds[0] || '',
@@ -2031,20 +1692,13 @@ export async function fetchExamControls(): Promise<ExamControlItem[]> {
         questionCount: typeof data.questionCount === 'number' ? data.questionCount : undefined,
         sourceUrl,
         driveFileId:
-          storageProvider === 'onedrive'
-            ? undefined
-            : typeof data.driveFileId === 'string' && data.driveFileId.trim()
-              ? data.driveFileId.trim()
-              : undefined,
+          typeof data.driveFileId === 'string' && data.driveFileId.trim()
+            ? data.driveFileId.trim()
+            : undefined,
         fileName:
           typeof data.fileName === 'string' && data.fileName.trim()
             ? data.fileName.trim()
             : undefined,
-        storageProvider,
-        downloadUrl,
-        oneDriveShareUrl,
-        oneDriveItemId,
-        oneDriveDriveId,
         syllabus: String(data.syllabus ?? ''),
         instruction: typeof data.instruction === 'string' ? data.instruction : '',
         isPublished: typeof data.isPublished === 'boolean' ? data.isPublished : true,
@@ -2082,10 +1736,6 @@ export async function saveExamControl(
   const cleanSubject = input.subject.trim() || 'General';
   const cleanRunningDate = normalizeIsoDate(input.runningDate || input.examDate);
   const computedStatus = resolveExamStatusByDate(input.status, cleanRunningDate);
-  const isOneDrive =
-    input.storageProvider === 'onedrive' ||
-    isOneDriveUrl(input.sourceUrl || '') ||
-    Boolean(input.oneDriveShareUrl || input.oneDriveItemId);
   const path = `examControls/${docId}`;
   try {
     await setDoc(
@@ -2125,22 +1775,7 @@ export async function saveExamControl(
             ? input.questionCount
             : null,
         ...(input.sourceUrl?.trim() ? { sourceUrl: input.sourceUrl.trim() } : {}),
-        ...(isOneDrive
-          ? {
-              driveFileId: null,
-              storageProvider: 'onedrive',
-              downloadUrl: input.downloadUrl?.trim() || null,
-              oneDriveShareUrl:
-                input.oneDriveShareUrl?.trim() || input.sourceUrl?.trim() || null,
-              oneDriveItemId: input.oneDriveItemId?.trim() || null,
-              oneDriveDriveId: input.oneDriveDriveId?.trim() || null,
-            }
-          : input.driveFileId?.trim()
-            ? {
-                driveFileId: input.driveFileId.trim(),
-                storageProvider: 'google',
-              }
-            : {}),
+        ...(input.driveFileId?.trim() ? { driveFileId: input.driveFileId.trim() } : {}),
         ...(input.fileName?.trim() ? { fileName: input.fileName.trim() } : {}),
         syllabus: input.syllabus.trim(),
         instruction: (input.instruction ?? '').trim(),
@@ -2349,16 +1984,11 @@ export async function importParsedExamWorkbook(
       const cid = sanitizeDocId(course.courseId);
       if (!cid) return;
       const cleanUrl = course.sourceUrl.trim();
-      const isOneDrive =
-        course.storageProvider === 'onedrive' ||
-        isOneDriveUrl(cleanUrl) ||
-        Boolean(course.oneDriveShareUrl || course.oneDriveItemId);
-      const driveFileId = isOneDrive
-        ? ''
-        : course.driveFileId?.trim() ||
-          (cleanUrl && !cleanUrl.includes('/drive/folders/')
-            ? (extractDriveFileId(cleanUrl) ?? '')
-            : '');
+      const driveFileId =
+        course.driveFileId?.trim() ||
+        (cleanUrl && !cleanUrl.includes('/drive/folders/')
+          ? (extractDriveFileId(cleanUrl) ?? '')
+          : '');
       const computedCount = examCountsByCourse?.get(cid) ?? fallbackCounts.get(cid);
       writes.push({
         ref: doc(firestore, 'examCourseCatalog', cid),
@@ -2368,14 +1998,7 @@ export async function importParsedExamWorkbook(
           subtitle: course.subtitle.trim(),
           description: course.description.trim(),
           sourceUrl: cleanUrl,
-          driveFileId: isOneDrive ? null : driveFileId || null,
-          storageProvider: isOneDrive ? 'onedrive' : driveFileId ? 'google' : null,
-          downloadUrl: isOneDrive ? course.downloadUrl?.trim() || null : null,
-          oneDriveShareUrl: isOneDrive
-            ? course.oneDriveShareUrl?.trim() || cleanUrl || null
-            : null,
-          oneDriveItemId: isOneDrive ? course.oneDriveItemId?.trim() || null : null,
-          oneDriveDriveId: isOneDrive ? course.oneDriveDriveId?.trim() || null : null,
+          driveFileId: driveFileId || null,
           fileName: course.fileName?.trim() || null,
           isPublished: Boolean(course.isPublished),
           defaultEnrolled: Boolean(course.defaultEnrolled),
@@ -2410,10 +2033,6 @@ export async function importParsedExamWorkbook(
       const cleanSubject = exam.subject.trim() || 'General';
       const cleanRunningDate = normalizeIsoDate(exam.runningDate || exam.examDate);
       const computedStatus = resolveExamStatusByDate(exam.status, cleanRunningDate);
-      const isOneDrive =
-        exam.storageProvider === 'onedrive' ||
-        isOneDriveUrl(exam.sourceUrl || '') ||
-        Boolean(exam.oneDriveShareUrl || exam.oneDriveItemId);
       writes.push({
         ref: doc(firestore, 'examControls', eid),
         data: {
@@ -2451,22 +2070,7 @@ export async function importParsedExamWorkbook(
               ? exam.questionCount
               : null,
           ...(exam.sourceUrl?.trim() ? { sourceUrl: exam.sourceUrl.trim() } : {}),
-          ...(isOneDrive
-            ? {
-                driveFileId: null,
-                storageProvider: 'onedrive',
-                downloadUrl: exam.downloadUrl?.trim() || null,
-                oneDriveShareUrl:
-                  exam.oneDriveShareUrl?.trim() || exam.sourceUrl?.trim() || null,
-                oneDriveItemId: exam.oneDriveItemId?.trim() || null,
-                oneDriveDriveId: exam.oneDriveDriveId?.trim() || null,
-              }
-            : exam.driveFileId?.trim()
-              ? {
-                  driveFileId: exam.driveFileId.trim(),
-                  storageProvider: 'google',
-                }
-              : {}),
+          ...(exam.driveFileId?.trim() ? { driveFileId: exam.driveFileId.trim() } : {}),
           ...(exam.fileName?.trim() ? { fileName: exam.fileName.trim() } : {}),
           syllabus: exam.syllabus.trim(),
           instruction: (exam.instruction ?? '').trim(),
@@ -2623,30 +2227,21 @@ export function readCachedContentSources(): ContentSourcesConfig | null {
         typeof parsed.coursesDriveUrl === 'string'
           ? parsed.coursesDriveUrl
           : DEFAULT_CONTENT_SOURCES.coursesDriveUrl,
-      coursesOneDriveUrl: typeof parsed.coursesOneDriveUrl === 'string' ? parsed.coursesOneDriveUrl : '',
       questionBankDriveUrl:
         typeof parsed.questionBankDriveUrl === 'string'
           ? parsed.questionBankDriveUrl
           : DEFAULT_CONTENT_SOURCES.questionBankDriveUrl,
-      questionBankOneDriveUrl:
-        typeof parsed.questionBankOneDriveUrl === 'string' ? parsed.questionBankOneDriveUrl : '',
       booksDriveUrl:
         typeof parsed.booksDriveUrl === 'string'
           ? parsed.booksDriveUrl
           : DEFAULT_CONTENT_SOURCES.booksDriveUrl,
-      booksOneDriveUrl: typeof parsed.booksOneDriveUrl === 'string' ? parsed.booksOneDriveUrl : '',
       apkUploadDriveUrl:
         typeof parsed.apkUploadDriveUrl === 'string'
           ? parsed.apkUploadDriveUrl
           : DEFAULT_CONTENT_SOURCES.apkUploadDriveUrl,
-      apkUploadOneDriveUrl:
-        typeof parsed.apkUploadOneDriveUrl === 'string' ? parsed.apkUploadOneDriveUrl : '',
       articlesSourceUrl:
         typeof parsed.articlesSourceUrl === 'string' ? parsed.articlesSourceUrl : '',
-      articlesOneDriveUrl:
-        typeof parsed.articlesOneDriveUrl === 'string' ? parsed.articlesOneDriveUrl : '',
       examsSourceUrl: typeof parsed.examsSourceUrl === 'string' ? parsed.examsSourceUrl : '',
-      examsOneDriveUrl: typeof parsed.examsOneDriveUrl === 'string' ? parsed.examsOneDriveUrl : '',
       extraSources: normalizeExtraSources(parsed.extraSources),
       catalogVersion: typeof parsed.catalogVersion === 'number' ? parsed.catalogVersion : 1,
       existsInFirestore: Boolean(parsed.existsInFirestore),
@@ -2661,17 +2256,11 @@ export function writeCachedContentSources(sources: ContentSourcesConfig): void {
   try {
     const serializable = {
       coursesDriveUrl: sources.coursesDriveUrl,
-      coursesOneDriveUrl: sources.coursesOneDriveUrl,
       questionBankDriveUrl: sources.questionBankDriveUrl,
-      questionBankOneDriveUrl: sources.questionBankOneDriveUrl,
       booksDriveUrl: sources.booksDriveUrl,
-      booksOneDriveUrl: sources.booksOneDriveUrl,
       apkUploadDriveUrl: sources.apkUploadDriveUrl,
-      apkUploadOneDriveUrl: sources.apkUploadOneDriveUrl,
       articlesSourceUrl: sources.articlesSourceUrl,
-      articlesOneDriveUrl: sources.articlesOneDriveUrl,
       examsSourceUrl: sources.examsSourceUrl,
-      examsOneDriveUrl: sources.examsOneDriveUrl,
       extraSources: sources.extraSources,
       catalogVersion: sources.catalogVersion,
       existsInFirestore: Boolean(sources.existsInFirestore),
@@ -2686,27 +2275,19 @@ export function getCategorySourceUrls(
   sources: ContentSourcesConfig,
   category: ExtraSourceCategory
 ): string[] {
-  const primaryGoogleMap: Record<ExtraSourceCategory, string> = {
+  const primaryMap: Record<ExtraSourceCategory, string> = {
     course: sources.coursesDriveUrl,
     qb: sources.questionBankDriveUrl,
     book: sources.booksDriveUrl,
     article: sources.articlesSourceUrl,
     exam: sources.examsSourceUrl,
   };
-  const primaryOneDriveMap: Record<ExtraSourceCategory, string> = {
-    course: sources.coursesOneDriveUrl,
-    qb: sources.questionBankOneDriveUrl,
-    book: sources.booksOneDriveUrl,
-    article: sources.articlesOneDriveUrl,
-    exam: sources.examsOneDriveUrl,
-  };
   const urls: string[] = [];
   const pushUnique = (raw?: string) => {
     const u = (raw || '').trim();
     if (u && !urls.includes(u)) urls.push(u);
   };
-  pushUnique(primaryGoogleMap[category]);
-  pushUnique(primaryOneDriveMap[category]);
+  pushUnique(primaryMap[category]);
   sources.extraSources
     .filter((ex) => ex.isActive && ex.category === category && ex.url.trim())
     .forEach((ex) => pushUnique(ex.url));
@@ -2728,33 +2309,25 @@ export async function fetchContentSources(): Promise<ContentSourcesConfig> {
         typeof data.coursesDriveUrl === 'string'
           ? data.coursesDriveUrl
           : DEFAULT_CONTENT_SOURCES.coursesDriveUrl,
-      coursesOneDriveUrl: typeof data.coursesOneDriveUrl === 'string' ? data.coursesOneDriveUrl : '',
       questionBankDriveUrl:
         typeof data.questionBankDriveUrl === 'string'
           ? data.questionBankDriveUrl
           : DEFAULT_CONTENT_SOURCES.questionBankDriveUrl,
-      questionBankOneDriveUrl:
-        typeof data.questionBankOneDriveUrl === 'string' ? data.questionBankOneDriveUrl : '',
       booksDriveUrl:
         typeof data.booksDriveUrl === 'string'
           ? data.booksDriveUrl
           : DEFAULT_CONTENT_SOURCES.booksDriveUrl,
-      booksOneDriveUrl: typeof data.booksOneDriveUrl === 'string' ? data.booksOneDriveUrl : '',
       apkUploadDriveUrl:
         typeof data.apkUploadDriveUrl === 'string'
           ? data.apkUploadDriveUrl
           : DEFAULT_CONTENT_SOURCES.apkUploadDriveUrl,
-      apkUploadOneDriveUrl:
-        typeof data.apkUploadOneDriveUrl === 'string' ? data.apkUploadOneDriveUrl : '',
       articlesSourceUrl:
         typeof data.articlesSourceUrl === 'string'
           ? data.articlesSourceUrl
           : typeof data.articlesDriveUrl === 'string'
             ? data.articlesDriveUrl
             : '',
-      articlesOneDriveUrl: typeof data.articlesOneDriveUrl === 'string' ? data.articlesOneDriveUrl : '',
       examsSourceUrl: typeof data.examsSourceUrl === 'string' ? data.examsSourceUrl : '',
-      examsOneDriveUrl: typeof data.examsOneDriveUrl === 'string' ? data.examsOneDriveUrl : '',
       extraSources: normalizeExtraSources(data.extraSources),
       catalogVersion: typeof data.catalogVersion === 'number' ? data.catalogVersion : 1,
       existsInFirestore: true,
@@ -2787,17 +2360,11 @@ export async function saveContentSources(
       doc(firestore, 'appConfig', 'sources'),
       {
         coursesDriveUrl: sources.coursesDriveUrl.trim(),
-        coursesOneDriveUrl: (sources.coursesOneDriveUrl || '').trim(),
         questionBankDriveUrl: sources.questionBankDriveUrl.trim(),
-        questionBankOneDriveUrl: (sources.questionBankOneDriveUrl || '').trim(),
         booksDriveUrl: sources.booksDriveUrl.trim(),
-        booksOneDriveUrl: (sources.booksOneDriveUrl || '').trim(),
         apkUploadDriveUrl: sources.apkUploadDriveUrl.trim(),
-        apkUploadOneDriveUrl: (sources.apkUploadOneDriveUrl || '').trim(),
         articlesSourceUrl: sources.articlesSourceUrl.trim(),
-        articlesOneDriveUrl: (sources.articlesOneDriveUrl || '').trim(),
         examsSourceUrl: sources.examsSourceUrl.trim(),
-        examsOneDriveUrl: (sources.examsOneDriveUrl || '').trim(),
         extraSources: cleanExtras,
         catalogVersion: increment(1),
         updatedBy: adminUid,
@@ -2846,49 +2413,25 @@ export async function initializeDefaultSources(
           existingData?.coursesDriveUrl,
           DEFAULT_CONTENT_SOURCES.coursesDriveUrl
         ),
-        coursesOneDriveUrl: pickPreservedOrDefault(
-          existingData?.coursesOneDriveUrl,
-          DEFAULT_CONTENT_SOURCES.coursesOneDriveUrl
-        ),
         questionBankDriveUrl: pickPreservedOrDefault(
           existingData?.questionBankDriveUrl,
           DEFAULT_CONTENT_SOURCES.questionBankDriveUrl
-        ),
-        questionBankOneDriveUrl: pickPreservedOrDefault(
-          existingData?.questionBankOneDriveUrl,
-          DEFAULT_CONTENT_SOURCES.questionBankOneDriveUrl
         ),
         booksDriveUrl: pickPreservedOrDefault(
           existingData?.booksDriveUrl,
           DEFAULT_CONTENT_SOURCES.booksDriveUrl
         ),
-        booksOneDriveUrl: pickPreservedOrDefault(
-          existingData?.booksOneDriveUrl,
-          DEFAULT_CONTENT_SOURCES.booksOneDriveUrl
-        ),
         apkUploadDriveUrl: pickPreservedOrDefault(
           existingData?.apkUploadDriveUrl,
           DEFAULT_CONTENT_SOURCES.apkUploadDriveUrl
-        ),
-        apkUploadOneDriveUrl: pickPreservedOrDefault(
-          existingData?.apkUploadOneDriveUrl,
-          DEFAULT_CONTENT_SOURCES.apkUploadOneDriveUrl
         ),
         articlesSourceUrl: pickPreservedOrDefault(
           existingData?.articlesSourceUrl,
           DEFAULT_CONTENT_SOURCES.articlesSourceUrl
         ),
-        articlesOneDriveUrl: pickPreservedOrDefault(
-          existingData?.articlesOneDriveUrl,
-          DEFAULT_CONTENT_SOURCES.articlesOneDriveUrl
-        ),
         examsSourceUrl: pickPreservedOrDefault(
           existingData?.examsSourceUrl,
           DEFAULT_CONTENT_SOURCES.examsSourceUrl
-        ),
-        examsOneDriveUrl: pickPreservedOrDefault(
-          existingData?.examsOneDriveUrl,
-          DEFAULT_CONTENT_SOURCES.examsOneDriveUrl
         ),
         extraSources: existingExtras,
         catalogVersion: hasVersion ? increment(1) : 1,

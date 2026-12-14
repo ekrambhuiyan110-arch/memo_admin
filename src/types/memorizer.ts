@@ -78,11 +78,6 @@ export interface ContentCatalogItem {
   sheetName?: string;
   courseKey?: string;
   splitBySheet?: boolean;
-  storageProvider?: 'google' | 'onedrive';
-  downloadUrl?: string;
-  oneDriveShareUrl?: string;
-  oneDriveItemId?: string;
-  oneDriveDriveId?: string;
   sortOrder: number;
   linkedBookIds?: string[];
   linkedBookTitles?: string[];
@@ -182,11 +177,6 @@ export interface ExamCourseCatalogItem {
   sourceUrl: string;
   driveFileId?: string;
   fileName?: string;
-  storageProvider?: 'google' | 'onedrive';
-  downloadUrl?: string;
-  oneDriveShareUrl?: string;
-  oneDriveItemId?: string;
-  oneDriveDriveId?: string;
   isPublished: boolean;
   defaultEnrolled: boolean;
   examCount?: number;
@@ -228,11 +218,6 @@ export interface ExamControlItem {
   sourceUrl?: string;
   driveFileId?: string;
   fileName?: string;
-  storageProvider?: 'google' | 'onedrive';
-  downloadUrl?: string;
-  oneDriveShareUrl?: string;
-  oneDriveItemId?: string;
-  oneDriveDriveId?: string;
   syllabus: string;
   instruction?: string;
   isPublished: boolean;
@@ -282,17 +267,11 @@ export interface ExtraSourceItem {
 
 export interface ContentSourcesConfig {
   coursesDriveUrl: string;
-  coursesOneDriveUrl: string;
   questionBankDriveUrl: string;
-  questionBankOneDriveUrl: string;
   booksDriveUrl: string;
-  booksOneDriveUrl: string;
   apkUploadDriveUrl: string;
-  apkUploadOneDriveUrl: string;
   articlesSourceUrl: string;
-  articlesOneDriveUrl: string;
   examsSourceUrl: string;
-  examsOneDriveUrl: string;
   extraSources: ExtraSourceItem[];
   catalogVersion: number;
   existsInFirestore?: boolean;
@@ -302,17 +281,11 @@ export interface ContentSourcesConfig {
 
 export const DEFAULT_CONTENT_SOURCES: ContentSourcesConfig = {
   coursesDriveUrl: 'https://drive.google.com/drive/folders/1FTKJCe98AEK3VzIyNK8t1siQEXdTUcJ9',
-  coursesOneDriveUrl: '',
   questionBankDriveUrl: 'https://drive.google.com/drive/folders/1DMmfgwslw7oEdZDm-moxDJRXQ3QGdd75',
-  questionBankOneDriveUrl: '',
   booksDriveUrl: 'https://drive.google.com/drive/folders/1mUInz6xBqp6B4w7--k7nrbleiZaG8fW3',
-  booksOneDriveUrl: '',
   apkUploadDriveUrl: 'https://drive.google.com/drive/folders/1XqaL7V1Mtnq3XD77nGXuiXRYb9BXza6P',
-  apkUploadOneDriveUrl: '',
   articlesSourceUrl: '',
-  articlesOneDriveUrl: '',
   examsSourceUrl: '',
-  examsOneDriveUrl: '',
   extraSources: [],
   catalogVersion: 1,
   existsInFirestore: false,
@@ -343,11 +316,6 @@ export interface DriveFileItem {
   modifiedTime?: string;
   webViewLink?: string;
   size?: string;
-  provider?: 'google' | 'onedrive';
-  downloadUrl?: string;
-  oneDriveShareUrl?: string;
-  oneDriveItemId?: string;
-  oneDriveDriveId?: string;
 }
 
 export type PackageBannerMode = 'template' | 'image';

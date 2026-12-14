@@ -145,20 +145,11 @@ export function MobileExamViewModal({
       setAnswersByQid({});
     }
 
-    const storageProvider = exam.storageProvider || course?.storageProvider;
-    const oneDriveShareUrl = exam.oneDriveShareUrl || course?.oneDriveShareUrl;
-    const oneDriveItemId = exam.oneDriveItemId || course?.oneDriveItemId;
-    const oneDriveDriveId = exam.oneDriveDriveId || course?.oneDriveDriveId;
-    const downloadUrl = exam.downloadUrl || course?.downloadUrl;
-    const isOneDrive =
-      storageProvider === 'onedrive' || Boolean(oneDriveShareUrl || oneDriveItemId || downloadUrl);
-
-    const fileRef = isOneDrive
-      ? oneDriveShareUrl || exam.sourceUrl?.trim() || course?.sourceUrl?.trim() || downloadUrl
-      : exam.driveFileId ||
-        exam.sourceUrl?.trim() ||
-        course?.driveFileId ||
-        course?.sourceUrl?.trim();
+    const fileRef =
+      exam.driveFileId ||
+      exam.sourceUrl?.trim() ||
+      course?.driveFileId ||
+      course?.sourceUrl?.trim();
     if (!fileRef) {
       setQuestionsError('Course workbook URL is not configured.');
       return;
@@ -166,34 +157,12 @@ export function MobileExamViewModal({
 
     setQuestionsLoading(true);
     try {
-      const buffer = await downloadDriveWorkbookBuffer(
-        fileRef,
-        undefined,
-        driveAccessToken,
-        isOneDrive
-          ? {
-              shareUrl: oneDriveShareUrl || exam.sourceUrl || course?.sourceUrl,
-              itemId: oneDriveItemId,
-              driveId: oneDriveDriveId,
-              downloadUrl,
-              fileName: exam.fileName || course?.fileName,
-            }
-          : undefined
-      );
+      const buffer = await downloadDriveWorkbookBuffer(fileRef, undefined, driveAccessToken);
       const parsed = parseExamWorkbookBuffer(
         buffer,
         exam.sourceUrl || course?.sourceUrl || '',
-        isOneDrive ? '' : exam.driveFileId || course?.driveFileId || '',
-        exam.fileName || course?.fileName || '',
-        isOneDrive
-          ? {
-              storageProvider: 'onedrive',
-              downloadUrl,
-              oneDriveShareUrl,
-              oneDriveItemId,
-              oneDriveDriveId,
-            }
-          : undefined
+        exam.driveFileId || course?.driveFileId || '',
+        exam.fileName || course?.fileName || ''
       );
 
       let resolved = parsed.questionsByExamId[exam.examId] ?? [];

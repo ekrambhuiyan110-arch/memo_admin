@@ -16,72 +16,13 @@ export class DriveAuthError extends Error {
   }
 }
 
-export interface OneDriveDownloadHints {
-  shareUrl?: string;
-  oneDriveShareUrl?: string;
-  itemId?: string;
-  oneDriveItemId?: string;
-  driveId?: string;
-  oneDriveDriveId?: string;
-  downloadUrl?: string;
-  fileName?: string;
-}
-
-export function isOneDriveUrl(urlOrId: string): boolean {
-  const trimmed = urlOrId.trim();
-  if (!trimmed || !/^https?:\/\//i.test(trimmed)) return false;
-  try {
-    const parsed = new URL(trimmed);
-    const host = parsed.hostname.toLowerCase();
-    return (
-      host === '1drv.ms' ||
-      host.endsWith('.1drv.ms') ||
-      host === '1drv.com' ||
-      host.endsWith('.1drv.com') ||
-      host === 'onedrive.live.com' ||
-      host.endsWith('.onedrive.live.com') ||
-      host.endsWith('.sharepoint.com') ||
-      host === 'api.onedrive.com' ||
-      host === 'my.microsoftpersonalcontent.com'
-    );
-  } catch {
-    return false;
-  }
-}
-
-export function isOneDriveFolderUrl(urlOrId: string): boolean {
-  const trimmed = urlOrId.trim();
-  if (!isOneDriveUrl(trimmed)) return false;
-  try {
-    const parsed = new URL(trimmed);
-    const path = parsed.pathname.toLowerCase();
-    const search = parsed.search.toLowerCase();
-    if (/^\/:[xwpbutvi]:\//i.test(path)) return false;
-    if (/\.(xlsx|xls|csv|tsv|pdf|docx?|rtf|txt|html?|md|epub|mobi|odt|json|apk)$/i.test(path)) {
-      return false;
-    }
-    if (path.startsWith('/f/') || path.includes('/:f:/') || search.includes('folder')) {
-      return true;
-    }
-    if (parsed.hostname.toLowerCase().endsWith('.sharepoint.com') && search.includes('id=')) {
-      return true;
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
-
-export function isCloudFolderMime(mimeType?: string): boolean {
-  return (
-    mimeType === 'application/vnd.google-apps.folder' ||
-    mimeType === 'application/vnd.onedrive.folder'
-  );
+export function isDriveFolderMime(mimeType?: string): boolean {
+  return mimeType === 'application/vnd.google-apps.folder';
 }
 
 export function extractDriveFolderId(urlOrId: string): string | null {
   const trimmed = urlOrId.trim();
-  if (!trimmed || isOneDriveUrl(trimmed)) return null;
+  if (!trimmed) return null;
   const folderMatch = trimmed.match(/\/folders\/([a-zA-Z0-9_-]+)/);
   if (folderMatch?.[1]) return folderMatch[1];
   const idParamMatch = trimmed.match(/[?&]id=([a-zA-Z0-9_-]+)/);
@@ -92,7 +33,7 @@ export function extractDriveFolderId(urlOrId: string): string | null {
 
 export function extractDriveFileId(urlOrId: string): string | null {
   const trimmed = urlOrId.trim();
-  if (!trimmed || isOneDriveUrl(trimmed)) return null;
+  if (!trimmed) return null;
   const fileMatch = trimmed.match(/\/(?:file|spreadsheets|document|presentation)\/d\/([a-zA-Z0-9_-]+)/);
   if (fileMatch?.[1]) return fileMatch[1];
   const idParamMatch = trimmed.match(/[?&]id=([a-zA-Z0-9_-]+)/);
@@ -137,56 +78,6 @@ async function fetchPublicDriveFileViaProxy(
       throw new DriveAuthError(msg);
     }
     throw new Error(msg);
-  }
-  return await res.arrayBuffer();
-}
-
-async function fetchPublicOneDriveFolderViaProxy(
-  url: string,
-  itemId?: string,
-  folderPath?: string
-): Promise<{ files: DriveFileItem[]; isFolder: boolean }> {
-  const params = new URLSearchParams({ url, _ts: String(Date.now()) });
-  if (itemId) params.set('itemId', itemId);
-  if (folderPath) params.set('folderPath', folderPath);
-
-  const res = await fetch(`/api/onedrive/public-folder?${params.toString()}`, {
-    cache: 'no-store',
-    signal: AbortSignal.timeout(25000),
-  });
-  if (!res.ok) {
-    const payload = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(payload.error || `OneDrive folder scan failed (${res.status}).`);
-  }
-  const payload = (await res.json()) as { files?: DriveFileItem[]; isFolder?: boolean };
-  return {
-    files: Array.isArray(payload.files) ? payload.files : [],
-    isFolder: Boolean(payload.isFolder),
-  };
-}
-
-async function fetchPublicOneDriveFileViaProxy(
-  hints: OneDriveDownloadHints & { url?: string }
-): Promise<ArrayBuffer> {
-  const params = new URLSearchParams({ _ts: String(Date.now()) });
-  const shareUrl = hints.shareUrl || hints.oneDriveShareUrl;
-  const itemId = hints.itemId || hints.oneDriveItemId;
-  const driveId = hints.driveId || hints.oneDriveDriveId;
-
-  if (hints.url) params.set('url', hints.url);
-  if (shareUrl) params.set('shareUrl', shareUrl);
-  if (itemId) params.set('itemId', itemId);
-  if (driveId) params.set('driveId', driveId);
-  if (hints.downloadUrl) params.set('downloadUrl', hints.downloadUrl);
-  if (hints.fileName) params.set('fileName', hints.fileName);
-
-  const res = await fetch(`/api/onedrive/public-file?${params.toString()}`, {
-    cache: 'no-store',
-    signal: AbortSignal.timeout(25000),
-  });
-  if (!res.ok) {
-    const payload = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(payload.error || `Failed to download OneDrive file (${res.status}).`);
   }
   return await res.arrayBuffer();
 }
@@ -247,45 +138,9 @@ export async function listDriveFolderFiles(
   accessToken?: string | null,
   options?: { includeSubfolders?: boolean }
 ): Promise<DriveFileItem[]> {
-  if (isOneDriveUrl(folderUrlOrId)) {
-    const rootRes = await fetchPublicOneDriveFolderViaProxy(folderUrlOrId);
-    if (!options?.includeSubfolders) {
-      return rootRes.files;
-    }
-
-    const filesById = new Map<string, DriveFileItem>();
-    const subfolders: DriveFileItem[] = [];
-
-    rootRes.files.forEach((entry) => {
-      if (isCloudFolderMime(entry.mimeType)) {
-        subfolders.push(entry);
-      } else if (!filesById.has(entry.id)) {
-        filesById.set(entry.id, entry);
-      }
-    });
-
-    for (const sub of subfolders.slice(0, 15)) {
-      try {
-        const subRef = sub.oneDriveItemId || '';
-        const childRes = subRef.startsWith('/')
-          ? await fetchPublicOneDriveFolderViaProxy(folderUrlOrId, undefined, subRef)
-          : await fetchPublicOneDriveFolderViaProxy(folderUrlOrId, subRef || sub.id);
-        childRes.files.forEach((child) => {
-          if (!isCloudFolderMime(child.mimeType) && !filesById.has(child.id)) {
-            filesById.set(child.id, child);
-          }
-        });
-      } catch {
-        // Skip inaccessible OneDrive subfolder without failing the parent scan
-      }
-    }
-
-    return Array.from(filesById.values()).sort((a, b) => a.name.localeCompare(b.name));
-  }
-
   const folderId = extractDriveFolderId(folderUrlOrId);
   if (!folderId) {
-    throw new Error('Could not extract a valid Google Drive or Microsoft OneDrive folder URL.');
+    throw new Error('Could not extract a valid Google Drive folder ID or URL.');
   }
 
   const rootEntries = await listSingleDriveFolderFiles(folderId, accessToken);
@@ -297,7 +152,7 @@ export async function listDriveFolderFiles(
   const subfolderIds: string[] = [];
 
   rootEntries.forEach((entry) => {
-    if (isCloudFolderMime(entry.mimeType)) {
+    if (isDriveFolderMime(entry.mimeType)) {
       subfolderIds.push(entry.id);
     } else if (!filesById.has(entry.id)) {
       filesById.set(entry.id, entry);
@@ -309,7 +164,7 @@ export async function listDriveFolderFiles(
     try {
       const childEntries = await listSingleDriveFolderFiles(subId, accessToken);
       childEntries.forEach((child) => {
-        if (!isCloudFolderMime(child.mimeType) && !filesById.has(child.id)) {
+        if (!isDriveFolderMime(child.mimeType) && !filesById.has(child.id)) {
           filesById.set(child.id, child);
         }
       });
@@ -324,32 +179,11 @@ export async function listDriveFolderFiles(
 export async function downloadDriveWorkbookBuffer(
   fileIdOrUrl: string,
   mimeType: string | undefined,
-  accessToken?: string | null,
-  oneDriveHints?: OneDriveDownloadHints
+  accessToken?: string | null
 ): Promise<ArrayBuffer> {
-  const isOneDriveSource =
-    isOneDriveUrl(fileIdOrUrl) ||
-    Boolean(
-      oneDriveHints?.shareUrl ||
-        oneDriveHints?.oneDriveShareUrl ||
-        oneDriveHints?.downloadUrl ||
-        oneDriveHints?.itemId ||
-        oneDriveHints?.oneDriveItemId
-    );
-
-  if (isOneDriveSource) {
-    const directUrl = isOneDriveUrl(fileIdOrUrl)
-      ? fileIdOrUrl
-      : oneDriveHints?.shareUrl || oneDriveHints?.oneDriveShareUrl || oneDriveHints?.downloadUrl;
-    return await fetchPublicOneDriveFileViaProxy({
-      ...oneDriveHints,
-      url: directUrl,
-    });
-  }
-
   const fileId = extractDriveFileId(fileIdOrUrl);
   if (!fileId) {
-    throw new Error('Could not extract a valid Google Drive, Google Sheet, or OneDrive file ID.');
+    throw new Error('Could not extract a valid Google Drive or Google Sheet file ID.');
   }
 
   const isGoogleSheet =
@@ -391,7 +225,7 @@ export async function downloadDriveWorkbookBuffer(
 
 export function isCourseOrQbSpreadsheet(file: DriveFileItem): boolean {
   const lower = file.name.toLowerCase();
-  if (isCloudFolderMime(file.mimeType)) return false;
+  if (isDriveFolderMime(file.mimeType)) return false;
   if (
     file.mimeType === 'application/vnd.google-apps.spreadsheet' ||
     lower.endsWith('.xlsx') ||
@@ -416,7 +250,7 @@ export function isCourseOrQbSpreadsheet(file: DriveFileItem): boolean {
 }
 
 export function isBookDocument(file: DriveFileItem): boolean {
-  if (isCloudFolderMime(file.mimeType)) return false;
+  if (isDriveFolderMime(file.mimeType)) return false;
   const lower = file.name.toLowerCase();
   const mime = (file.mimeType || '').toLowerCase();
   if (
@@ -505,15 +339,9 @@ export function normalizeCourseKey(value: string): string {
 export async function getDriveWorkbookSheetNames(
   fileIdOrUrl: string,
   mimeType: string | undefined,
-  accessToken?: string | null,
-  oneDriveHints?: OneDriveDownloadHints
+  accessToken?: string | null
 ): Promise<string[]> {
-  const buffer = await downloadDriveWorkbookBuffer(
-    fileIdOrUrl,
-    mimeType,
-    accessToken,
-    oneDriveHints
-  );
+  const buffer = await downloadDriveWorkbookBuffer(fileIdOrUrl, mimeType, accessToken);
   const workbook = XLSX.read(buffer, { type: 'array', bookSheets: true });
   return Array.isArray(workbook.SheetNames) ? workbook.SheetNames : [];
 }
@@ -830,50 +658,17 @@ export function parseExamQuestionsFromRows(
   return parsed;
 }
 
-export interface ParsedExamOneDriveMeta {
-  storageProvider?: 'google' | 'onedrive';
-  downloadUrl?: string;
-  oneDriveShareUrl?: string;
-  oneDriveItemId?: string;
-  oneDriveDriveId?: string;
-}
-
 export function parseExamWorkbookBuffer(
   buffer: ArrayBuffer,
   fallbackSourceUrl = '',
   driveFileId = '',
-  fileName = '',
-  oneDriveMeta?: ParsedExamOneDriveMeta
+  fileName = ''
 ): ParsedExamWorkbookResult {
   const workbook = XLSX.read(buffer, { type: 'array' });
   const sheetNames = workbook.SheetNames;
 
-  const isOneDriveSource =
-    oneDriveMeta?.storageProvider === 'onedrive' ||
-    isOneDriveUrl(fallbackSourceUrl) ||
-    Boolean(
-      oneDriveMeta?.oneDriveShareUrl || oneDriveMeta?.oneDriveItemId || oneDriveMeta?.downloadUrl
-    );
-  const resolvedDriveId = isOneDriveSource
-    ? ''
-    : driveFileId || (fallbackSourceUrl ? extractDriveFileId(fallbackSourceUrl) || '' : '');
-  const resolvedStorageMeta: ParsedExamOneDriveMeta = isOneDriveSource
-    ? {
-        storageProvider: 'onedrive',
-        ...(oneDriveMeta?.downloadUrl ? { downloadUrl: oneDriveMeta.downloadUrl } : {}),
-        ...(oneDriveMeta?.oneDriveShareUrl || isOneDriveUrl(fallbackSourceUrl)
-          ? {
-              oneDriveShareUrl:
-                oneDriveMeta?.oneDriveShareUrl ||
-                (isOneDriveUrl(fallbackSourceUrl) ? fallbackSourceUrl : undefined),
-            }
-          : {}),
-        ...(oneDriveMeta?.oneDriveItemId ? { oneDriveItemId: oneDriveMeta.oneDriveItemId } : {}),
-        ...(oneDriveMeta?.oneDriveDriveId ? { oneDriveDriveId: oneDriveMeta.oneDriveDriveId } : {}),
-      }
-    : resolvedDriveId
-      ? { storageProvider: 'google' }
-      : {};
+  const resolvedDriveId =
+    driveFileId || (fallbackSourceUrl ? extractDriveFileId(fallbackSourceUrl) || '' : '');
 
   const courses: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'>[] = [];
   const exams: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'>[] = [];
@@ -1062,8 +857,7 @@ export function parseExamWorkbookBuffer(
         subtitle: pickStr(n, 'subtitle', 'tagline', 'summary'),
         description: pickStr(n, 'description', 'details', 'desc'),
         sourceUrl: pickStr(n, 'sourceurl', 'url', 'sheeturl', 'link') || fallbackSourceUrl,
-        driveFileId: isOneDriveSource ? undefined : resolvedDriveId || undefined,
-        ...resolvedStorageMeta,
+        driveFileId: resolvedDriveId || undefined,
         fileName: fileName || undefined,
         isPublished: pickBool(n, true, 'ispublished', 'published', 'active', 'isactive'),
         defaultEnrolled: pickBool(n, false, 'defaultenrolled', 'autoenroll', 'enrolled'),
@@ -1371,8 +1165,7 @@ export function parseExamWorkbookBuffer(
           sheetName: sheetTabName || undefined,
           questionCount: parsedQs.length,
           sourceUrl: fallbackSourceUrl || undefined,
-          driveFileId: isOneDriveSource ? undefined : resolvedDriveId || undefined,
-          ...resolvedStorageMeta,
+          driveFileId: resolvedDriveId || undefined,
           fileName: fileName || undefined,
           syllabus,
           instruction: instruction || undefined,
@@ -1516,8 +1309,7 @@ export function parseExamWorkbookBuffer(
           negativeMark,
           sheetName: sheetTabName || undefined,
           sourceUrl: fallbackSourceUrl || undefined,
-          driveFileId: isOneDriveSource ? undefined : resolvedDriveId || undefined,
-          ...resolvedStorageMeta,
+          driveFileId: resolvedDriveId || undefined,
           fileName: fileName || undefined,
           syllabus: pickStr(n, 'syllabus', 'topics', 'description'),
           instruction: instruction || undefined,
@@ -1604,8 +1396,7 @@ export function parseExamWorkbookBuffer(
         subtitle: `${matchingExamCount} exam${matchingExamCount === 1 ? '' : 's'} imported`,
         description: '',
         sourceUrl: fallbackSourceUrl,
-        driveFileId: isOneDriveSource ? undefined : resolvedDriveId || undefined,
-        ...resolvedStorageMeta,
+        driveFileId: resolvedDriveId || undefined,
         fileName: fileName || undefined,
         isPublished: true,
         defaultEnrolled: false,

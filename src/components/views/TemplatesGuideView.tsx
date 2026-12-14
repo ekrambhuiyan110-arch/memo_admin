@@ -324,23 +324,16 @@ export function TemplatesGuideView({
     title: string,
     url: string,
     targetSection: AdminSection,
-    sectionLabel: string,
-    oneDriveUrl?: string
+    sectionLabel: string
   ) => {
     const valid = Boolean(url.trim() && isSafeHttpUrl(url));
-    const validOd = Boolean(oneDriveUrl?.trim() && isSafeHttpUrl(oneDriveUrl));
     return (
       <div className="flex flex-col gap-2.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800 dark:bg-zinc-900">
         <div className="min-w-0">
           <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">{title}</p>
           <p className="mt-0.5 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
-            {url || (!validOd ? 'Not configured yet — set URL in Drive / Cloud Sources' : 'Google Drive not set')}
+            {url || 'Not configured yet — set URL in Drive Sources'}
           </p>
-          {validOd && (
-            <p className="mt-0.5 truncate text-[11px] text-sky-600 dark:text-sky-400">
-              OneDrive: {oneDriveUrl}
-            </p>
-          )}
         </div>
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
           {valid && (
@@ -351,18 +344,6 @@ export function TemplatesGuideView({
               data-tip="Open Google Drive Folder"
               aria-label="Open Google Drive Folder"
               className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-            </a>
-          )}
-          {validOd && oneDriveUrl && (
-            <a
-              href={oneDriveUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              data-tip="Open OneDrive Folder"
-              aria-label="Open OneDrive Folder"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-300 dark:hover:bg-sky-900/60"
             >
               <ExternalLink className="h-3.5 w-3.5" />
             </a>
@@ -437,11 +418,10 @@ export function TemplatesGuideView({
       {activeTab === 'course' && (
         <div className="space-y-3">
           {renderDriveBanner(
-            'Courses Folder (Google Drive / OneDrive)',
+            'Courses Folder (Google Drive)',
             sources.coursesDriveUrl,
             'courses_catalog',
-            'Courses',
-            sources.coursesOneDriveUrl
+            'Courses'
           )}
 
           <div className="flex items-center justify-between gap-2.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 dark:border-zinc-800 dark:bg-zinc-900">
@@ -491,11 +471,10 @@ export function TemplatesGuideView({
       {activeTab === 'qb' && (
         <div className="space-y-3">
           {renderDriveBanner(
-            'Question Bank Folder (Google Drive / OneDrive)',
+            'Question Bank Folder (Google Drive)',
             sources.questionBankDriveUrl,
             'qb_catalog',
-            'Question Bank',
-            sources.questionBankOneDriveUrl
+            'Question Bank'
           )}
 
           <div className="flex items-center justify-between gap-2.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 dark:border-zinc-800 dark:bg-zinc-900">
@@ -545,11 +524,10 @@ export function TemplatesGuideView({
       {activeTab === 'exam' && (
         <div className="space-y-3">
           {renderDriveBanner(
-            'Exams Folder (Google Drive / OneDrive)',
+            'Exams Folder (Google Drive)',
             sources.examsSourceUrl,
             'exams',
-            'Exams',
-            sources.examsOneDriveUrl
+            'Exams'
           )}
 
           <div className="flex items-center justify-between gap-2.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 dark:border-zinc-800 dark:bg-zinc-900">
@@ -685,11 +663,10 @@ export function TemplatesGuideView({
       {activeTab === 'book' && (
         <div className="space-y-3">
           {renderDriveBanner(
-            'Books Folder (Google Drive / OneDrive)',
+            'Books Folder (Google Drive)',
             sources.booksDriveUrl,
             'books_catalog',
-            'Books',
-            sources.booksOneDriveUrl
+            'Books'
           )}
 
           <div className="flex items-center justify-between gap-2.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 dark:border-zinc-800 dark:bg-zinc-900">
@@ -804,7 +781,7 @@ export function TemplatesGuideView({
                   <td
                     className={`${EXCEL_TD} font-semibold text-zinc-900 whitespace-nowrap dark:text-zinc-100`}
                   >
-                    Share Drive / OneDrive Folders
+                    Share Google Drive Folders
                   </td>
                   <td className={`${EXCEL_TD} text-zinc-600 dark:text-zinc-400`}>
                     Anyone with the link → Viewer

@@ -35,11 +35,6 @@ export function ExcelSheetPreviewModal({ target, onClose }: ExcelSheetPreviewMod
   const title = target ? ((target as any).title || (target as any).courseId || '') : '';
   const sourceUrl = target ? target.sourceUrl : '';
   const driveFileId = target ? (target as any).driveFileId : undefined;
-  const downloadUrl = target ? (target as any).downloadUrl : undefined;
-  const oneDriveShareUrl = target ? (target as any).oneDriveShareUrl : undefined;
-  const oneDriveItemId = target ? (target as any).oneDriveItemId : undefined;
-  const oneDriveDriveId = target ? (target as any).oneDriveDriveId : undefined;
-  const fileName = target ? (target as any).fileName : undefined;
 
   useEffect(() => {
     if (!target || !sourceUrl.trim()) return;
@@ -57,16 +52,7 @@ export function ExcelSheetPreviewModal({ target, onClose }: ExcelSheetPreviewMod
         const buffer = await downloadDriveWorkbookBuffer(
           driveFileId || sourceUrl,
           undefined,
-          driveAccessToken,
-          oneDriveShareUrl || oneDriveItemId || downloadUrl
-            ? {
-                shareUrl: oneDriveShareUrl || sourceUrl,
-                itemId: oneDriveItemId,
-                driveId: oneDriveDriveId,
-                downloadUrl,
-                fileName,
-              }
-            : undefined
+          driveAccessToken
         );
         if (cancelled) return;
         setWorkbookBuffer(buffer);
@@ -99,18 +85,7 @@ export function ExcelSheetPreviewModal({ target, onClose }: ExcelSheetPreviewMod
     return () => {
       cancelled = true;
     };
-  }, [
-    target,
-    sourceUrl,
-    driveFileId,
-    downloadUrl,
-    oneDriveShareUrl,
-    oneDriveItemId,
-    oneDriveDriveId,
-    fileName,
-    driveAccessToken,
-    clearDriveToken,
-  ]);
+  }, [target, sourceUrl, driveFileId, driveAccessToken, clearDriveToken]);
 
   const handleSelectSheet = (sheetName: string) => {
     if (!workbookBuffer) return;
@@ -270,7 +245,7 @@ export function ExcelSheetPreviewModal({ target, onClose }: ExcelSheetPreviewMod
                   <p className="mt-1">{error}</p>
                   <p className="mt-1 opacity-90">
                     Ensure the file is shared as <strong>Anyone with the link can view</strong> in
-                    Google Drive or Microsoft OneDrive.
+                    Google Drive.
                   </p>
                 </div>
               </div>

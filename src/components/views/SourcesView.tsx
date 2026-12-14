@@ -43,7 +43,7 @@ interface SourcesViewProps {
   onSourcesChange: (next: ContentSourcesConfig) => void;
 }
 
-type GoogleSourceFieldKey =
+type PrimarySourceFieldKey =
   | 'coursesDriveUrl'
   | 'questionBankDriveUrl'
   | 'booksDriveUrl'
@@ -51,69 +51,45 @@ type GoogleSourceFieldKey =
   | 'articlesSourceUrl'
   | 'examsSourceUrl';
 
-type OneDriveSourceFieldKey =
-  | 'coursesOneDriveUrl'
-  | 'questionBankOneDriveUrl'
-  | 'booksOneDriveUrl'
-  | 'apkUploadOneDriveUrl'
-  | 'articlesOneDriveUrl'
-  | 'examsOneDriveUrl';
-
-type PrimarySourceFieldKey = GoogleSourceFieldKey | OneDriveSourceFieldKey;
-
 const SOURCE_ROWS: {
-  key: GoogleSourceFieldKey;
-  oneDriveKey: OneDriveSourceFieldKey;
+  key: PrimarySourceFieldKey;
   title: string;
   placeholder: string;
-  oneDrivePlaceholder: string;
   defaultUrl?: string;
 }[] = [
   {
     key: 'coursesDriveUrl',
-    oneDriveKey: 'coursesOneDriveUrl',
     title: 'Courses Folder',
     placeholder: 'https://drive.google.com/drive/folders/...',
-    oneDrivePlaceholder: 'https://1drv.ms/f/... or https://onedrive.live.com/...',
     defaultUrl: DEFAULT_CONTENT_SOURCES.coursesDriveUrl,
   },
   {
     key: 'questionBankDriveUrl',
-    oneDriveKey: 'questionBankOneDriveUrl',
     title: 'Question Bank Folder',
     placeholder: 'https://drive.google.com/drive/folders/...',
-    oneDrivePlaceholder: 'https://1drv.ms/f/... or https://onedrive.live.com/...',
     defaultUrl: DEFAULT_CONTENT_SOURCES.questionBankDriveUrl,
   },
   {
     key: 'booksDriveUrl',
-    oneDriveKey: 'booksOneDriveUrl',
     title: 'Books Folder',
     placeholder: 'https://drive.google.com/drive/folders/...',
-    oneDrivePlaceholder: 'https://1drv.ms/f/... or https://onedrive.live.com/...',
     defaultUrl: DEFAULT_CONTENT_SOURCES.booksDriveUrl,
   },
   {
     key: 'apkUploadDriveUrl',
-    oneDriveKey: 'apkUploadOneDriveUrl',
     title: 'APK Upload Folder',
     placeholder: 'https://drive.google.com/drive/folders/...',
-    oneDrivePlaceholder: 'https://1drv.ms/f/... or https://onedrive.live.com/...',
     defaultUrl: DEFAULT_CONTENT_SOURCES.apkUploadDriveUrl,
   },
   {
     key: 'articlesSourceUrl',
-    oneDriveKey: 'articlesOneDriveUrl',
     title: 'Articles Source',
     placeholder: 'https://drive.google.com/drive/folders/...',
-    oneDrivePlaceholder: 'https://1drv.ms/f/... or https://onedrive.live.com/...',
   },
   {
     key: 'examsSourceUrl',
-    oneDriveKey: 'examsOneDriveUrl',
     title: 'Exams Source',
     placeholder: 'https://drive.google.com/drive/folders/... or https://docs.google.com/spreadsheets/d/...',
-    oneDrivePlaceholder: 'https://1drv.ms/f/... or SharePoint Excel link...',
   },
 ];
 
@@ -229,15 +205,6 @@ export function SourcesView({ loading, sources, onSourcesChange }: SourcesViewPr
         );
         return;
       }
-      const oneDriveVal = form[row.oneDriveKey].trim();
-      if (oneDriveVal && !isSafeHttpUrl(oneDriveVal)) {
-        showToast(
-          `Invalid OneDrive URL for ${row.title}`,
-          'error',
-          'Must start with https:// or http://'
-        );
-        return;
-      }
     }
 
     for (const extra of form.extraSources) {
@@ -264,7 +231,7 @@ export function SourcesView({ loading, sources, onSourcesChange }: SourcesViewPr
       setDirty(false);
       setForm(updated);
       onSourcesChange(updated);
-      showToast('Drive & OneDrive sources saved', 'success', `Catalog v${nextVersion}`);
+      showToast('Drive sources saved', 'success', `Catalog v${nextVersion}`);
     } catch (err) {
       showToast('Save failed', 'error', err instanceof Error ? err.message : undefined);
     } finally {
@@ -299,7 +266,7 @@ export function SourcesView({ loading, sources, onSourcesChange }: SourcesViewPr
             <FolderKanban className="h-3.5 w-3.5" />
           </span>
           <h2 className="font-display text-xs font-semibold text-slate-900 dark:text-slate-100">
-            Cloud Sources (Drive &amp; OneDrive)
+            Drive Sources
           </h2>
           <span className="rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] font-medium text-slate-700 tabular-nums dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
             v{form.catalogVersion}
@@ -348,8 +315,7 @@ export function SourcesView({ loading, sources, onSourcesChange }: SourcesViewPr
               <tr className={EXCEL_THEAD_ROW}>
                 <th className={EXCEL_TH_INDEX}>#</th>
                 <th className={EXCEL_TH}>Source</th>
-                <th className={`${EXCEL_TH} min-w-[260px]`}>Google Drive URL</th>
-                <th className={`${EXCEL_TH} min-w-[260px]`}>Microsoft OneDrive URL</th>
+                <th className={`${EXCEL_TH} min-w-[280px]`}>Google Drive URL</th>
                 <th className={EXCEL_TH}>Status</th>
                 <th className={`${EXCEL_TH} text-right`}>Actions</th>
               </tr>
@@ -357,12 +323,8 @@ export function SourcesView({ loading, sources, onSourcesChange }: SourcesViewPr
             <tbody className={EXCEL_TBODY}>
               {SOURCE_ROWS.map((row, idx) => {
                 const googleVal = form[row.key];
-                const oneDriveVal = form[row.oneDriveKey];
                 const hasGoogle = googleVal.trim().length > 0;
-                const hasOneDrive = oneDriveVal.trim().length > 0;
-                const isActive = hasGoogle || hasOneDrive;
                 const isValidGoogle = hasGoogle && isSafeHttpUrl(googleVal);
-                const isValidOneDrive = hasOneDrive && isSafeHttpUrl(oneDriveVal);
 
                 return (
                   <tr key={row.key} className={EXCEL_TR}>
@@ -384,27 +346,10 @@ export function SourcesView({ loading, sources, onSourcesChange }: SourcesViewPr
                         className="w-full rounded border border-zinc-200 bg-white px-2 py-1 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500"
                       />
                     </td>
-                    <td className={EXCEL_TD}>
-                      <input
-                        type="url"
-                        value={oneDriveVal}
-                        onChange={(e) => updatePrimaryUrl(row.oneDriveKey, e.target.value)}
-                        placeholder={row.oneDrivePlaceholder}
-                        className="w-full rounded border border-zinc-200 bg-white px-2 py-1 text-xs text-zinc-900 focus:border-sky-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500"
-                      />
-                    </td>
                     <td className={`${EXCEL_TD} whitespace-nowrap`}>
                       <StatusBadge
-                        tone={isActive ? 'published' : 'archive'}
-                        label={
-                          hasGoogle && hasOneDrive
-                            ? 'Drive + OneDrive'
-                            : hasOneDrive
-                              ? 'OneDrive'
-                              : hasGoogle
-                                ? 'Drive'
-                                : 'Inactive'
-                        }
+                        tone={hasGoogle ? 'published' : 'archive'}
+                        label={hasGoogle ? 'Active' : 'Inactive'}
                       />
                     </td>
                     <td className={`${EXCEL_TD} text-right whitespace-nowrap`}>
@@ -443,33 +388,6 @@ export function SourcesView({ loading, sources, onSourcesChange }: SourcesViewPr
                             aria-label="Open Google Drive Link"
                             data-tip="Open Google Drive"
                             className="inline-flex h-6 w-6 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:border-indigo-500 dark:hover:text-indigo-300"
-                          >
-                            <ExternalLink className="h-3 w-3" />
-                          </a>
-                        )}
-                        {(hasOneDrive || cachedPrimaryUrls[row.oneDriveKey]) && (
-                          <button
-                            type="button"
-                            onClick={() => handleTogglePrimaryActive(row.oneDriveKey)}
-                            aria-label={hasOneDrive ? 'Disable OneDrive' : 'Enable OneDrive'}
-                            data-tip={hasOneDrive ? 'Disable OneDrive' : 'Enable OneDrive'}
-                            className={`inline-flex h-6 w-6 items-center justify-center rounded border ${
-                              hasOneDrive
-                                ? 'border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100 dark:border-sky-800/70 dark:bg-sky-950/50 dark:text-sky-300'
-                                : 'border-zinc-200 bg-white text-zinc-500 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-700'
-                            }`}
-                          >
-                            <Power className="h-3 w-3" />
-                          </button>
-                        )}
-                        {isValidOneDrive && (
-                          <a
-                            href={oneDriveVal.trim()}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            aria-label="Open OneDrive Link"
-                            data-tip="Open Microsoft OneDrive"
-                            className="inline-flex h-6 w-6 items-center justify-center rounded border border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100 dark:border-sky-800/70 dark:bg-sky-950/50 dark:text-sky-300"
                           >
                             <ExternalLink className="h-3 w-3" />
                           </a>
@@ -513,7 +431,7 @@ export function SourcesView({ loading, sources, onSourcesChange }: SourcesViewPr
                   <th className={EXCEL_TH_INDEX}>#</th>
                   <th className={EXCEL_TH}>Category</th>
                   <th className={EXCEL_TH}>Label</th>
-                  <th className={`${EXCEL_TH} min-w-[260px]`}>Drive / OneDrive / Sheet URL</th>
+                  <th className={`${EXCEL_TH} min-w-[260px]`}>Google Drive / Sheet URL</th>
                   <th className={EXCEL_TH}>Status</th>
                   <th className={`${EXCEL_TH} text-right`}>Actions</th>
                 </tr>
@@ -559,7 +477,7 @@ export function SourcesView({ loading, sources, onSourcesChange }: SourcesViewPr
                           onChange={(e) =>
                             handleUpdateExtraSource(extra.id, { url: e.target.value })
                           }
-                          placeholder="https://drive.google.com/... or https://1drv.ms/..."
+                          placeholder="https://drive.google.com/... or https://docs.google.com/spreadsheets/..."
                           className="w-full rounded border border-zinc-200 bg-white px-2 py-1 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                         />
                       </td>
