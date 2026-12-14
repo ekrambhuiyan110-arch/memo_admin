@@ -139,6 +139,16 @@ function withFirestoreTimeout<T>(promise: Promise<T>, ms: number, label: string)
   });
 }
 
+function stripUndefinedFields<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
+  const clean: Record<string, unknown> = {};
+  Object.entries(obj).forEach(([key, value]) => {
+    if (value !== undefined) {
+      clean[key] = value;
+    }
+  });
+  return clean;
+}
+
 export async function bumpCatalogVersion(adminUid?: string): Promise<number | null> {
   const firestore = requireDb();
   const path = 'appConfig/sources';
@@ -823,6 +833,10 @@ export async function syncDriveFilesToCatalog(
       : {
           driveFileId: file.id,
           storageProvider: 'google',
+          downloadUrl: null,
+          oneDriveShareUrl: null,
+          oneDriveItemId: null,
+          oneDriveDriveId: null,
         };
 
     if (existing) {
@@ -1068,9 +1082,9 @@ export async function syncDriveFilesToCatalog(
           if (op.op === 'delete') {
             batch.delete(ref);
           } else if (op.merge) {
-            batch.set(ref, op.payload ?? {}, { merge: true });
+            batch.set(ref, stripUndefinedFields(op.payload ?? {}), { merge: true });
           } else {
-            batch.set(ref, op.payload ?? {});
+            batch.set(ref, stripUndefinedFields(op.payload ?? {}));
           }
         });
         await batch.commit();
@@ -1326,6 +1340,10 @@ export async function splitCourseFileIntoSheets(
       : {
           driveFileId: cloudKey,
           storageProvider: 'google',
+          downloadUrl: null,
+          oneDriveShareUrl: null,
+          oneDriveItemId: null,
+          oneDriveDriveId: null,
         };
 
     if (existingSheetItem) {
@@ -1342,7 +1360,7 @@ export async function splitCourseFileIntoSheets(
         };
         batch.set(
           doc(firestore, 'contentCatalog', docId),
-          {
+          stripUndefinedFields({
             isDeleted: false,
             isPublished: true,
             splitBySheet: true,
@@ -1350,7 +1368,7 @@ export async function splitCourseFileIntoSheets(
             sheetName: cleanSheet,
             updatedBy: adminActor,
             updatedAt: serverTimestamp(),
-          },
+          }),
           { merge: true }
         );
         nextById.set(docId, restored);
@@ -1379,11 +1397,14 @@ export async function splitCourseFileIntoSheets(
       sortOrder: maxSort,
       updatedBy: adminActor,
     };
-    batch.set(doc(firestore, 'contentCatalog', docId), {
-      ...newItem,
-      ...cloudFieldsForFirestore,
-      updatedAt: serverTimestamp(),
-    });
+    batch.set(
+      doc(firestore, 'contentCatalog', docId),
+      stripUndefinedFields({
+        ...newItem,
+        ...cloudFieldsForFirestore,
+        updatedAt: serverTimestamp(),
+      })
+    );
     nextById.set(docId, newItem);
     createdCount += 1;
   });
@@ -1493,6 +1514,10 @@ export async function mergeCourseSheetsIntoWholeFile(
     : {
         driveFileId: fileKey,
         storageProvider: 'google',
+        downloadUrl: null,
+        oneDriveShareUrl: null,
+        oneDriveItemId: null,
+        oneDriveDriveId: null,
       };
 
   const wholeItem: ContentCatalogItem = existingWhole
@@ -1524,12 +1549,12 @@ export async function mergeCourseSheetsIntoWholeFile(
 
   batch.set(
     doc(firestore, 'contentCatalog', wholeDocId),
-    {
+    stripUndefinedFields({
       ...wholeItem,
       ...cloudFieldsForFirestore,
       sheetName: null,
       updatedAt: serverTimestamp(),
-    },
+    }),
     { merge: true }
   );
   nextById.set(wholeDocId, wholeItem);

@@ -51,6 +51,7 @@ if (isFirebaseConfigured) {
   try {
     db = initializeFirestore(app, {
       experimentalAutoDetectLongPolling: true,
+      ignoreUndefinedProperties: true,
     });
   } catch {
     db = getFirestore(app);
