@@ -72,6 +72,11 @@ import {
   toMillis,
 } from '../utils/firestore';
 import {
+  commitWritesViaRest,
+  getDocViaRest,
+  type RestWriteSpec,
+} from '../utils/firestoreRest';
+import {
   extractDriveFileId,
   inferCategoryFromFilename,
   normalizeCourseKey,
@@ -137,6 +142,59 @@ function withFirestoreTimeout<T>(promise: Promise<T>, ms: number, label: string)
   });
 }
 
+const SDK_WRITE_FAST_TIMEOUT_MS = 4500;
+let preferRestWriteFallback = false;
+
+function isTransientOrTimeoutError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    msg.includes('timed out') ||
+    msg.includes('timeout') ||
+    msg.includes('unavailable') ||
+    msg.includes('deadline-exceeded') ||
+    msg.includes('aborted')
+  );
+}
+
+async function runResilientWrite(
+  label: string,
+  runSdkWrite: () => Promise<void>,
+  restWrites: RestWriteSpec[]
+): Promise<void> {
+  if (!preferRestWriteFallback) {
+    try {
+      await withFirestoreTimeout(runSdkWrite(), SDK_WRITE_FAST_TIMEOUT_MS, label);
+      return;
+    } catch (err) {
+      if (!isTransientOrTimeoutError(err)) {
+        throw err;
+      }
+      preferRestWriteFallback = true;
+    }
+  }
+  await commitWritesViaRest(restWrites, 12000);
+}
+
+async function readDocDataResilient(docPath: string): Promise<Record<string, unknown> | null> {
+  const firestore = requireDb();
+  const segments = docPath.split('/').filter(Boolean);
+  if (!preferRestWriteFallback && segments.length >= 2 && segments.length % 2 === 0) {
+    try {
+      const snap = await withFirestoreTimeout(
+        getDoc(doc(firestore, segments[0], ...segments.slice(1))),
+        4000,
+        'Reading Firestore document'
+      );
+      return snap.exists() ? snap.data() : null;
+    } catch (err) {
+      if (!isTransientOrTimeoutError(err)) {
+        throw err;
+      }
+    }
+  }
+  return await getDocViaRest(docPath, 8000);
+}
+
 function stripUndefinedFields<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
   const clean: Record<string, unknown> = {};
   Object.entries(obj).forEach(([key, value]) => {
@@ -152,30 +210,48 @@ export async function bumpCatalogVersion(adminUid?: string): Promise<number | nu
   const path = 'appConfig/sources';
   const uid = adminUid || getCurrentUser()?.uid || '';
   try {
-    const existingSnap = await getDoc(doc(firestore, 'appConfig', 'sources'));
-    const existingData = existingSnap.exists() ? existingSnap.data() : {};
+    const existingData = (await readDocDataResilient(path)) ?? {};
     const patch: Record<string, unknown> = {
       catalogVersion: increment(1),
       updatedBy: uid,
       updatedAt: serverTimestamp(),
     };
+    const restFields: Record<string, unknown> = {
+      updatedBy: uid,
+    };
 
     if (typeof existingData.coursesDriveUrl !== 'string') {
       patch.coursesDriveUrl = DEFAULT_CONTENT_SOURCES.coursesDriveUrl;
+      restFields.coursesDriveUrl = DEFAULT_CONTENT_SOURCES.coursesDriveUrl;
     }
     if (typeof existingData.questionBankDriveUrl !== 'string') {
       patch.questionBankDriveUrl = DEFAULT_CONTENT_SOURCES.questionBankDriveUrl;
+      restFields.questionBankDriveUrl = DEFAULT_CONTENT_SOURCES.questionBankDriveUrl;
     }
     if (typeof existingData.booksDriveUrl !== 'string') {
       patch.booksDriveUrl = DEFAULT_CONTENT_SOURCES.booksDriveUrl;
+      restFields.booksDriveUrl = DEFAULT_CONTENT_SOURCES.booksDriveUrl;
     }
     if (typeof existingData.apkUploadDriveUrl !== 'string') {
       patch.apkUploadDriveUrl = DEFAULT_CONTENT_SOURCES.apkUploadDriveUrl;
+      restFields.apkUploadDriveUrl = DEFAULT_CONTENT_SOURCES.apkUploadDriveUrl;
     }
 
-    await setDoc(doc(firestore, 'appConfig', 'sources'), patch, { merge: true });
-    const snap = await getDoc(doc(firestore, 'appConfig', 'sources'));
-    const ver = snap.data()?.catalogVersion;
+    await runResilientWrite(
+      'Updating catalog version',
+      () => setDoc(doc(firestore, 'appConfig', 'sources'), patch, { merge: true }),
+      [
+        {
+          docPath: path,
+          fields: restFields,
+          merge: true,
+          serverTimestampFields: ['updatedAt'],
+          incrementFields: [{ fieldPath: 'catalogVersion', by: 1 }],
+        },
+      ]
+    );
+    const updatedData = await readDocDataResilient(path);
+    const ver = updatedData?.catalogVersion;
     return typeof ver === 'number' ? ver : null;
   } catch (error) {
     throw formatFirestoreError(error, OperationType.UPDATE, path, getCurrentUser());
@@ -221,10 +297,22 @@ export async function toggleUserSuspension(user: UserProfile, nextSuspended: boo
   const firestore = requireDb();
   const path = `users/${user.uid}`;
   try {
-    await updateDoc(doc(firestore, 'users', user.uid), {
-      isSuspended: nextSuspended,
-      updatedAt: serverTimestamp(),
-    });
+    await runResilientWrite(
+      'Update user status',
+      () =>
+        updateDoc(doc(firestore, 'users', user.uid), {
+          isSuspended: nextSuspended,
+          updatedAt: serverTimestamp(),
+        }),
+      [
+        {
+          docPath: path,
+          fields: { isSuspended: nextSuspended },
+          merge: true,
+          serverTimestampFields: ['updatedAt'],
+        },
+      ]
+    );
   } catch (error) {
     throw formatFirestoreError(error, OperationType.UPDATE, path, getCurrentUser());
   }
@@ -237,11 +325,24 @@ export async function toggleUserAdminRole(user: UserProfile, makeAdmin: boolean)
   const firestore = requireDb();
   const path = `users/${user.uid}`;
   try {
-    await updateDoc(doc(firestore, 'users', user.uid), {
-      isAdmin: makeAdmin,
-      role: makeAdmin ? 'admin' : 'user',
-      updatedAt: serverTimestamp(),
-    });
+    const role = makeAdmin ? 'admin' : 'user';
+    await runResilientWrite(
+      'Update user role',
+      () =>
+        updateDoc(doc(firestore, 'users', user.uid), {
+          isAdmin: makeAdmin,
+          role,
+          updatedAt: serverTimestamp(),
+        }),
+      [
+        {
+          docPath: path,
+          fields: { isAdmin: makeAdmin, role },
+          merge: true,
+          serverTimestampFields: ['updatedAt'],
+        },
+      ]
+    );
   } catch (error) {
     throw formatFirestoreError(error, OperationType.UPDATE, path, getCurrentUser());
   }
@@ -253,14 +354,27 @@ export async function updateUserGoalAndExam(
   targetExam: string
 ): Promise<void> {
   const clampedGoal = Math.min(500, Math.max(5, Math.round(dailyWordGoal)));
+  const cleanExam = targetExam.trim();
   const firestore = requireDb();
   const path = `users/${uid}`;
   try {
-    await updateDoc(doc(firestore, 'users', uid), {
-      dailyWordGoal: clampedGoal,
-      targetExam: targetExam.trim(),
-      updatedAt: serverTimestamp(),
-    });
+    await runResilientWrite(
+      'Update user goal',
+      () =>
+        updateDoc(doc(firestore, 'users', uid), {
+          dailyWordGoal: clampedGoal,
+          targetExam: cleanExam,
+          updatedAt: serverTimestamp(),
+        }),
+      [
+        {
+          docPath: path,
+          fields: { dailyWordGoal: clampedGoal, targetExam: cleanExam },
+          merge: true,
+          serverTimestampFields: ['updatedAt'],
+        },
+      ]
+    );
   } catch (error) {
     throw formatFirestoreError(error, OperationType.UPDATE, path, getCurrentUser());
   }
@@ -273,7 +387,11 @@ export async function deleteUserRecord(user: UserProfile): Promise<void> {
   const firestore = requireDb();
   const path = `users/${user.uid}`;
   try {
-    await deleteDoc(doc(firestore, 'users', user.uid));
+    await runResilientWrite(
+      'Delete user record',
+      () => deleteDoc(doc(firestore, 'users', user.uid)),
+      [{ docPath: path, deleteDoc: true }]
+    );
   } catch (error) {
     throw formatFirestoreError(error, OperationType.DELETE, path, getCurrentUser());
   }
@@ -455,31 +573,46 @@ export async function saveContentCatalogItem(
     : [];
 
   const path = `contentCatalog/${docId}`;
+  const catalogFields: Record<string, unknown> = {
+    id: docId,
+    type: input.type,
+    title: input.title.trim(),
+    subtitle: input.subtitle.trim(),
+    category: input.category.trim(),
+    sourceUrl: cleanUrl,
+    isPublished: Boolean(input.isPublished),
+    isDeleted: Boolean(input.isDeleted),
+    driveFileId: driveFileId || null,
+    fileName: inferredFileName || null,
+    sheetName: input.sheetName?.trim() || null,
+    courseKey,
+    splitBySheet: Boolean(input.splitBySheet),
+    sortOrder: Number.isFinite(input.sortOrder) ? input.sortOrder : 0,
+    ...(input.type === 'qb' || linkedBookIds.length > 0 || linkedBookTitles.length > 0
+      ? { linkedBookIds, linkedBookTitles }
+      : {}),
+    updatedBy: adminActor,
+  };
   try {
-    await setDoc(
-      doc(firestore, 'contentCatalog', docId),
-      {
-        id: docId,
-        type: input.type,
-        title: input.title.trim(),
-        subtitle: input.subtitle.trim(),
-        category: input.category.trim(),
-        sourceUrl: cleanUrl,
-        isPublished: Boolean(input.isPublished),
-        isDeleted: Boolean(input.isDeleted),
-        driveFileId: driveFileId || null,
-        fileName: inferredFileName || null,
-        sheetName: input.sheetName?.trim() || null,
-        courseKey,
-        splitBySheet: Boolean(input.splitBySheet),
-        sortOrder: Number.isFinite(input.sortOrder) ? input.sortOrder : 0,
-        ...(input.type === 'qb' || linkedBookIds.length > 0 || linkedBookTitles.length > 0
-          ? { linkedBookIds, linkedBookTitles }
-          : {}),
-        updatedBy: adminActor,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
+    await runResilientWrite(
+      'Saving catalog item',
+      () =>
+        setDoc(
+          doc(firestore, 'contentCatalog', docId),
+          {
+            ...catalogFields,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ),
+      [
+        {
+          docPath: path,
+          fields: catalogFields,
+          merge: true,
+          serverTimestampFields: ['updatedAt'],
+        },
+      ]
     );
     const nextVersion = await bumpCatalogVersion(adminUid);
     return { id: docId, nextVersion };
@@ -498,11 +631,23 @@ export async function toggleContentCatalogPublished(
   const docId = sanitizeDocId(itemId);
   const path = `contentCatalog/${docId}`;
   try {
-    await updateDoc(doc(firestore, 'contentCatalog', docId), {
-      isPublished,
-      updatedBy: adminActor,
-      updatedAt: serverTimestamp(),
-    });
+    await runResilientWrite(
+      'Updating publish status',
+      () =>
+        updateDoc(doc(firestore, 'contentCatalog', docId), {
+          isPublished,
+          updatedBy: adminActor,
+          updatedAt: serverTimestamp(),
+        }),
+      [
+        {
+          docPath: path,
+          fields: { isPublished, updatedBy: adminActor },
+          merge: true,
+          serverTimestampFields: ['updatedAt'],
+        },
+      ]
+    );
     return await bumpCatalogVersion(adminUid);
   } catch (error) {
     throw formatFirestoreError(error, OperationType.UPDATE, path, getCurrentUser());
@@ -519,16 +664,27 @@ export async function batchToggleCatalogPublished(
   const firestore = requireDb();
   const path = 'contentCatalog';
   try {
-    const batch = writeBatch(firestore);
-    itemIds.forEach((rawId) => {
-      const docId = sanitizeDocId(rawId);
-      batch.update(doc(firestore, 'contentCatalog', docId), {
-        isPublished,
-        updatedBy: adminActor,
-        updatedAt: serverTimestamp(),
-      });
-    });
-    await batch.commit();
+    await runResilientWrite(
+      'Updating selected items',
+      async () => {
+        const batch = writeBatch(firestore);
+        itemIds.forEach((rawId) => {
+          const docId = sanitizeDocId(rawId);
+          batch.update(doc(firestore, 'contentCatalog', docId), {
+            isPublished,
+            updatedBy: adminActor,
+            updatedAt: serverTimestamp(),
+          });
+        });
+        await batch.commit();
+      },
+      itemIds.map((rawId) => ({
+        docPath: `contentCatalog/${sanitizeDocId(rawId)}`,
+        fields: { isPublished, updatedBy: adminActor },
+        merge: true,
+        serverTimestampFields: ['updatedAt'],
+      }))
+    );
     return await bumpCatalogVersion(adminUid);
   } catch (error) {
     throw formatFirestoreError(error, OperationType.UPDATE, path, getCurrentUser());
@@ -544,17 +700,32 @@ export async function deleteContentCatalogItem(
   const docId = sanitizeDocId(itemId);
   const path = `contentCatalog/${docId}`;
   try {
-    // Soft-delete blocklist so Drive rescans never resurrect deleted items and Android removes them
-    await setDoc(
-      doc(firestore, 'contentCatalog', docId),
-      {
-        isDeleted: true,
-        isPublished: false,
-        deletedAt: serverTimestamp(),
-        updatedBy: adminActor,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
+    await runResilientWrite(
+      'Deleting catalog item',
+      () =>
+        setDoc(
+          doc(firestore, 'contentCatalog', docId),
+          {
+            isDeleted: true,
+            isPublished: false,
+            deletedAt: serverTimestamp(),
+            updatedBy: adminActor,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ),
+      [
+        {
+          docPath: path,
+          fields: {
+            isDeleted: true,
+            isPublished: false,
+            updatedBy: adminActor,
+          },
+          merge: true,
+          serverTimestampFields: ['deletedAt', 'updatedAt'],
+        },
+      ]
     );
     return await bumpCatalogVersion(adminUid);
   } catch (error) {
@@ -571,15 +742,31 @@ export async function restoreContentCatalogItem(
   const docId = sanitizeDocId(itemId);
   const path = `contentCatalog/${docId}`;
   try {
-    await setDoc(
-      doc(firestore, 'contentCatalog', docId),
-      {
-        isDeleted: false,
-        isPublished: true,
-        updatedBy: adminActor,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
+    await runResilientWrite(
+      'Restoring catalog item',
+      () =>
+        setDoc(
+          doc(firestore, 'contentCatalog', docId),
+          {
+            isDeleted: false,
+            isPublished: true,
+            updatedBy: adminActor,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ),
+      [
+        {
+          docPath: path,
+          fields: {
+            isDeleted: false,
+            isPublished: true,
+            updatedBy: adminActor,
+          },
+          merge: true,
+          serverTimestampFields: ['updatedAt'],
+        },
+      ]
     );
     return await bumpCatalogVersion(adminUid);
   } catch (error) {
@@ -595,7 +782,11 @@ export async function permanentlyDeleteContentCatalogItem(
   const docId = sanitizeDocId(itemId);
   const path = `contentCatalog/${docId}`;
   try {
-    await deleteDoc(doc(firestore, 'contentCatalog', docId));
+    await runResilientWrite(
+      'Permanently deleting item',
+      () => deleteDoc(doc(firestore, 'contentCatalog', docId)),
+      [{ docPath: path, deleteDoc: true }]
+    );
     return await bumpCatalogVersion(adminUid);
   } catch (error) {
     throw formatFirestoreError(error, OperationType.DELETE, path, getCurrentUser());
@@ -888,19 +1079,39 @@ export async function syncDriveFilesToCatalog(
     if (addedCount > 0 || updatedUrlCount > 0 || removedCount > 0) {
       const BATCH_LIMIT = 400;
       for (let i = 0; i < pendingWrites.length; i += BATCH_LIMIT) {
-        const batch = writeBatch(firestore);
         const chunk = pendingWrites.slice(i, i + BATCH_LIMIT);
-        chunk.forEach((op) => {
-          const ref = doc(firestore, 'contentCatalog', op.docId);
+        const restSpecs: RestWriteSpec[] = chunk.map((op) => {
+          const docPath = `contentCatalog/${op.docId}`;
           if (op.op === 'delete') {
-            batch.delete(ref);
-          } else if (op.merge) {
-            batch.set(ref, stripUndefinedFields(op.payload ?? {}), { merge: true });
-          } else {
-            batch.set(ref, stripUndefinedFields(op.payload ?? {}));
+            return { docPath, deleteDoc: true };
           }
+          const cleanFields = stripUndefinedFields(op.payload ?? {});
+          delete cleanFields.updatedAt;
+          return {
+            docPath,
+            fields: cleanFields,
+            merge: Boolean(op.merge),
+            serverTimestampFields: ['updatedAt'],
+          };
         });
-        await batch.commit();
+        await runResilientWrite(
+          'Sync Drive files to catalog',
+          async () => {
+            const batch = writeBatch(firestore);
+            chunk.forEach((op) => {
+              const ref = doc(firestore, 'contentCatalog', op.docId);
+              if (op.op === 'delete') {
+                batch.delete(ref);
+              } else if (op.merge) {
+                batch.set(ref, stripUndefinedFields(op.payload ?? {}), { merge: true });
+              } else {
+                batch.set(ref, stripUndefinedFields(op.payload ?? {}));
+              }
+            });
+            await batch.commit();
+          },
+          restSpecs
+        );
       }
       const nextVersion = await bumpCatalogVersion(adminUid);
       return {
@@ -982,13 +1193,22 @@ export async function deduplicateCatalogItems(
     return { mergedItems: existingItems, removedCount: 0, nextVersion: null };
   }
 
-  const batch = writeBatch(firestore);
-  duplicateIds.forEach((docId) => {
-    batch.delete(doc(firestore, 'contentCatalog', docId));
-  });
-
+  const duplicateIdList = Array.from(duplicateIds);
   try {
-    await batch.commit();
+    await runResilientWrite(
+      'Deduplicate catalog items',
+      async () => {
+        const batch = writeBatch(firestore);
+        duplicateIdList.forEach((docId) => {
+          batch.delete(doc(firestore, 'contentCatalog', docId));
+        });
+        await batch.commit();
+      },
+      duplicateIdList.map((docId) => ({
+        docPath: `contentCatalog/${docId}`,
+        deleteDoc: true,
+      }))
+    );
     const nextVersion = await bumpCatalogVersion(adminUid);
     return {
       mergedItems: existingItems.filter((item) => !duplicateIds.has(item.id)),
@@ -1025,13 +1245,22 @@ export async function removeBrokenFolderCatalogItems(
     return { mergedItems: existingItems, removedCount: 0, nextVersion: null };
   }
 
-  const batch = writeBatch(firestore);
-  brokenIds.forEach((docId) => {
-    batch.delete(doc(firestore, 'contentCatalog', docId));
-  });
-
+  const brokenIdList = Array.from(brokenIds);
   try {
-    await batch.commit();
+    await runResilientWrite(
+      'Remove broken catalog items',
+      async () => {
+        const batch = writeBatch(firestore);
+        brokenIdList.forEach((docId) => {
+          batch.delete(doc(firestore, 'contentCatalog', docId));
+        });
+        await batch.commit();
+      },
+      brokenIdList.map((docId) => ({
+        docPath: `contentCatalog/${docId}`,
+        deleteDoc: true,
+      }))
+    );
     const nextVersion = await bumpCatalogVersion(adminUid);
     return {
       mergedItems: existingItems.filter((item) => !brokenIds.has(item.id)),
@@ -1068,7 +1297,7 @@ export async function splitCourseFileIntoSheets(
     throw new Error('No sheets were found inside this workbook.');
   }
 
-  const batch = writeBatch(firestore);
+  const splitOps: Array<{ docId: string; data: Record<string, unknown>; merge: boolean }> = [];
   const nextById = new Map<string, ContentCatalogItem>(
     existingItems.map((item) => [item.id, item])
   );
@@ -1083,17 +1312,16 @@ export async function splitCourseFileIntoSheets(
       (it.id === sourceItem.id || it.driveFileId === driveFileId) &&
       !it.sheetName
     ) {
-      batch.set(
-        doc(firestore, 'contentCatalog', it.id),
-        {
+      splitOps.push({
+        docId: it.id,
+        data: {
           isDeleted: true,
           isPublished: false,
           splitBySheet: true,
           updatedBy: adminActor,
-          updatedAt: serverTimestamp(),
         },
-        { merge: true }
-      );
+        merge: true,
+      });
       nextById.set(it.id, {
         ...it,
         isDeleted: true,
@@ -1129,19 +1357,18 @@ export async function splitCourseFileIntoSheets(
           sheetName: cleanSheet,
           updatedBy: adminActor,
         };
-        batch.set(
-          doc(firestore, 'contentCatalog', docId),
-          {
+        splitOps.push({
+          docId,
+          data: {
             isDeleted: false,
             isPublished: true,
             splitBySheet: true,
             driveFileId,
             sheetName: cleanSheet,
             updatedBy: adminActor,
-            updatedAt: serverTimestamp(),
           },
-          { merge: true }
-        );
+          merge: true,
+        });
         nextById.set(docId, restored);
         createdCount += 1;
       }
@@ -1168,19 +1395,40 @@ export async function splitCourseFileIntoSheets(
       sortOrder: maxSort,
       updatedBy: adminActor,
     };
-    batch.set(
-      doc(firestore, 'contentCatalog', docId),
-      stripUndefinedFields({
-        ...newItem,
-        updatedAt: serverTimestamp(),
-      })
-    );
+    splitOps.push({
+      docId,
+      data: stripUndefinedFields({ ...newItem }),
+      merge: false,
+    });
     nextById.set(docId, newItem);
     createdCount += 1;
   });
 
   try {
-    await batch.commit();
+    if (splitOps.length > 0) {
+      await runResilientWrite(
+        'Split course sheets',
+        async () => {
+          const batch = writeBatch(firestore);
+          splitOps.forEach((op) => {
+            const ref = doc(firestore, 'contentCatalog', op.docId);
+            const payload = { ...op.data, updatedAt: serverTimestamp() };
+            if (op.merge) {
+              batch.set(ref, payload, { merge: true });
+            } else {
+              batch.set(ref, payload);
+            }
+          });
+          await batch.commit();
+        },
+        splitOps.map((op) => ({
+          docPath: `contentCatalog/${op.docId}`,
+          fields: op.data,
+          merge: op.merge,
+          serverTimestampFields: ['updatedAt'],
+        }))
+      );
+    }
     const nextVersion = await bumpCatalogVersion(adminUid);
     return {
       mergedItems: Array.from(nextById.values()).sort(
@@ -1204,7 +1452,6 @@ export async function mergeCourseSheetsIntoWholeFile(
   nextVersion: number | null;
 }> {
   const firestore = requireDb();
-  const batch = writeBatch(firestore);
   const nextById = new Map<string, ContentCatalogItem>(
     existingItems.map((item) => [item.id, item])
   );
@@ -1217,20 +1464,20 @@ export async function mergeCourseSheetsIntoWholeFile(
     return { mergedItems: existingItems, nextVersion: null };
   }
 
+  const mergeOps: Array<{ docId: string; data: Record<string, unknown> }> = [];
+
   // Soft-delete per-sheet rows
   related.forEach((it) => {
     if (it.sheetName) {
-      batch.set(
-        doc(firestore, 'contentCatalog', it.id),
-        {
+      mergeOps.push({
+        docId: it.id,
+        data: {
           isDeleted: true,
           isPublished: false,
           splitBySheet: false,
           updatedBy: adminActor,
-          updatedAt: serverTimestamp(),
         },
-        { merge: true }
-      );
+      });
       nextById.set(it.id, {
         ...it,
         isDeleted: true,
@@ -1274,19 +1521,36 @@ export async function mergeCourseSheetsIntoWholeFile(
         updatedBy: adminActor,
       };
 
-  batch.set(
-    doc(firestore, 'contentCatalog', wholeDocId),
-    stripUndefinedFields({
+  mergeOps.push({
+    docId: wholeDocId,
+    data: stripUndefinedFields({
       ...wholeItem,
       sheetName: null,
-      updatedAt: serverTimestamp(),
     }),
-    { merge: true }
-  );
+  });
   nextById.set(wholeDocId, wholeItem);
 
   try {
-    await batch.commit();
+    await runResilientWrite(
+      'Merge course sheets',
+      async () => {
+        const batch = writeBatch(firestore);
+        mergeOps.forEach((op) => {
+          batch.set(
+            doc(firestore, 'contentCatalog', op.docId),
+            { ...op.data, updatedAt: serverTimestamp() },
+            { merge: true }
+          );
+        });
+        await batch.commit();
+      },
+      mergeOps.map((op) => ({
+        docPath: `contentCatalog/${op.docId}`,
+        fields: op.data,
+        merge: true,
+        serverTimestampFields: ['updatedAt'],
+      }))
+    );
     const nextVersion = await bumpCatalogVersion(adminUid);
     return {
       mergedItems: Array.from(nextById.values()).sort(
@@ -1316,7 +1580,7 @@ export async function seedFallbackCatalogItems(
   const existingOfType = existingItems.filter((i) => i.type === type);
   const existingTitles = new Set(existingOfType.map((i) => i.title.trim().toLowerCase()));
 
-  const batch = writeBatch(firestore);
+  const seedOps: Array<{ docId: string; data: Record<string, unknown> }> = [];
   let seededCount = 0;
   let sortCursor = existingOfType.reduce((max, i) => Math.max(max, i.sortOrder), 0);
   const nextById = new Map<string, ContentCatalogItem>(
@@ -1341,9 +1605,9 @@ export async function seedFallbackCatalogItems(
       sortOrder: sortCursor,
       updatedBy: adminActor,
     };
-    batch.set(doc(firestore, 'contentCatalog', docId), {
-      ...item,
-      updatedAt: serverTimestamp(),
+    seedOps.push({
+      docId,
+      data: stripUndefinedFields({ ...item }),
     });
     nextById.set(docId, item);
     seededCount += 1;
@@ -1351,7 +1615,25 @@ export async function seedFallbackCatalogItems(
 
   try {
     if (seededCount > 0) {
-      await batch.commit();
+      await runResilientWrite(
+        'Seed catalog items',
+        async () => {
+          const batch = writeBatch(firestore);
+          seedOps.forEach((op) => {
+            batch.set(doc(firestore, 'contentCatalog', op.docId), {
+              ...op.data,
+              updatedAt: serverTimestamp(),
+            });
+          });
+          await batch.commit();
+        },
+        seedOps.map((op) => ({
+          docPath: `contentCatalog/${op.docId}`,
+          fields: op.data,
+          merge: false,
+          serverTimestampFields: ['updatedAt'],
+        }))
+      );
       const nextVersion = await bumpCatalogVersion(adminUid);
       return {
         mergedItems: Array.from(nextById.values()).sort(
@@ -1447,33 +1729,48 @@ export async function saveExamCourse(
     : [];
   const resolvedTheme = resolveCourseTheme(input.theme);
   const path = `examCourseCatalog/${docId}`;
+  const courseFields: Record<string, unknown> = {
+    courseId: docId,
+    title: input.title.trim(),
+    subtitle: input.subtitle.trim(),
+    description: input.description.trim(),
+    sourceUrl: cleanUrl,
+    driveFileId: driveFileId || null,
+    fileName: input.fileName?.trim() || null,
+    isPublished: Boolean(input.isPublished),
+    defaultEnrolled: Boolean(input.defaultEnrolled),
+    ...(typeof input.examCount === 'number' && Number.isFinite(input.examCount)
+      ? { examCount: Math.max(0, Math.round(input.examCount)) }
+      : {}),
+    linkedBookIds,
+    linkedBookTitles,
+    theme: {
+      accent: resolvedTheme.accent,
+      tint: resolvedTheme.tint,
+    },
+    sortOrder: Number.isFinite(input.sortOrder) ? input.sortOrder : 0,
+    updatedBy: adminEmail,
+  };
   try {
-    await setDoc(
-      doc(firestore, 'examCourseCatalog', docId),
-      {
-        courseId: docId,
-        title: input.title.trim(),
-        subtitle: input.subtitle.trim(),
-        description: input.description.trim(),
-        sourceUrl: cleanUrl,
-        driveFileId: driveFileId || null,
-        fileName: input.fileName?.trim() || null,
-        isPublished: Boolean(input.isPublished),
-        defaultEnrolled: Boolean(input.defaultEnrolled),
-        ...(typeof input.examCount === 'number' && Number.isFinite(input.examCount)
-          ? { examCount: Math.max(0, Math.round(input.examCount)) }
-          : {}),
-        linkedBookIds,
-        linkedBookTitles,
-        theme: {
-          accent: resolvedTheme.accent,
-          tint: resolvedTheme.tint,
+    await runResilientWrite(
+      'Saving exam course',
+      () =>
+        setDoc(
+          doc(firestore, 'examCourseCatalog', docId),
+          {
+            ...courseFields,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ),
+      [
+        {
+          docPath: path,
+          fields: courseFields,
+          merge: true,
+          serverTimestampFields: ['updatedAt'],
         },
-        sortOrder: Number.isFinite(input.sortOrder) ? input.sortOrder : 0,
-        updatedBy: adminEmail,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
+      ]
     );
     const nextVersion = await bumpCatalogVersion(adminUid);
     return { courseId: docId, nextVersion };
@@ -1495,31 +1792,38 @@ export async function updateExamCourseTheme(
   }
   const theme = buildCourseTheme(accentHex);
   const path = `examCourseCatalog/${docId}`;
+  const themeFields: Record<string, unknown> = {
+    courseId: docId,
+    theme: {
+      accent: theme.accent,
+      tint: theme.tint,
+    },
+    updatedBy: adminEmail,
+  };
   try {
-    await withFirestoreTimeout(
-      setDoc(
-        doc(firestore, 'examCourseCatalog', docId),
-        {
-          courseId: docId,
-          theme: {
-            accent: theme.accent,
-            tint: theme.tint,
+    await runResilientWrite(
+      'Saving course theme',
+      () =>
+        setDoc(
+          doc(firestore, 'examCourseCatalog', docId),
+          {
+            ...themeFields,
+            updatedAt: serverTimestamp(),
           },
-          updatedBy: adminEmail,
-          updatedAt: serverTimestamp(),
+          { merge: true }
+        ),
+      [
+        {
+          docPath: path,
+          fields: themeFields,
+          merge: true,
+          serverTimestampFields: ['updatedAt'],
         },
-        { merge: true }
-      ),
-      15000,
-      'Saving course theme'
+      ]
     );
     let nextVersion: number | null = null;
     try {
-      nextVersion = await withFirestoreTimeout(
-        bumpCatalogVersion(adminUid),
-        8000,
-        'Catalog version update'
-      );
+      nextVersion = await bumpCatalogVersion(adminUid);
     } catch {
       nextVersion = null;
     }
@@ -1541,35 +1845,54 @@ export async function initializeDefaultExamCourseThemes(
   const firestore = requireDb();
   const path = 'examCourseCatalog';
   try {
-    for (let i = 0; i < missing.length; i += 400) {
-      const chunk = missing.slice(i, i + 400);
-      const batch = writeBatch(firestore);
-      chunk.forEach((c) => {
-        const docId = sanitizeDocId(c.courseId);
-        if (!docId) return;
-        batch.set(
-          doc(firestore, 'examCourseCatalog', docId),
-          {
-            courseId: docId,
-            theme: {
-              accent: DEFAULT_COURSE_THEME.accent,
-              tint: DEFAULT_COURSE_THEME.tint,
-            },
-            updatedBy: adminEmail,
-            updatedAt: serverTimestamp(),
+    const restWrites: RestWriteSpec[] = missing
+      .map((c) => sanitizeDocId(c.courseId))
+      .filter(Boolean)
+      .map((docId) => ({
+        docPath: `examCourseCatalog/${docId}`,
+        fields: {
+          courseId: docId,
+          theme: {
+            accent: DEFAULT_COURSE_THEME.accent,
+            tint: DEFAULT_COURSE_THEME.tint,
           },
-          { merge: true }
-        );
-      });
-      await withFirestoreTimeout(batch.commit(), 15000, 'Initializing default themes');
-    }
+          updatedBy: adminEmail,
+        },
+        merge: true,
+        serverTimestampFields: ['updatedAt'],
+      }));
+
+    await runResilientWrite(
+      'Initializing default themes',
+      async () => {
+        for (let i = 0; i < missing.length; i += 400) {
+          const chunk = missing.slice(i, i + 400);
+          const batch = writeBatch(firestore);
+          chunk.forEach((c) => {
+            const docId = sanitizeDocId(c.courseId);
+            if (!docId) return;
+            batch.set(
+              doc(firestore, 'examCourseCatalog', docId),
+              {
+                courseId: docId,
+                theme: {
+                  accent: DEFAULT_COURSE_THEME.accent,
+                  tint: DEFAULT_COURSE_THEME.tint,
+                },
+                updatedBy: adminEmail,
+                updatedAt: serverTimestamp(),
+              },
+              { merge: true }
+            );
+          });
+          await batch.commit();
+        }
+      },
+      restWrites
+    );
     let nextVersion: number | null = null;
     try {
-      nextVersion = await withFirestoreTimeout(
-        bumpCatalogVersion(adminUid),
-        8000,
-        'Catalog version update'
-      );
+      nextVersion = await bumpCatalogVersion(adminUid);
     } catch {
       nextVersion = null;
     }
@@ -1589,11 +1912,23 @@ export async function toggleCoursePublished(
   const docId = sanitizeDocId(courseId);
   const path = `examCourseCatalog/${docId}`;
   try {
-    await updateDoc(doc(firestore, 'examCourseCatalog', docId), {
-      isPublished,
-      updatedBy: adminEmail,
-      updatedAt: serverTimestamp(),
-    });
+    await runResilientWrite(
+      'Updating course status',
+      () =>
+        updateDoc(doc(firestore, 'examCourseCatalog', docId), {
+          isPublished,
+          updatedBy: adminEmail,
+          updatedAt: serverTimestamp(),
+        }),
+      [
+        {
+          docPath: path,
+          fields: { isPublished, updatedBy: adminEmail },
+          merge: true,
+          serverTimestampFields: ['updatedAt'],
+        },
+      ]
+    );
     return await bumpCatalogVersion(adminUid);
   } catch (error) {
     throw formatFirestoreError(error, OperationType.UPDATE, path, getCurrentUser());
@@ -1610,11 +1945,23 @@ export async function toggleCourseDefaultEnrolled(
   const docId = sanitizeDocId(courseId);
   const path = `examCourseCatalog/${docId}`;
   try {
-    await updateDoc(doc(firestore, 'examCourseCatalog', docId), {
-      defaultEnrolled,
-      updatedBy: adminEmail,
-      updatedAt: serverTimestamp(),
-    });
+    await runResilientWrite(
+      'Updating auto-enroll setting',
+      () =>
+        updateDoc(doc(firestore, 'examCourseCatalog', docId), {
+          defaultEnrolled,
+          updatedBy: adminEmail,
+          updatedAt: serverTimestamp(),
+        }),
+      [
+        {
+          docPath: path,
+          fields: { defaultEnrolled, updatedBy: adminEmail },
+          merge: true,
+          serverTimestampFields: ['updatedAt'],
+        },
+      ]
+    );
     return await bumpCatalogVersion(adminUid);
   } catch (error) {
     throw formatFirestoreError(error, OperationType.UPDATE, path, getCurrentUser());
@@ -1626,7 +1973,11 @@ export async function deleteExamCourse(courseId: string, adminUid: string): Prom
   const docId = sanitizeDocId(courseId);
   const path = `examCourseCatalog/${docId}`;
   try {
-    await deleteDoc(doc(firestore, 'examCourseCatalog', docId));
+    await runResilientWrite(
+      'Deleting exam course',
+      () => deleteDoc(doc(firestore, 'examCourseCatalog', docId)),
+      [{ docPath: path, deleteDoc: true }]
+    );
     return await bumpCatalogVersion(adminUid);
   } catch (error) {
     throw formatFirestoreError(error, OperationType.DELETE, path, getCurrentUser());
@@ -1737,53 +2088,68 @@ export async function saveExamControl(
   const cleanRunningDate = normalizeIsoDate(input.runningDate || input.examDate);
   const computedStatus = resolveExamStatusByDate(input.status, cleanRunningDate);
   const path = `examControls/${docId}`;
+  const payloadFields: Record<string, unknown> = {
+    examId: docId,
+    courseId: sanitizedCourseId || sanitizedCourseIds[0] || '',
+    courseIds: sanitizedCourseIds,
+    title: input.title.trim(),
+    subject: cleanSubject,
+    subgroup: cleanSubject,
+    serialNumber: Number.isFinite(input.serialNumber) ? input.serialNumber : 1,
+    status: computedStatus,
+    runningDate: cleanRunningDate,
+    examDate: cleanRunningDate,
+    startTime: input.startTime.trim(),
+    endTime: input.endTime.trim(),
+    durationMinutes:
+      typeof input.durationMinutes === 'number' && Number.isFinite(input.durationMinutes)
+        ? input.durationMinutes
+        : 30,
+    duration:
+      typeof input.durationMinutes === 'number' && Number.isFinite(input.durationMinutes)
+        ? input.durationMinutes
+        : 30,
+    marksPerQuestion:
+      typeof input.marksPerQuestion === 'number' && Number.isFinite(input.marksPerQuestion)
+        ? input.marksPerQuestion
+        : 1,
+    negativeMark:
+      typeof input.negativeMark === 'number' && Number.isFinite(input.negativeMark)
+        ? input.negativeMark
+        : 0,
+    sheetName: input.sheetName?.trim() || null,
+    questionCount:
+      typeof input.questionCount === 'number' && Number.isFinite(input.questionCount)
+        ? input.questionCount
+        : null,
+    ...(input.sourceUrl?.trim() ? { sourceUrl: input.sourceUrl.trim() } : {}),
+    ...(input.driveFileId?.trim() ? { driveFileId: input.driveFileId.trim() } : {}),
+    ...(input.fileName?.trim() ? { fileName: input.fileName.trim() } : {}),
+    syllabus: input.syllabus.trim(),
+    instruction: (input.instruction ?? '').trim(),
+    isPublished: Boolean(input.isPublished),
+    updatedBy: adminEmail,
+  };
   try {
-    await setDoc(
-      doc(firestore, 'examControls', docId),
-      {
-        examId: docId,
-        courseId: sanitizedCourseId || sanitizedCourseIds[0] || '',
-        courseIds: sanitizedCourseIds,
-        title: input.title.trim(),
-        subject: cleanSubject,
-        subgroup: cleanSubject,
-        serialNumber: Number.isFinite(input.serialNumber) ? input.serialNumber : 1,
-        status: computedStatus,
-        runningDate: cleanRunningDate,
-        examDate: cleanRunningDate,
-        startTime: input.startTime.trim(),
-        endTime: input.endTime.trim(),
-        durationMinutes:
-          typeof input.durationMinutes === 'number' && Number.isFinite(input.durationMinutes)
-            ? input.durationMinutes
-            : 30,
-        duration:
-          typeof input.durationMinutes === 'number' && Number.isFinite(input.durationMinutes)
-            ? input.durationMinutes
-            : 30,
-        marksPerQuestion:
-          typeof input.marksPerQuestion === 'number' && Number.isFinite(input.marksPerQuestion)
-            ? input.marksPerQuestion
-            : 1,
-        negativeMark:
-          typeof input.negativeMark === 'number' && Number.isFinite(input.negativeMark)
-            ? input.negativeMark
-            : 0,
-        sheetName: input.sheetName?.trim() || null,
-        questionCount:
-          typeof input.questionCount === 'number' && Number.isFinite(input.questionCount)
-            ? input.questionCount
-            : null,
-        ...(input.sourceUrl?.trim() ? { sourceUrl: input.sourceUrl.trim() } : {}),
-        ...(input.driveFileId?.trim() ? { driveFileId: input.driveFileId.trim() } : {}),
-        ...(input.fileName?.trim() ? { fileName: input.fileName.trim() } : {}),
-        syllabus: input.syllabus.trim(),
-        instruction: (input.instruction ?? '').trim(),
-        isPublished: Boolean(input.isPublished),
-        updatedBy: adminEmail,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
+    await runResilientWrite(
+      'Save exam',
+      () =>
+        setDoc(
+          doc(firestore, 'examControls', docId),
+          {
+            ...payloadFields,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ),
+      [
+        {
+          docPath: path,
+          fields: payloadFields,
+          merge: true,
+          serverTimestampFields: ['updatedAt'],
+        },
+      ]
     );
     const nextVersion = await bumpCatalogVersion(adminUid);
     return { examId: docId, status: computedStatus, runningDate: cleanRunningDate, nextVersion };
@@ -1802,11 +2168,23 @@ export async function updateExamStatus(
   const docId = sanitizeDocId(examId);
   const path = `examControls/${docId}`;
   try {
-    await updateDoc(doc(firestore, 'examControls', docId), {
-      status,
-      updatedBy: adminEmail,
-      updatedAt: serverTimestamp(),
-    });
+    await runResilientWrite(
+      'Update exam status',
+      () =>
+        updateDoc(doc(firestore, 'examControls', docId), {
+          status,
+          updatedBy: adminEmail,
+          updatedAt: serverTimestamp(),
+        }),
+      [
+        {
+          docPath: path,
+          fields: { status, updatedBy: adminEmail },
+          merge: true,
+          serverTimestampFields: ['updatedAt'],
+        },
+      ]
+    );
     return await bumpCatalogVersion(adminUid);
   } catch (error) {
     throw formatFirestoreError(error, OperationType.UPDATE, path, getCurrentUser());
@@ -1824,21 +2202,40 @@ export async function syncDailyExamStatuses(
     return { updatedCount: 0, nextVersion: null };
   }
 
-  const batch = writeBatch(firestore);
-  stale.forEach((ex) => {
+  const updates = stale.map((ex) => {
     const docId = sanitizeDocId(ex.examId);
     const cleanRunningDate = normalizeIsoDate(ex.runningDate || ex.examDate);
-    batch.update(doc(firestore, 'examControls', docId), {
-      status: ex.status,
-      runningDate: cleanRunningDate,
-      examDate: cleanRunningDate,
-      updatedBy: adminEmail,
-      updatedAt: serverTimestamp(),
-    });
+    return {
+      docId,
+      fields: {
+        status: ex.status,
+        runningDate: cleanRunningDate,
+        examDate: cleanRunningDate,
+        updatedBy: adminEmail,
+      },
+    };
   });
 
   try {
-    await batch.commit();
+    await runResilientWrite(
+      'Sync daily exam statuses',
+      async () => {
+        const batch = writeBatch(firestore);
+        updates.forEach((u) => {
+          batch.update(doc(firestore, 'examControls', u.docId), {
+            ...u.fields,
+            updatedAt: serverTimestamp(),
+          });
+        });
+        await batch.commit();
+      },
+      updates.map((u) => ({
+        docPath: `examControls/${u.docId}`,
+        fields: u.fields,
+        merge: true,
+        serverTimestampFields: ['updatedAt'],
+      }))
+    );
     const nextVersion = await bumpCatalogVersion(adminUid);
     return { updatedCount: stale.length, nextVersion };
   } catch (error) {
@@ -1856,11 +2253,23 @@ export async function toggleExamControlPublished(
   const docId = sanitizeDocId(examId);
   const path = `examControls/${docId}`;
   try {
-    await updateDoc(doc(firestore, 'examControls', docId), {
-      isPublished,
-      updatedBy: adminEmail,
-      updatedAt: serverTimestamp(),
-    });
+    await runResilientWrite(
+      'Toggle exam visibility',
+      () =>
+        updateDoc(doc(firestore, 'examControls', docId), {
+          isPublished,
+          updatedBy: adminEmail,
+          updatedAt: serverTimestamp(),
+        }),
+      [
+        {
+          docPath: path,
+          fields: { isPublished, updatedBy: adminEmail },
+          merge: true,
+          serverTimestampFields: ['updatedAt'],
+        },
+      ]
+    );
     return await bumpCatalogVersion(adminUid);
   } catch (error) {
     throw formatFirestoreError(error, OperationType.UPDATE, path, getCurrentUser());
@@ -1872,7 +2281,11 @@ export async function deleteExamControl(examId: string, adminUid: string): Promi
   const docId = sanitizeDocId(examId);
   const path = `examControls/${docId}`;
   try {
-    await deleteDoc(doc(firestore, 'examControls', docId));
+    await runResilientWrite(
+      'Delete exam',
+      () => deleteDoc(doc(firestore, 'examControls', docId)),
+      [{ docPath: path, deleteDoc: true }]
+    );
     return await bumpCatalogVersion(adminUid);
   } catch (error) {
     throw formatFirestoreError(error, OperationType.DELETE, path, getCurrentUser());
@@ -1929,20 +2342,33 @@ export async function syncExamCourseCounts(
   const staleCourses = courses.filter((c) => c.examCount !== (activeCounts.get(c.courseId) ?? 0));
   if (staleCourses.length === 0) return courses;
 
-  const batch = writeBatch(firestore);
-  staleCourses.forEach((c) => {
-    const nextCount = activeCounts.get(c.courseId) ?? 0;
-    batch.set(
-      doc(firestore, 'examCourseCatalog', sanitizeDocId(c.courseId)),
-      {
-        examCount: nextCount,
-        updatedBy: adminEmail,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  });
-  await batch.commit();
+  const updates = staleCourses.map((c) => ({
+    docId: sanitizeDocId(c.courseId),
+    fields: {
+      examCount: activeCounts.get(c.courseId) ?? 0,
+      updatedBy: adminEmail,
+    },
+  }));
+  await runResilientWrite(
+    'Sync exam course counts',
+    async () => {
+      const batch = writeBatch(firestore);
+      updates.forEach((u) => {
+        batch.set(
+          doc(firestore, 'examCourseCatalog', u.docId),
+          { ...u.fields, updatedAt: serverTimestamp() },
+          { merge: true }
+        );
+      });
+      await batch.commit();
+    },
+    updates.map((u) => ({
+      docPath: `examCourseCatalog/${u.docId}`,
+      fields: u.fields,
+      merge: true,
+      serverTimestampFields: ['updatedAt'],
+    }))
+  );
 
   return courses.map((c) => ({
     ...c,
@@ -1961,7 +2387,8 @@ export async function importParsedExamWorkbook(
   const path = 'examCourseCatalog & examControls';
   try {
     const writes: Array<{
-      ref: ReturnType<typeof doc>;
+      col: 'examCourseCatalog' | 'examControls';
+      docId: string;
       data: Record<string, unknown>;
     }> = [];
 
@@ -1991,7 +2418,8 @@ export async function importParsedExamWorkbook(
           : '');
       const computedCount = examCountsByCourse?.get(cid) ?? fallbackCounts.get(cid);
       writes.push({
-        ref: doc(firestore, 'examCourseCatalog', cid),
+        col: 'examCourseCatalog',
+        docId: cid,
         data: {
           courseId: cid,
           title: course.title.trim(),
@@ -2013,7 +2441,6 @@ export async function importParsedExamWorkbook(
             : {}),
           sortOrder: Number.isFinite(course.sortOrder) ? course.sortOrder : 1,
           updatedBy: adminEmail,
-          updatedAt: serverTimestamp(),
         },
       });
     });
@@ -2034,7 +2461,8 @@ export async function importParsedExamWorkbook(
       const cleanRunningDate = normalizeIsoDate(exam.runningDate || exam.examDate);
       const computedStatus = resolveExamStatusByDate(exam.status, cleanRunningDate);
       writes.push({
-        ref: doc(firestore, 'examControls', eid),
+        col: 'examControls',
+        docId: eid,
         data: {
           examId: eid,
           courseId: cid || courseIds[0] || '',
@@ -2076,7 +2504,6 @@ export async function importParsedExamWorkbook(
           instruction: (exam.instruction ?? '').trim(),
           isPublished: Boolean(exam.isPublished),
           updatedBy: adminEmail,
-          updatedAt: serverTimestamp(),
         },
       });
     });
@@ -2084,11 +2511,26 @@ export async function importParsedExamWorkbook(
     const BATCH_LIMIT = 400;
     for (let i = 0; i < writes.length; i += BATCH_LIMIT) {
       const chunk = writes.slice(i, i + BATCH_LIMIT);
-      const batch = writeBatch(firestore);
-      chunk.forEach(({ ref, data }) => {
-        batch.set(ref, data, { merge: true });
-      });
-      await batch.commit();
+      await runResilientWrite(
+        'Import exam workbook',
+        async () => {
+          const batch = writeBatch(firestore);
+          chunk.forEach(({ col, docId, data }) => {
+            batch.set(
+              doc(firestore, col, docId),
+              { ...data, updatedAt: serverTimestamp() },
+              { merge: true }
+            );
+          });
+          await batch.commit();
+        },
+        chunk.map(({ col, docId, data }) => ({
+          docPath: `${col}/${docId}`,
+          fields: data,
+          merge: true,
+          serverTimestampFields: ['updatedAt'],
+        }))
+      );
     }
 
     return await bumpCatalogVersion(adminUid);
@@ -2140,7 +2582,11 @@ export async function deleteExamLeaderboardEntry(examId: string, userId: string)
   const docId = sanitizeDocId(examId);
   const path = `examLeaderboards/${docId}/entries/${userId}`;
   try {
-    await deleteDoc(doc(firestore, 'examLeaderboards', docId, 'entries', userId));
+    await runResilientWrite(
+      'Delete exam leaderboard entry',
+      () => deleteDoc(doc(firestore, 'examLeaderboards', docId, 'entries', userId)),
+      [{ docPath: path, deleteDoc: true }]
+    );
   } catch (error) {
     throw formatFirestoreError(error, OperationType.DELETE, path, getCurrentUser());
   }
@@ -2188,7 +2634,11 @@ export async function deleteCourseLeaderboardEntry(
   const docId = sanitizeDocId(courseId);
   const path = `examCourseLeaderboards/${docId}/entries/${userId}`;
   try {
-    await deleteDoc(doc(firestore, 'examCourseLeaderboards', docId, 'entries', userId));
+    await runResilientWrite(
+      'Delete course leaderboard entry',
+      () => deleteDoc(doc(firestore, 'examCourseLeaderboards', docId, 'entries', userId)),
+      [{ docPath: path, deleteDoc: true }]
+    );
   } catch (error) {
     throw formatFirestoreError(error, OperationType.DELETE, path, getCurrentUser());
   }
@@ -2356,25 +2806,42 @@ export async function saveContentSources(
       isActive: Boolean(item.isActive),
     }));
 
-    await setDoc(
-      doc(firestore, 'appConfig', 'sources'),
-      {
-        coursesDriveUrl: sources.coursesDriveUrl.trim(),
-        questionBankDriveUrl: sources.questionBankDriveUrl.trim(),
-        booksDriveUrl: sources.booksDriveUrl.trim(),
-        apkUploadDriveUrl: sources.apkUploadDriveUrl.trim(),
-        articlesSourceUrl: sources.articlesSourceUrl.trim(),
-        examsSourceUrl: sources.examsSourceUrl.trim(),
-        extraSources: cleanExtras,
-        catalogVersion: increment(1),
-        updatedBy: adminUid,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
+    const baseFields = {
+      coursesDriveUrl: sources.coursesDriveUrl.trim(),
+      questionBankDriveUrl: sources.questionBankDriveUrl.trim(),
+      booksDriveUrl: sources.booksDriveUrl.trim(),
+      apkUploadDriveUrl: sources.apkUploadDriveUrl.trim(),
+      articlesSourceUrl: sources.articlesSourceUrl.trim(),
+      examsSourceUrl: sources.examsSourceUrl.trim(),
+      extraSources: cleanExtras,
+      updatedBy: adminUid,
+    };
+
+    await runResilientWrite(
+      'Save Drive sources',
+      () =>
+        setDoc(
+          doc(firestore, 'appConfig', 'sources'),
+          {
+            ...baseFields,
+            catalogVersion: increment(1),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ),
+      [
+        {
+          docPath: path,
+          fields: baseFields,
+          merge: true,
+          incrementFields: [{ fieldPath: 'catalogVersion', by: 1 }],
+          serverTimestampFields: ['updatedAt'],
+        },
+      ]
     );
 
-    const updatedSnap = await getDoc(doc(firestore, 'appConfig', 'sources'));
-    const nextVer = updatedSnap.data()?.catalogVersion;
+    const updatedData = await readDocDataResilient(path);
+    const nextVer = updatedData?.catalogVersion;
     const finalVersion = typeof nextVer === 'number' ? nextVer : sources.catalogVersion + 1;
     writeCachedContentSources({
       ...sources,
@@ -2395,8 +2862,7 @@ export async function initializeDefaultSources(
   const firestore = requireDb();
   const path = 'appConfig/sources';
   try {
-    const existingSnap = await getDoc(doc(firestore, 'appConfig', 'sources'));
-    const existingData = existingSnap.exists() ? existingSnap.data() : {};
+    const existingData = (await readDocDataResilient(path)) ?? {};
     const hasVersion = typeof existingData?.catalogVersion === 'number';
 
     const pickPreservedOrDefault = (current: unknown, fallback: string): string => {
@@ -2406,39 +2872,57 @@ export async function initializeDefaultSources(
 
     const existingExtras = forceReset ? [] : normalizeExtraSources(existingData?.extraSources);
 
-    await setDoc(
-      doc(firestore, 'appConfig', 'sources'),
-      {
-        coursesDriveUrl: pickPreservedOrDefault(
-          existingData?.coursesDriveUrl,
-          DEFAULT_CONTENT_SOURCES.coursesDriveUrl
+    const baseFields: Record<string, unknown> = {
+      coursesDriveUrl: pickPreservedOrDefault(
+        existingData?.coursesDriveUrl,
+        DEFAULT_CONTENT_SOURCES.coursesDriveUrl
+      ),
+      questionBankDriveUrl: pickPreservedOrDefault(
+        existingData?.questionBankDriveUrl,
+        DEFAULT_CONTENT_SOURCES.questionBankDriveUrl
+      ),
+      booksDriveUrl: pickPreservedOrDefault(
+        existingData?.booksDriveUrl,
+        DEFAULT_CONTENT_SOURCES.booksDriveUrl
+      ),
+      apkUploadDriveUrl: pickPreservedOrDefault(
+        existingData?.apkUploadDriveUrl,
+        DEFAULT_CONTENT_SOURCES.apkUploadDriveUrl
+      ),
+      articlesSourceUrl: pickPreservedOrDefault(
+        existingData?.articlesSourceUrl,
+        DEFAULT_CONTENT_SOURCES.articlesSourceUrl
+      ),
+      examsSourceUrl: pickPreservedOrDefault(
+        existingData?.examsSourceUrl,
+        DEFAULT_CONTENT_SOURCES.examsSourceUrl
+      ),
+      extraSources: existingExtras,
+      updatedBy: adminUid,
+      ...(hasVersion ? {} : { catalogVersion: 1 }),
+    };
+
+    await runResilientWrite(
+      'Initialize Drive sources',
+      () =>
+        setDoc(
+          doc(firestore, 'appConfig', 'sources'),
+          {
+            ...baseFields,
+            catalogVersion: hasVersion ? increment(1) : 1,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
         ),
-        questionBankDriveUrl: pickPreservedOrDefault(
-          existingData?.questionBankDriveUrl,
-          DEFAULT_CONTENT_SOURCES.questionBankDriveUrl
-        ),
-        booksDriveUrl: pickPreservedOrDefault(
-          existingData?.booksDriveUrl,
-          DEFAULT_CONTENT_SOURCES.booksDriveUrl
-        ),
-        apkUploadDriveUrl: pickPreservedOrDefault(
-          existingData?.apkUploadDriveUrl,
-          DEFAULT_CONTENT_SOURCES.apkUploadDriveUrl
-        ),
-        articlesSourceUrl: pickPreservedOrDefault(
-          existingData?.articlesSourceUrl,
-          DEFAULT_CONTENT_SOURCES.articlesSourceUrl
-        ),
-        examsSourceUrl: pickPreservedOrDefault(
-          existingData?.examsSourceUrl,
-          DEFAULT_CONTENT_SOURCES.examsSourceUrl
-        ),
-        extraSources: existingExtras,
-        catalogVersion: hasVersion ? increment(1) : 1,
-        updatedBy: adminUid,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
+      [
+        {
+          docPath: path,
+          fields: baseFields,
+          merge: true,
+          ...(hasVersion ? { incrementFields: [{ fieldPath: 'catalogVersion', by: 1 }] } : {}),
+          serverTimestampFields: ['updatedAt'],
+        },
+      ]
     );
     return await fetchContentSources();
   } catch (error) {
@@ -2489,18 +2973,33 @@ export async function saveGlobalConfig(
   const firestore = requireDb();
   const path = 'appConfig/global';
   const clampedGoal = Math.min(500, Math.max(5, Math.round(config.defaultDailyWordGoal)));
+  const fields = {
+    defaultDailyWordGoal: clampedGoal,
+    defaultFlipAnimation: Boolean(config.defaultFlipAnimation),
+    defaultHaptic: Boolean(config.defaultHaptic),
+    maintenanceNotice: config.maintenanceNotice.trim(),
+    updatedBy: adminEmail,
+  };
   try {
-    await setDoc(
-      doc(firestore, 'appConfig', 'global'),
-      {
-        defaultDailyWordGoal: clampedGoal,
-        defaultFlipAnimation: Boolean(config.defaultFlipAnimation),
-        defaultHaptic: Boolean(config.defaultHaptic),
-        maintenanceNotice: config.maintenanceNotice.trim(),
-        updatedBy: adminEmail,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
+    await runResilientWrite(
+      'Save global config',
+      () =>
+        setDoc(
+          doc(firestore, 'appConfig', 'global'),
+          {
+            ...fields,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ),
+      [
+        {
+          docPath: path,
+          fields,
+          merge: true,
+          serverTimestampFields: ['updatedAt'],
+        },
+      ]
     );
   } catch (error) {
     throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());
@@ -2514,14 +3013,26 @@ export async function triggerForceCatalogRefresh(
   const firestore = requireDb();
   const path = 'appConfig/global';
   try {
-    await setDoc(
-      doc(firestore, 'appConfig', 'global'),
-      {
-        forceCatalogRefreshAt: serverTimestamp(),
-        updatedBy: adminEmail,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
+    await runResilientWrite(
+      'Force catalog refresh',
+      () =>
+        setDoc(
+          doc(firestore, 'appConfig', 'global'),
+          {
+            forceCatalogRefreshAt: serverTimestamp(),
+            updatedBy: adminEmail,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ),
+      [
+        {
+          docPath: path,
+          fields: { updatedBy: adminEmail },
+          merge: true,
+          serverTimestampFields: ['forceCatalogRefreshAt', 'updatedAt'],
+        },
+      ]
     );
     return await bumpCatalogVersion(adminUid);
   } catch (error) {
@@ -2535,15 +3046,30 @@ export async function saveMaintenanceNoticeOnly(
 ): Promise<void> {
   const firestore = requireDb();
   const path = 'appConfig/global';
+  const fields = {
+    maintenanceNotice: maintenanceNotice.trim(),
+    updatedBy: adminEmail,
+  };
   try {
-    await setDoc(
-      doc(firestore, 'appConfig', 'global'),
-      {
-        maintenanceNotice: maintenanceNotice.trim(),
-        updatedBy: adminEmail,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
+    await runResilientWrite(
+      'Save maintenance notice',
+      () =>
+        setDoc(
+          doc(firestore, 'appConfig', 'global'),
+          {
+            ...fields,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ),
+      [
+        {
+          docPath: path,
+          fields,
+          merge: true,
+          serverTimestampFields: ['updatedAt'],
+        },
+      ]
     );
   } catch (error) {
     throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());
@@ -3232,40 +3758,47 @@ export async function savePackageItem(
   };
 
   const path = `packages/${docId}`;
+  const packagePayload: Record<string, unknown> = {
+    id: saved.id,
+    bannerMode: saved.bannerMode,
+    title: saved.title,
+    subtitle: saved.subtitle,
+    badgeText: saved.badgeText,
+    features: saved.features,
+    includeCourses: saved.includeCourses,
+    includeQb: saved.includeQb,
+    includeExams: saved.includeExams,
+    includeBooks: saved.includeBooks,
+    includeArticles: saved.includeArticles,
+    includedCourseIds: saved.includedCourseIds,
+    includedQbIds: saved.includedQbIds,
+    includedExamCourseIds: saved.includedExamCourseIds,
+    includedExamIds: saved.includedExamIds,
+    bundleItems: saved.bundleItems,
+    priceText: saved.priceText,
+    originalPriceText: saved.originalPriceText,
+    accentColorHex: saved.accentColorHex,
+    ctaLabel: saved.ctaLabel,
+    description: saved.description,
+    imageUrl: saved.imageUrl,
+    targetRoute: saved.targetRoute,
+    actionUrl: saved.actionUrl,
+    displayOrder: saved.displayOrder,
+    isActive: saved.isActive,
+    updatedAt: saved.updatedAt,
+    updatedBy: adminActor,
+  };
   try {
-    await setDoc(
-      doc(firestore, 'packages', docId),
-      {
-        id: saved.id,
-        bannerMode: saved.bannerMode,
-        title: saved.title,
-        subtitle: saved.subtitle,
-        badgeText: saved.badgeText,
-        features: saved.features,
-        includeCourses: saved.includeCourses,
-        includeQb: saved.includeQb,
-        includeExams: saved.includeExams,
-        includeBooks: saved.includeBooks,
-        includeArticles: saved.includeArticles,
-        includedCourseIds: saved.includedCourseIds,
-        includedQbIds: saved.includedQbIds,
-        includedExamCourseIds: saved.includedExamCourseIds,
-        includedExamIds: saved.includedExamIds,
-        bundleItems: saved.bundleItems,
-        priceText: saved.priceText,
-        originalPriceText: saved.originalPriceText,
-        accentColorHex: saved.accentColorHex,
-        ctaLabel: saved.ctaLabel,
-        description: saved.description,
-        imageUrl: saved.imageUrl,
-        targetRoute: saved.targetRoute,
-        actionUrl: saved.actionUrl,
-        displayOrder: saved.displayOrder,
-        isActive: saved.isActive,
-        updatedAt: saved.updatedAt,
-        updatedBy: adminActor,
-      },
-      { merge: true }
+    await runResilientWrite(
+      'Save package',
+      () => setDoc(doc(firestore, 'packages', docId), packagePayload, { merge: true }),
+      [
+        {
+          docPath: path,
+          fields: packagePayload,
+          merge: true,
+        },
+      ]
     );
     return saved;
   } catch (error) {
@@ -3283,11 +3816,22 @@ export async function togglePackageActive(
   const path = `packages/${docId}`;
   const nowMs = Date.now();
   try {
-    await updateDoc(doc(firestore, 'packages', docId), {
-      isActive,
-      updatedAt: nowMs,
-      updatedBy: adminActor,
-    });
+    await runResilientWrite(
+      'Toggle package status',
+      () =>
+        updateDoc(doc(firestore, 'packages', docId), {
+          isActive,
+          updatedAt: nowMs,
+          updatedBy: adminActor,
+        }),
+      [
+        {
+          docPath: path,
+          fields: { isActive, updatedAt: nowMs, updatedBy: adminActor },
+          merge: true,
+        },
+      ]
+    );
     return nowMs;
   } catch (error) {
     throw formatFirestoreError(error, OperationType.UPDATE, path, getCurrentUser());
@@ -3305,11 +3849,22 @@ export async function updatePackageDisplayOrder(
   const nowMs = Date.now();
   const safeOrder = Number.isFinite(displayOrder) && displayOrder > 0 ? Math.round(displayOrder) : 1;
   try {
-    await updateDoc(doc(firestore, 'packages', docId), {
-      displayOrder: safeOrder,
-      updatedAt: nowMs,
-      updatedBy: adminActor,
-    });
+    await runResilientWrite(
+      'Update package order',
+      () =>
+        updateDoc(doc(firestore, 'packages', docId), {
+          displayOrder: safeOrder,
+          updatedAt: nowMs,
+          updatedBy: adminActor,
+        }),
+      [
+        {
+          docPath: path,
+          fields: { displayOrder: safeOrder, updatedAt: nowMs, updatedBy: adminActor },
+          merge: true,
+        },
+      ]
+    );
     return nowMs;
   } catch (error) {
     throw formatFirestoreError(error, OperationType.UPDATE, path, getCurrentUser());
@@ -3321,7 +3876,11 @@ export async function deletePackageItem(packageId: string): Promise<void> {
   const docId = sanitizeDocId(packageId);
   const path = `packages/${docId}`;
   try {
-    await deleteDoc(doc(firestore, 'packages', docId));
+    await runResilientWrite(
+      'Delete package',
+      () => deleteDoc(doc(firestore, 'packages', docId)),
+      [{ docPath: path, deleteDoc: true }]
+    );
   } catch (error) {
     throw formatFirestoreError(error, OperationType.DELETE, path, getCurrentUser());
   }
@@ -3425,19 +3984,35 @@ export async function savePaymentConfig(
     updatedAt: Date.now(),
   };
 
+  const paymentFields = {
+    paymentMethods: payload.paymentMethods,
+    primaryNumber: payload.primaryNumber,
+    qrCodeImageUrl: payload.qrCodeImageUrl,
+    memorizerBackupFolderUrl: payload.memorizerBackupFolderUrl,
+    paymentInstructions: payload.paymentInstructions,
+    updatedBy: adminActor,
+  };
+
   try {
-    await setDoc(
-      doc(firestore, 'appConfig', 'payment'),
-      {
-        paymentMethods: payload.paymentMethods,
-        primaryNumber: payload.primaryNumber,
-        qrCodeImageUrl: payload.qrCodeImageUrl,
-        memorizerBackupFolderUrl: payload.memorizerBackupFolderUrl,
-        paymentInstructions: payload.paymentInstructions,
-        updatedBy: adminActor,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
+    await runResilientWrite(
+      'Save payment config',
+      () =>
+        setDoc(
+          doc(firestore, 'appConfig', 'payment'),
+          {
+            ...paymentFields,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ),
+      [
+        {
+          docPath: path,
+          fields: paymentFields,
+          merge: true,
+          serverTimestampFields: ['updatedAt'],
+        },
+      ]
     );
     return payload;
   } catch (error) {
@@ -3881,8 +4456,42 @@ export async function submitPendingPackageEnrollment(
     updatedAt: serverTimestamp(),
   };
 
+  const restFields: Record<string, unknown> = {
+    id: docRef.id,
+    packageId: payload.packageId,
+    packageTitle: payload.packageTitle,
+    priceText: payload.priceText,
+    userEmail: payload.userEmail,
+    userEmailLower: payload.userEmailLower,
+    userId: payload.userId,
+    userName: payload.userName,
+    transactionId: payload.transactionId,
+    normalizedTransactionId: payload.normalizedTransactionId,
+    paymentMethod: payload.paymentMethod,
+    ...(input.senderPhone?.trim() ? { senderPhone: input.senderPhone.trim() } : {}),
+    includedCourseIds: unlocks.includedCourseIds,
+    includedQbIds: unlocks.includedQbIds,
+    includedExamCourseIds: unlocks.includedExamCourseIds,
+    includedExamIds: unlocks.includedExamIds,
+    bundleItems: unlocks.bundleItems,
+    status: 'pending',
+    isActive: true,
+    enrolledAt: nowMs,
+  };
+
   try {
-    await setDoc(docRef, payload);
+    await runResilientWrite(
+      'Submit package enrollment',
+      () => setDoc(docRef, payload),
+      [
+        {
+          docPath: path,
+          fields: restFields,
+          merge: false,
+          serverTimestampFields: ['createdAt', 'updatedAt'],
+        },
+      ]
+    );
   } catch (error) {
     throw formatFirestoreError(error, OperationType.WRITE, path, currentUser);
   }
@@ -3941,16 +4550,22 @@ async function syncUserSubcollectionsForGrant(params: {
   const nowMs = enrollmentRecord.enrolledAt || Date.now();
   const bundleByKey = new Map(unlocks.bundleItems.map((b) => [`${b.type}:${b.id}`, b]));
 
-  const batch = writeBatch(firestore);
+  const grantWrites: Array<{
+    docPath: string;
+    sdkPathSegments: [string, ...string[]];
+    fields: Record<string, unknown>;
+    serverTimestampFields?: string[];
+  }> = [];
 
   unlocks.includedCourseIds.forEach((courseId) => {
     const safeId = sanitizeDocId(courseId);
     if (!safeId) return;
     const itemMeta = bundleByKey.get(`course:${courseId}`);
     const resolvedTitle = itemMeta?.title || courseId;
-    batch.set(
-      doc(firestore, 'users', uid, 'courses', safeId),
-      {
+    grantWrites.push({
+      docPath: `users/${uid}/courses/${safeId}`,
+      sdkPathSegments: ['users', uid, 'courses', safeId],
+      fields: {
         id: safeId,
         courseId: safeId,
         title: resolvedTitle,
@@ -3962,10 +4577,9 @@ async function syncUserSubcollectionsForGrant(params: {
         transactionId: enrollmentRecord.normalizedTransactionId,
         createdAt: nowMs,
         enrolledAt: nowMs,
-        updatedAt: serverTimestamp(),
       },
-      { merge: true }
-    );
+      serverTimestampFields: ['updatedAt'],
+    });
   });
 
   const examCourseMetaMap = new Map<string, { title: string }>();
@@ -3986,9 +4600,10 @@ async function syncUserSubcollectionsForGrant(params: {
   examCourseMetaMap.forEach((meta, ecId) => {
     const safeEcId = sanitizeDocId(ecId);
     if (!safeEcId) return;
-    batch.set(
-      doc(firestore, 'users', uid, 'examEnrollments', safeEcId),
-      {
+    grantWrites.push({
+      docPath: `users/${uid}/examEnrollments/${safeEcId}`,
+      sdkPathSegments: ['users', uid, 'examEnrollments', safeEcId],
+      fields: {
         id: safeEcId,
         courseId: safeEcId,
         title: meta.title,
@@ -3996,10 +4611,9 @@ async function syncUserSubcollectionsForGrant(params: {
         enrolledViaPackageId: pkg.id,
         transactionId: enrollmentRecord.normalizedTransactionId,
         enrolledAt: nowMs,
-        updatedAt: serverTimestamp(),
       },
-      { merge: true }
-    );
+      serverTimestampFields: ['updatedAt'],
+    });
   });
 
   const existingUserEnrollments = await fetchUserEnrolledPackages(uid, userEmailLower).catch(() => []);
@@ -4077,26 +4691,45 @@ async function syncUserSubcollectionsForGrant(params: {
     updatedAt: nowMs,
   };
 
-  batch.set(
-    doc(firestore, 'users', uid, 'sync', 'packageEntitlements'),
-    summaryPayload,
-    { merge: true }
-  );
-  batch.set(
-    doc(firestore, 'users', uid, 'packageEntitlements', 'summary'),
-    summaryPayload,
-    { merge: true }
-  );
-  batch.set(
-    doc(firestore, 'users', uid, 'enrolledPackages', sanitizeDocId(pkg.id)),
+  grantWrites.push(
     {
-      ...enrollmentRecord,
-      updatedAt: serverTimestamp(),
+      docPath: `users/${uid}/sync/packageEntitlements`,
+      sdkPathSegments: ['users', uid, 'sync', 'packageEntitlements'],
+      fields: summaryPayload,
     },
-    { merge: true }
+    {
+      docPath: `users/${uid}/packageEntitlements/summary`,
+      sdkPathSegments: ['users', uid, 'packageEntitlements', 'summary'],
+      fields: summaryPayload,
+    },
+    {
+      docPath: `users/${uid}/enrolledPackages/${sanitizeDocId(pkg.id)}`,
+      sdkPathSegments: ['users', uid, 'enrolledPackages', sanitizeDocId(pkg.id)],
+      fields: { ...enrollmentRecord },
+      serverTimestampFields: ['updatedAt'],
+    }
   );
 
-  await batch.commit();
+  await runResilientWrite(
+    'Sync user package entitlements',
+    async () => {
+      const batch = writeBatch(firestore);
+      grantWrites.forEach((gw) => {
+        const [col, ...rest] = gw.sdkPathSegments;
+        const payload = gw.serverTimestampFields
+          ? { ...gw.fields, updatedAt: serverTimestamp() }
+          : gw.fields;
+        batch.set(doc(firestore, col, ...rest), payload, { merge: true });
+      });
+      await batch.commit();
+    },
+    grantWrites.map((gw) => ({
+      docPath: gw.docPath,
+      fields: gw.fields,
+      merge: true,
+      serverTimestampFields: gw.serverTimestampFields,
+    }))
+  );
 }
 
 export async function approveOrGrantPackageEnrollment(
@@ -4157,106 +4790,121 @@ export async function approveOrGrantPackageEnrollment(
 
   // 1. Update/Create packageEnrollments/{docId}
   const enrollRef = doc(firestore, 'packageEnrollments', enrollmentId);
-  await setDoc(
-    enrollRef,
-    {
-      id: enrollmentId,
-      packageId: enrollmentRecord.packageId,
-      packageTitle: enrollmentRecord.packageTitle,
-      priceText: enrollmentRecord.priceText,
-      userId: resolvedUid,
-      userEmail: trimmedEmail,
-      userEmailLower,
-      userName,
-      transactionId: trxRaw,
-      normalizedTransactionId: normalizedTrx,
-      paymentMethod: enrollmentRecord.paymentMethod,
-      ...(enrollmentRecord.senderPhone ? { senderPhone: enrollmentRecord.senderPhone } : {}),
-      ...(enrollmentRecord.note ? { note: enrollmentRecord.note } : {}),
-      includedCourseIds: unlocks.includedCourseIds,
-      includedQbIds: unlocks.includedQbIds,
-      includedExamCourseIds: unlocks.includedExamCourseIds,
-      includedExamIds: unlocks.includedExamIds,
-      bundleItems: unlocks.bundleItems,
-      unlockedCourseIds: unlocks.unlockedCourseIds,
-      unlockedCourseKeys: unlocks.unlockedCourseKeys,
-      unlockedCourseDriveFileIds: unlocks.unlockedCourseDriveFileIds,
-      unlockedQbIds: unlocks.unlockedQbIds,
-      unlockedQbDriveFileIds: unlocks.unlockedQbDriveFileIds,
-      unlockedExamCourseIds: unlocks.unlockedExamCourseIds,
-      unlockedExamIds: unlocks.unlockedExamIds,
-      status: 'approved',
-      isActive: true,
-      approvedBy: input.adminEmail,
-      approvedAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-      ...(input.existingEnrollmentId ? {} : { enrolledAt: nowMs, createdAt: serverTimestamp() }),
-    },
-    { merge: true }
+  const enrollBaseFields: Record<string, unknown> = {
+    id: enrollmentId,
+    packageId: enrollmentRecord.packageId,
+    packageTitle: enrollmentRecord.packageTitle,
+    priceText: enrollmentRecord.priceText,
+    userId: resolvedUid,
+    userEmail: trimmedEmail,
+    userEmailLower,
+    userName,
+    transactionId: trxRaw,
+    normalizedTransactionId: normalizedTrx,
+    paymentMethod: enrollmentRecord.paymentMethod,
+    ...(enrollmentRecord.senderPhone ? { senderPhone: enrollmentRecord.senderPhone } : {}),
+    ...(enrollmentRecord.note ? { note: enrollmentRecord.note } : {}),
+    includedCourseIds: unlocks.includedCourseIds,
+    includedQbIds: unlocks.includedQbIds,
+    includedExamCourseIds: unlocks.includedExamCourseIds,
+    includedExamIds: unlocks.includedExamIds,
+    bundleItems: unlocks.bundleItems,
+    unlockedCourseIds: unlocks.unlockedCourseIds,
+    unlockedCourseKeys: unlocks.unlockedCourseKeys,
+    unlockedCourseDriveFileIds: unlocks.unlockedCourseDriveFileIds,
+    unlockedQbIds: unlocks.unlockedQbIds,
+    unlockedQbDriveFileIds: unlocks.unlockedQbDriveFileIds,
+    unlockedExamCourseIds: unlocks.unlockedExamCourseIds,
+    unlockedExamIds: unlocks.unlockedExamIds,
+    status: 'approved',
+    isActive: true,
+    approvedBy: input.adminEmail,
+    ...(input.existingEnrollmentId ? {} : { enrolledAt: nowMs }),
+  };
+
+  await runResilientWrite(
+    'Approve package enrollment',
+    () =>
+      setDoc(
+        enrollRef,
+        {
+          ...enrollBaseFields,
+          approvedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          ...(input.existingEnrollmentId ? {} : { createdAt: serverTimestamp() }),
+        },
+        { merge: true }
+      ),
+    [
+      {
+        docPath: `packageEnrollments/${enrollmentId}`,
+        fields: enrollBaseFields,
+        merge: true,
+        serverTimestampFields: [
+          'approvedAt',
+          'updatedAt',
+          ...(input.existingEnrollmentId ? [] : ['createdAt']),
+        ],
+      },
+    ]
   );
 
   // 2. Upsert emailEntitlements/{userEmailLower} using set(..., { merge: true }) & safe arrayUnion
   const entRef = doc(firestore, 'emailEntitlements', userEmailLower);
-  const existingEntSnap = await getDoc(entRef);
-  const entExists = existingEntSnap.exists();
+  const existingEntData = await readDocDataResilient(`emailEntitlements/${userEmailLower}`);
+  const entExists = existingEntData !== null;
 
-  const entPayload: Record<string, unknown> = {
+  const entBaseFields: Record<string, unknown> = {
     userEmail: trimmedEmail,
     userEmailLower,
     status: 'approved',
     isActive: true,
-    activePackageIds: arrayUnion(input.pkg.id),
     lastVerifiedPackageId: input.pkg.id,
     lastVerifiedTransactionId: normalizedTrx,
     approvedBy: input.adminEmail,
-    approvedAt: serverTimestamp(),
     updatedBy: input.adminEmail,
+  };
+  const entPayload: Record<string, unknown> = {
+    ...entBaseFields,
+    activePackageIds: arrayUnion(input.pkg.id),
+    approvedAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+  const restArrayUnions: Array<{ fieldPath: string; elements: unknown[] }> = [
+    { fieldPath: 'activePackageIds', elements: [input.pkg.id] },
+  ];
 
-  if (unlocks.unlockedCourseIds.length > 0) {
-    entPayload.unlockedCourseIds = arrayUnion(...unlocks.unlockedCourseIds);
-  } else if (!entExists) {
-    entPayload.unlockedCourseIds = [];
-  }
+  const applyUnlockUnion = (fieldPath: string, values: string[]) => {
+    if (values.length > 0) {
+      entPayload[fieldPath] = arrayUnion(...values);
+      restArrayUnions.push({ fieldPath, elements: values });
+    } else if (!entExists) {
+      entPayload[fieldPath] = [];
+      entBaseFields[fieldPath] = [];
+    }
+  };
 
-  if (unlocks.unlockedCourseKeys.length > 0) {
-    entPayload.unlockedCourseKeys = arrayUnion(...unlocks.unlockedCourseKeys);
-  } else if (!entExists) {
-    entPayload.unlockedCourseKeys = [];
-  }
+  applyUnlockUnion('unlockedCourseIds', unlocks.unlockedCourseIds);
+  applyUnlockUnion('unlockedCourseKeys', unlocks.unlockedCourseKeys);
+  applyUnlockUnion('unlockedCourseDriveFileIds', unlocks.unlockedCourseDriveFileIds);
+  applyUnlockUnion('unlockedQbIds', unlocks.unlockedQbIds);
+  applyUnlockUnion('unlockedQbDriveFileIds', unlocks.unlockedQbDriveFileIds);
+  applyUnlockUnion('unlockedExamCourseIds', unlocks.unlockedExamCourseIds);
+  applyUnlockUnion('unlockedExamIds', unlocks.unlockedExamIds);
 
-  if (unlocks.unlockedCourseDriveFileIds.length > 0) {
-    entPayload.unlockedCourseDriveFileIds = arrayUnion(...unlocks.unlockedCourseDriveFileIds);
-  } else if (!entExists) {
-    entPayload.unlockedCourseDriveFileIds = [];
-  }
-
-  if (unlocks.unlockedQbIds.length > 0) {
-    entPayload.unlockedQbIds = arrayUnion(...unlocks.unlockedQbIds);
-  } else if (!entExists) {
-    entPayload.unlockedQbIds = [];
-  }
-
-  if (unlocks.unlockedQbDriveFileIds.length > 0) {
-    entPayload.unlockedQbDriveFileIds = arrayUnion(...unlocks.unlockedQbDriveFileIds);
-  } else if (!entExists) {
-    entPayload.unlockedQbDriveFileIds = [];
-  }
-
-  if (unlocks.unlockedExamCourseIds.length > 0) {
-    entPayload.unlockedExamCourseIds = arrayUnion(...unlocks.unlockedExamCourseIds);
-  } else if (!entExists) {
-    entPayload.unlockedExamCourseIds = [];
-  }
-
-  if (unlocks.unlockedExamIds.length > 0) {
-    entPayload.unlockedExamIds = arrayUnion(...unlocks.unlockedExamIds);
-  } else if (!entExists) {
-    entPayload.unlockedExamIds = [];
-  }
-
-  await setDoc(entRef, entPayload, { merge: true });
+  await runResilientWrite(
+    'Update email entitlements',
+    () => setDoc(entRef, entPayload, { merge: true }),
+    [
+      {
+        docPath: `emailEntitlements/${userEmailLower}`,
+        fields: entBaseFields,
+        merge: true,
+        serverTimestampFields: ['approvedAt', 'updatedAt'],
+        arrayUnionFields: restArrayUnions,
+      },
+    ]
+  );
 
   // 3. Also sync users/{uid}/sync/packageEntitlements & subcollections when UID is known
   if (resolvedUid) {
@@ -4280,15 +4928,30 @@ export async function rejectPackageEnrollmentAdmin(
 ): Promise<void> {
   const firestore = requireDb();
   const path = `packageEnrollments/${record.id}`;
+  const rejectFields: Record<string, unknown> = {
+    status: 'rejected',
+    isActive: false,
+    ...(note?.trim() ? { note: note.trim() } : {}),
+    rejectedBy: adminEmail,
+  };
   try {
-    await updateDoc(doc(firestore, 'packageEnrollments', record.id), {
-      status: 'rejected',
-      isActive: false,
-      ...(note?.trim() ? { note: note.trim() } : {}),
-      rejectedBy: adminEmail,
-      rejectedAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    await runResilientWrite(
+      'Reject package enrollment',
+      () =>
+        updateDoc(doc(firestore, 'packageEnrollments', record.id), {
+          ...rejectFields,
+          rejectedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      [
+        {
+          docPath: path,
+          fields: rejectFields,
+          merge: true,
+          serverTimestampFields: ['rejectedAt', 'updatedAt'],
+        },
+      ]
+    );
   } catch (error) {
     throw formatFirestoreError(error, OperationType.UPDATE, path, getCurrentUser());
   }
@@ -4364,11 +5027,12 @@ async function persistPackageEntitlements(params: {
   // Ensure transactionClaims/{normalizedTransactionId} exists if server REST call couldn't create it
   if (!firestoreClaimPersisted) {
     try {
-      const claimRef = doc(firestore, 'transactionClaims', sanitizeDocId(normalizedTransactionId));
-      const existingClaim = await getDoc(claimRef);
-      if (!existingClaim.exists()) {
-        await setDoc(claimRef, {
-          normalizedTransactionId: sanitizeDocId(normalizedTransactionId),
+      const claimId = sanitizeDocId(normalizedTransactionId);
+      const claimRef = doc(firestore, 'transactionClaims', claimId);
+      const existingClaimData = await readDocDataResilient(`transactionClaims/${claimId}`);
+      if (existingClaimData === null) {
+        const claimFields = {
+          normalizedTransactionId: claimId,
           transactionId,
           claimedByUid: uid,
           claimedByEmail: userEmail,
@@ -4377,7 +5041,12 @@ async function persistPackageEntitlements(params: {
           paymentMethod,
           ...(typeof matchedAmount === 'number' ? { matchedAmount } : {}),
           claimedAt: enrolledAt,
-        });
+        };
+        await runResilientWrite(
+          'Create transaction claim',
+          () => setDoc(claimRef, claimFields),
+          [{ docPath: `transactionClaims/${claimId}`, fields: claimFields, merge: false }]
+        );
       }
     } catch {
       // Non-fatal fallback; users/{uid}/sync/packageEntitlements & users/{uid}/courses still persist
@@ -4395,14 +5064,30 @@ async function persistPackageEntitlements(params: {
 
   // Also persist packageEnrollments for Free package instant tracking (best-effort)
   try {
-    await setDoc(
-      doc(firestore, 'packageEnrollments', sanitizeDocId(`${uid}_${pkg.id}`)),
-      {
-        ...enrollmentRecord,
-        status: 'pending', // Note: non-admin client rule allows status: 'pending' create; admin sync uses Free rules
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
+    const enrollDocId = sanitizeDocId(`${uid}_${pkg.id}`);
+    const enrollFields = {
+      ...enrollmentRecord,
+      status: 'pending', // Note: non-admin client rule allows status: 'pending' create; admin sync uses Free rules
+    };
+    await runResilientWrite(
+      'Save enrollment record',
+      () =>
+        setDoc(
+          doc(firestore, 'packageEnrollments', enrollDocId),
+          {
+            ...enrollFields,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ),
+      [
+        {
+          docPath: `packageEnrollments/${enrollDocId}`,
+          fields: enrollFields,
+          merge: true,
+          serverTimestampFields: ['updatedAt'],
+        },
+      ]
     );
   } catch {
     // Non-fatal if client doesn't have admin update rights on existing doc
@@ -4563,24 +5248,49 @@ export async function revokePackageEnrollmentAdmin(record: PackageEnrollmentReco
     ).catch(() => null);
   }
 
+  const revokeRestWrites: RestWriteSpec[] = [
+    {
+      docPath: `packageEnrollments/${record.id}`,
+      fields: { status: 'revoked', isActive: false },
+      merge: true,
+      serverTimestampFields: ['updatedAt'],
+    },
+  ];
   const ops: Promise<unknown>[] = [
-    updateDoc(doc(firestore, 'packageEnrollments', record.id), {
-      status: 'revoked',
-      isActive: false,
-      updatedAt: serverTimestamp(),
-    }),
+    runResilientWrite(
+      'Revoke package enrollment',
+      () =>
+        updateDoc(doc(firestore, 'packageEnrollments', record.id), {
+          status: 'revoked',
+          isActive: false,
+          updatedAt: serverTimestamp(),
+        }),
+      [revokeRestWrites[0]]
+    ),
   ];
 
   if (record.normalizedTransactionId || record.transactionId) {
     const claimDocId = sanitizeDocId(record.normalizedTransactionId || record.transactionId);
     if (claimDocId) {
-      ops.push(deleteDoc(doc(firestore, 'transactionClaims', claimDocId)));
+      ops.push(
+        runResilientWrite(
+          'Delete transaction claim',
+          () => deleteDoc(doc(firestore, 'transactionClaims', claimDocId)),
+          [{ docPath: `transactionClaims/${claimDocId}`, deleteDoc: true }]
+        )
+      );
     }
   }
 
   if (record.userId && record.packageId) {
+    const pkgDocId = sanitizeDocId(record.packageId);
     ops.push(
-      deleteDoc(doc(firestore, 'users', record.userId, 'enrolledPackages', sanitizeDocId(record.packageId)))
+      runResilientWrite(
+        'Remove user enrolled package',
+        () =>
+          deleteDoc(doc(firestore, 'users', record.userId, 'enrolledPackages', pkgDocId)),
+        [{ docPath: `users/${record.userId}/enrolledPackages/${pkgDocId}`, deleteDoc: true }]
+      )
     );
   }
 
@@ -4619,24 +5329,37 @@ export async function revokePackageEnrollmentAdmin(record: PackageEnrollmentReco
         new Set(remaining.flatMap((e) => e.unlockedExamIds ?? e.includedExamIds))
       );
 
-      await setDoc(
-        doc(firestore, 'emailEntitlements', emailLower),
-        {
-          userEmailLower: emailLower,
-          status: remaining.length > 0 ? 'approved' : 'revoked',
-          isActive: remaining.length > 0,
-          activePackageIds,
-          unlockedCourseIds,
-          unlockedCourseKeys,
-          unlockedCourseDriveFileIds,
-          unlockedQbIds,
-          unlockedQbDriveFileIds,
-          unlockedExamCourseIds,
-          unlockedExamIds,
-          updatedBy: currentUser.email || 'admin',
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
+      const entRevokeFields = {
+        userEmailLower: emailLower,
+        status: remaining.length > 0 ? 'approved' : 'revoked',
+        isActive: remaining.length > 0,
+        activePackageIds,
+        unlockedCourseIds,
+        unlockedCourseKeys,
+        unlockedCourseDriveFileIds,
+        unlockedQbIds,
+        unlockedQbDriveFileIds,
+        unlockedExamCourseIds,
+        unlockedExamIds,
+        updatedBy: currentUser.email || 'admin',
+      };
+
+      await runResilientWrite(
+        'Recompute email entitlements',
+        () =>
+          setDoc(
+            doc(firestore, 'emailEntitlements', emailLower),
+            { ...entRevokeFields, updatedAt: serverTimestamp() },
+            { merge: true }
+          ),
+        [
+          {
+            docPath: `emailEntitlements/${emailLower}`,
+            fields: entRevokeFields,
+            merge: true,
+            serverTimestampFields: ['updatedAt'],
+          },
+        ]
       );
 
       if (record.userId) {
@@ -4658,15 +5381,37 @@ export async function revokePackageEnrollmentAdmin(record: PackageEnrollmentReco
           updatedAt: Date.now(),
         };
         await Promise.allSettled([
-          setDoc(
-            doc(firestore, 'users', record.userId, 'sync', 'packageEntitlements'),
-            userSyncPayload,
-            { merge: true }
+          runResilientWrite(
+            'Update user sync entitlements',
+            () =>
+              setDoc(
+                doc(firestore, 'users', record.userId, 'sync', 'packageEntitlements'),
+                userSyncPayload,
+                { merge: true }
+              ),
+            [
+              {
+                docPath: `users/${record.userId}/sync/packageEntitlements`,
+                fields: userSyncPayload,
+                merge: true,
+              },
+            ]
           ),
-          setDoc(
-            doc(firestore, 'users', record.userId, 'packageEntitlements', 'summary'),
-            userSyncPayload,
-            { merge: true }
+          runResilientWrite(
+            'Update user summary entitlements',
+            () =>
+              setDoc(
+                doc(firestore, 'users', record.userId, 'packageEntitlements', 'summary'),
+                userSyncPayload,
+                { merge: true }
+              ),
+            [
+              {
+                docPath: `users/${record.userId}/packageEntitlements/summary`,
+                fields: userSyncPayload,
+                merge: true,
+              },
+            ]
           ),
         ]);
       }
