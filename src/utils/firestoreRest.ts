@@ -240,10 +240,19 @@ export async function commitWritesViaRest(
           const json = (await res.json()) as {
             error?: { message?: string; status?: string };
           };
-          if (json?.error?.status === 'PERMISSION_DENIED') {
+          const rawMsg = json?.error?.message ?? '';
+          const status = json?.error?.status ?? '';
+          if (status === 'PERMISSION_DENIED') {
             message = `Missing or insufficient permissions.`;
-          } else if (json?.error?.message) {
-            message = json.error.message;
+          } else if (
+            res.status === 429 ||
+            status === 'RESOURCE_EXHAUSTED' ||
+            rawMsg.toLowerCase().includes('quota exceeded')
+          ) {
+            message =
+              'Firebase daily Firestore quota exceeded (Spark plan: 20,000 writes/day). Wait for the daily reset at midnight PT or upgrade to Firebase Blaze in Firebase Console → Usage & Billing.';
+          } else if (rawMsg) {
+            message = rawMsg;
           }
         } catch {
           // ignore JSON parse failure

@@ -1250,7 +1250,7 @@ export function ExamsHierarchyView({
     }
   };
 
-  // Auto-sync configured Exam Drive sources on load, tab focus, and every 30s for new workbooks
+  // Auto-sync configured Exam Drive sources on load and tab return (throttled to every 5 minutes)
   useEffect(() => {
     if (loading || !user?.email || !user?.uid) return;
     if (boundExamUrls.length === 0) return;
@@ -1260,20 +1260,20 @@ export function ExamsHierarchyView({
       void handleSyncAllFromExamFolder(true, courses.length > 0);
     }
 
+    let lastCheckAt = Date.now();
     const triggerCheck = () => {
-      if (document.visibilityState === 'visible') {
-        void handleSyncAllFromExamFolder(true, true);
-      }
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastCheckAt < 300_000) return;
+      lastCheckAt = Date.now();
+      void handleSyncAllFromExamFolder(true, true);
     };
 
     window.addEventListener('focus', triggerCheck);
     document.addEventListener('visibilitychange', triggerCheck);
-    const intervalId = window.setInterval(triggerCheck, 30_000);
 
     return () => {
       window.removeEventListener('focus', triggerCheck);
       document.removeEventListener('visibilitychange', triggerCheck);
-      window.clearInterval(intervalId);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, boundExamUrls, user?.email, user?.uid, courses.length]);

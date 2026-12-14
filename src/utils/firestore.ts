@@ -41,9 +41,15 @@ export function formatFirestoreError(
   };
   console.error('Firestore operation error:', info);
 
-  if (rawMessage.toLowerCase().includes('missing or insufficient permissions')) {
+  const lower = rawMessage.toLowerCase();
+  if (lower.includes('missing or insufficient permissions')) {
     return new Error(
       `Permission denied on "${path ?? 'Firestore'}" (${operationType}). Verify your Firestore security rules grant admin write/read access.`
+    );
+  }
+  if (lower.includes('quota exceeded') || lower.includes('resource-exhausted') || lower.includes('resource_exhausted')) {
+    return new Error(
+      'Firebase daily Firestore quota exceeded (Spark plan: 20,000 writes/day). Wait for the daily reset at midnight PT or upgrade to Firebase Blaze in Firebase Console → Usage & Billing.'
     );
   }
   return new Error(rawMessage || `Failed to ${operationType} ${path ?? 'document'}.`);

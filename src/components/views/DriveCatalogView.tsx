@@ -418,7 +418,7 @@ export function DriveCatalogView({
           (it) => it.type === type && it.id.startsWith(`${type}_drive_`)
         );
 
-        if (rawFiles.length === 0 && !hasDriveSyncedItems) {
+        if (rawFiles.length === 0 && (silentIfMissingFolder || !hasDriveSyncedItems)) {
           if (!silentIfMissingFolder) {
             showToast(
               'No files found in Drive folder',
@@ -522,32 +522,26 @@ export function DriveCatalogView({
     handleScanAndSyncDrive,
   ]);
 
-  // Auto-sync when returning to this browser tab or periodically every 25s while visible
+  // Auto-sync when returning to this browser tab (throttled to once every 5 minutes)
   useEffect(() => {
     if (loading || catalogError) return;
     if (!user?.email || !user?.uid) return;
     if (boundSourceUrls.length === 0) return;
 
+    let lastSyncAt = Date.now();
     const triggerSilentSync = () => {
-      if (document.visibilityState === 'visible') {
-        void handleScanAndSyncDrive(driveAccessToken ?? undefined, true);
-      }
-    };
-
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        triggerSilentSync();
-      }
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastSyncAt < 300_000) return;
+      lastSyncAt = Date.now();
+      void handleScanAndSyncDrive(driveAccessToken ?? undefined, true);
     };
 
     window.addEventListener('focus', triggerSilentSync);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    const intervalId = window.setInterval(triggerSilentSync, 25_000);
+    document.addEventListener('visibilitychange', triggerSilentSync);
 
     return () => {
       window.removeEventListener('focus', triggerSilentSync);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', triggerSilentSync);
     };
   }, [
     loading,
