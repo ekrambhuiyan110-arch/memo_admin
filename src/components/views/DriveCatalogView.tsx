@@ -34,7 +34,10 @@ import {
   extractDriveFolderId,
   getDriveWorkbookSheetNames,
   isBookDocument,
+  isCloudFolderMime,
   isCourseOrQbSpreadsheet,
+  isOneDriveFolderUrl,
+  isOneDriveUrl,
   listDriveFolderFiles,
   normalizeCourseKey,
 } from '../../services/driveService';
@@ -279,7 +282,11 @@ export function DriveCatalogView({
   const brokenFolderItems = useMemo(
     () =>
       itemsOfType.filter(
-        (i) => !i.driveFileId && i.sourceUrl.includes('/drive/folders/')
+        (i) =>
+          i.storageProvider !== 'onedrive' &&
+          !isOneDriveUrl(i.sourceUrl) &&
+          !i.driveFileId &&
+          i.sourceUrl.includes('/drive/folders/')
       ),
     [itemsOfType]
   );
@@ -361,9 +368,20 @@ export function DriveCatalogView({
       setDriveScanError(null);
       try {
         const filesById = new Map<string, DriveFileItem>();
+        let scannedGoogle = false;
+        let scannedOneDrive = false;
 
         for (const sourceUrl of boundSourceUrls) {
-          if (extractDriveFolderId(sourceUrl)) {
+          if (isOneDriveUrl(sourceUrl)) {
+            scannedOneDrive = true;
+            const odFiles = await listDriveFolderFiles(sourceUrl, token, {
+              includeSubfolders: type === 'book' || type === 'article',
+            });
+            odFiles.forEach((f) => {
+              if (!filesById.has(f.id)) filesById.set(f.id, f);
+            });
+          } else if (extractDriveFolderId(sourceUrl)) {
+            scannedGoogle = true;
             const folderFiles = await listDriveFolderFiles(sourceUrl, token, {
               includeSubfolders: type === 'book' || type === 'article',
             });
@@ -373,6 +391,7 @@ export function DriveCatalogView({
           } else {
             const fileId = extractDriveFileId(sourceUrl);
             if (fileId && !filesById.has(fileId)) {
+              scannedGoogle = true;
               const isSheet = sourceUrl.includes('docs.google.com/spreadsheets');
               const isDoc = sourceUrl.includes('docs.google.com/document');
               filesById.set(fileId, {
@@ -397,14 +416,14 @@ export function DriveCatalogView({
             ? rawFiles.filter(isCourseOrQbSpreadsheet)
             : type === 'book'
               ? rawFiles.filter(isBookDocument)
-              : rawFiles.filter((f) => f.mimeType !== 'application/vnd.google-apps.folder');
+              : rawFiles.filter((f) => !isCloudFolderMime(f.mimeType));
 
         if (rawFiles.length > 0 && filteredFiles.length === 0) {
           const sampleNames = rawFiles
             .slice(0, 3)
             .map((f) => f.name)
             .join(', ');
-          const msg = `Found ${rawFiles.length} item(s) in Drive folder (${sampleNames}), but none matched supported ${meta.singular.toLowerCase()} formats.`;
+          const msg = `Found ${rawFiles.length} item(s) in cloud folder (${sampleNames}), but none matched supported ${meta.singular.toLowerCase()} formats.`;
           setDriveScanError(msg);
           if (!silentIfMissingFolder) {
             showToast('No matching files found', 'error', msg);
@@ -414,13 +433,15 @@ export function DriveCatalogView({
 
         const currentItems = itemsRef.current;
         const hasDriveSyncedItems = currentItems.some(
-          (it) => it.type === type && it.id.startsWith(`${type}_drive_`)
+          (it) =>
+            it.type === type &&
+            (it.id.startsWith(`${type}_drive_`) || it.id.startsWith(`${type}_od_`))
         );
 
         if (rawFiles.length === 0 && !hasDriveSyncedItems) {
           if (!silentIfMissingFolder) {
             showToast(
-              'No files found in Drive folder',
+              'No files found in cloud folder',
               'info',
               'Make sure files are uploaded inside the folder and shared as "Anyone with the link can view".'
             );
@@ -435,7 +456,12 @@ export function DriveCatalogView({
           removedCount,
           skippedDeletedCount,
           nextVersion,
-        } = await syncDriveFilesToCatalog(type, filteredFiles, currentItems, user.email, user.uid);
+        } = await syncDriveFilesToCatalog(type, filteredFiles, currentItems, user.email, user.uid, {
+          scannedProviders: {
+            google: scannedGoogle,
+            onedrive: scannedOneDrive,
+          },
+        });
 
         const hasChanges = addedCount > 0 || updatedUrlCount > 0 || removedCount > 0;
         if (hasChanges) {
@@ -711,19 +737,28 @@ export function DriveCatalogView({
     if (!item.sourceUrl.trim()) return;
     try {
       await navigator.clipboard.writeText(item.sourceUrl);
-      showToast('Drive link copied', 'success', item.title);
+      showToast('Source link copied', 'success', item.title);
     } catch {
       showToast('Copy failed', 'error');
     }
   };
 
   const handleToggleSheetMode = async (item: ContentCatalogItem) => {
-    if (!user?.email || !user?.uid || !item.driveFileId) return;
+    if (!user?.email || !user?.uid) return;
+    const isOneDrive =
+      item.storageProvider === 'onedrive' ||
+      isOneDriveUrl(item.sourceUrl) ||
+      Boolean(item.oneDriveShareUrl || item.oneDriveItemId);
+    const cloudKey = isOneDrive
+      ? item.oneDriveItemId || item.id.replace(/^course_od_/, '').replace(/_[^_]+$/, '')
+      : item.driveFileId;
+    if (!cloudKey) return;
+
     if (item.splitBySheet || item.sheetName) {
       setBusyId(item.id);
       try {
         const { mergedItems, nextVersion } = await mergeCourseSheetsIntoWholeFile(
-          item.driveFileId,
+          cloudKey,
           items,
           user.email,
           user.uid
@@ -742,9 +777,18 @@ export function DriveCatalogView({
     setBusyId(item.id);
     try {
       const sheetNames = await getDriveWorkbookSheetNames(
-        item.driveFileId,
+        isOneDrive ? item.oneDriveShareUrl || item.sourceUrl : cloudKey,
         undefined,
-        driveAccessToken
+        driveAccessToken,
+        isOneDrive
+          ? {
+              shareUrl: item.oneDriveShareUrl || item.sourceUrl,
+              itemId: item.oneDriveItemId,
+              driveId: item.oneDriveDriveId,
+              downloadUrl: item.downloadUrl,
+              fileName: item.fileName,
+            }
+          : undefined
       );
       if (sheetNames.length === 0) {
         showToast('No sheets detected', 'info');
@@ -850,6 +894,11 @@ export function DriveCatalogView({
       sheetName: item.sheetName || '',
       courseKey: item.courseKey || normalizeCourseKey(item.title),
       splitBySheet: item.splitBySheet,
+      storageProvider: item.storageProvider,
+      downloadUrl: item.downloadUrl,
+      oneDriveShareUrl: item.oneDriveShareUrl,
+      oneDriveItemId: item.oneDriveItemId,
+      oneDriveDriveId: item.oneDriveDriveId,
       linkedBookIds: item.linkedBookIds ? [...item.linkedBookIds] : [],
       linkedBookTitles: item.linkedBookTitles ? [...item.linkedBookTitles] : [],
       sortOrder: item.sortOrder,
@@ -1051,8 +1100,8 @@ export function DriveCatalogView({
                 type="button"
                 onClick={() => handleScanAndSyncDrive(undefined, false)}
                 disabled={scanningDrive || boundSourceUrls.length === 0}
-                data-tip={scanningDrive ? 'Syncing Drive...' : 'Sync Drive'}
-                aria-label="Sync Drive"
+                data-tip={scanningDrive ? 'Syncing Sources...' : 'Sync Sources'}
+                aria-label="Sync Sources"
                 className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors disabled:opacity-60 ${sectionTheme.softBtn}`}
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${scanningDrive ? 'animate-spin' : ''}`} />
@@ -1395,7 +1444,12 @@ export function DriveCatalogView({
                             <BarChart3 className="h-3.5 w-3.5" />
                           </button>
 
-                          {type === 'course' && item.driveFileId && !item.isDeleted && (
+                          {type === 'course' &&
+                            (item.driveFileId ||
+                              item.storageProvider === 'onedrive' ||
+                              isOneDriveUrl(item.sourceUrl) ||
+                              Boolean(item.oneDriveItemId)) &&
+                            !item.isDeleted && (
                             <button
                               type="button"
                               disabled={isBusy}
@@ -1461,7 +1515,7 @@ export function DriveCatalogView({
                               <button
                                 type="button"
                                 onClick={() => handleCopyLink(item)}
-                                data-tip="Copy Drive Link"
+                                data-tip="Copy Source Link"
                                 aria-label={`Copy URL for ${item.title}`}
                                 className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-500 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
                               >
@@ -1471,7 +1525,11 @@ export function DriveCatalogView({
                                 href={item.sourceUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                data-tip="Open in Drive"
+                                data-tip={
+                                  item.storageProvider === 'onedrive' || isOneDriveUrl(item.sourceUrl)
+                                    ? 'Open in OneDrive'
+                                    : 'Open in Drive'
+                                }
                                 aria-label={`Open ${item.title}`}
                                 className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
                               >
@@ -1614,14 +1672,14 @@ export function DriveCatalogView({
 
               <div>
                 <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
-                  Drive / Sheet / Document URL
+                  Google Drive / OneDrive / Document URL
                 </label>
                 <input
                   type="url"
                   required
                   value={form.sourceUrl}
                   onChange={(e) => setForm({ ...form, sourceUrl: e.target.value })}
-                  placeholder="https://drive.google.com/..."
+                  placeholder="https://drive.google.com/... or https://1drv.ms/..."
                   className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                 />
               </div>

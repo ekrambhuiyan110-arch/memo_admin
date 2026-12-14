@@ -29,6 +29,7 @@ import type {
   ParsedExamQuestion,
   UserProfile,
 } from '../types/memorizer';
+import { resolveCourseTheme } from '../utils/courseTheme';
 import { formatDuration } from '../utils/firestore';
 import { StatusBadge, examStatusToTone } from './StatusBadge';
 
@@ -144,11 +145,20 @@ export function MobileExamViewModal({
       setAnswersByQid({});
     }
 
-    const fileRef =
-      exam.driveFileId ||
-      exam.sourceUrl?.trim() ||
-      course?.driveFileId ||
-      course?.sourceUrl?.trim();
+    const storageProvider = exam.storageProvider || course?.storageProvider;
+    const oneDriveShareUrl = exam.oneDriveShareUrl || course?.oneDriveShareUrl;
+    const oneDriveItemId = exam.oneDriveItemId || course?.oneDriveItemId;
+    const oneDriveDriveId = exam.oneDriveDriveId || course?.oneDriveDriveId;
+    const downloadUrl = exam.downloadUrl || course?.downloadUrl;
+    const isOneDrive =
+      storageProvider === 'onedrive' || Boolean(oneDriveShareUrl || oneDriveItemId || downloadUrl);
+
+    const fileRef = isOneDrive
+      ? oneDriveShareUrl || exam.sourceUrl?.trim() || course?.sourceUrl?.trim() || downloadUrl
+      : exam.driveFileId ||
+        exam.sourceUrl?.trim() ||
+        course?.driveFileId ||
+        course?.sourceUrl?.trim();
     if (!fileRef) {
       setQuestionsError('Course workbook URL is not configured.');
       return;
@@ -156,12 +166,34 @@ export function MobileExamViewModal({
 
     setQuestionsLoading(true);
     try {
-      const buffer = await downloadDriveWorkbookBuffer(fileRef, undefined, driveAccessToken);
+      const buffer = await downloadDriveWorkbookBuffer(
+        fileRef,
+        undefined,
+        driveAccessToken,
+        isOneDrive
+          ? {
+              shareUrl: oneDriveShareUrl || exam.sourceUrl || course?.sourceUrl,
+              itemId: oneDriveItemId,
+              driveId: oneDriveDriveId,
+              downloadUrl,
+              fileName: exam.fileName || course?.fileName,
+            }
+          : undefined
+      );
       const parsed = parseExamWorkbookBuffer(
         buffer,
         exam.sourceUrl || course?.sourceUrl || '',
-        exam.driveFileId || course?.driveFileId || '',
-        exam.fileName || course?.fileName || ''
+        isOneDrive ? '' : exam.driveFileId || course?.driveFileId || '',
+        exam.fileName || course?.fileName || '',
+        isOneDrive
+          ? {
+              storageProvider: 'onedrive',
+              downloadUrl,
+              oneDriveShareUrl,
+              oneDriveItemId,
+              oneDriveDriveId,
+            }
+          : undefined
       );
 
       let resolved = parsed.questionsByExamId[exam.examId] ?? [];
@@ -229,6 +261,8 @@ export function MobileExamViewModal({
 
   if (!course) return null;
 
+  const courseTheme = resolveCourseTheme(course.theme);
+
   const renderExamCardList = (list: ExamControlItem[], emptyLabel: string) => {
     if (list.length === 0) {
       return (
@@ -272,7 +306,8 @@ export function MobileExamViewModal({
               onClick={() => handleOpenExamQuestions(exam)}
               data-tip="Open Exam"
               aria-label={`Open ${exam.title}`}
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-zinc-900 text-white hover:bg-indigo-600 dark:bg-indigo-600 dark:hover:bg-indigo-500"
+              style={{ backgroundColor: courseTheme.accent }}
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-white transition-opacity hover:opacity-90"
             >
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
@@ -290,7 +325,10 @@ export function MobileExamViewModal({
     >
       <div className="flex h-[88vh] w-full max-w-[420px] flex-col overflow-hidden rounded-xl border border-zinc-200 bg-zinc-100 shadow-2xl dark:border-zinc-800 dark:bg-zinc-950">
         {/* Top Bar */}
-        <header className="border-b border-zinc-200 bg-white px-3.5 pt-3 pb-2.5 dark:border-zinc-800 dark:bg-zinc-900">
+        <header
+          style={!selectedExam ? { backgroundColor: courseTheme.tint } : undefined}
+          className="border-b border-zinc-200 bg-white px-3.5 pt-3 pb-2.5 dark:border-zinc-800 dark:bg-zinc-900"
+        >
           <div className="flex items-center justify-between gap-2">
             {selectedExam ? (
               <button
@@ -298,12 +336,20 @@ export function MobileExamViewModal({
                 onClick={() => setSelectedExam(null)}
                 data-tip="Back"
                 aria-label="Back to exam list"
-                className="inline-flex h-7 w-7 items-center justify-center rounded text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/60"
+                style={{ color: courseTheme.accent }}
+                className="inline-flex h-7 w-7 items-center justify-center rounded hover:bg-black/5 dark:hover:bg-white/10"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
               </button>
             ) : (
-              <span className="text-[11px] font-medium text-zinc-400 tabular-nums dark:text-zinc-500">
+              <span
+                className="inline-flex items-center gap-1.5 text-[11px] font-medium tabular-nums"
+                style={{ color: courseTheme.accent }}
+              >
+                <span
+                  className="h-2 w-2 rounded-full"
+                  style={{ backgroundColor: courseTheme.accent }}
+                />
                 {courseExams.length} exams
               </span>
             )}

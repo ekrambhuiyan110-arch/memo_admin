@@ -4,6 +4,7 @@ import { AuthGate } from './components/AuthGate';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { GlobalTooltip } from './components/GlobalTooltip';
 import { PackageStorefrontView } from './components/storefront/PackageStorefrontView';
+import { CourseThemesView } from './components/views/CourseThemesView';
 import { DriveCatalogView } from './components/views/DriveCatalogView';
 import { ExamsHierarchyView } from './components/views/ExamsHierarchyView';
 import { LeaderboardsView } from './components/views/LeaderboardsView';
@@ -84,6 +85,7 @@ function DashboardShell({
   const [selectedLeaderboardExamId, setSelectedLeaderboardExamId] = useState<string | null>(
     null
   );
+  const [selectedThemeCourseId, setSelectedThemeCourseId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -190,18 +192,20 @@ function DashboardShell({
     setActiveSection('templates');
   };
 
-  const coursePrimaryUrl =
-    sources.coursesDriveUrl.trim() || DEFAULT_CONTENT_SOURCES.coursesDriveUrl;
-  const bookPrimaryUrl =
-    sources.booksDriveUrl.trim() || DEFAULT_CONTENT_SOURCES.booksDriveUrl;
-  const qbPrimaryUrl =
-    sources.questionBankDriveUrl.trim() || DEFAULT_CONTENT_SOURCES.questionBankDriveUrl;
-
   const courseSourceUrls = getCategorySourceUrls(sources, 'course');
   const bookSourceUrls = getCategorySourceUrls(sources, 'book');
   const qbSourceUrls = getCategorySourceUrls(sources, 'qb');
   const articleSourceUrls = getCategorySourceUrls(sources, 'article');
   const examSourceUrls = getCategorySourceUrls(sources, 'exam');
+
+  const coursePrimaryUrl =
+    courseSourceUrls[0] || (!sources.existsInFirestore ? DEFAULT_CONTENT_SOURCES.coursesDriveUrl : '');
+  const bookPrimaryUrl =
+    bookSourceUrls[0] || (!sources.existsInFirestore ? DEFAULT_CONTENT_SOURCES.booksDriveUrl : '');
+  const qbPrimaryUrl =
+    qbSourceUrls[0] || (!sources.existsInFirestore ? DEFAULT_CONTENT_SOURCES.questionBankDriveUrl : '');
+  const articlePrimaryUrl = articleSourceUrls[0] || '';
+  const examPrimaryUrl = examSourceUrls[0] || '';
 
   return (
     <AdminLayout
@@ -246,8 +250,8 @@ function DashboardShell({
       {activeSection === 'exams' && (
         <ExamsHierarchyView
           loading={loading}
-          examsSourceUrl={sources.examsSourceUrl}
-          extraExamUrls={examSourceUrls.slice(1)}
+          examsSourceUrl={examPrimaryUrl}
+          extraExamUrls={examSourceUrls.filter((u) => u !== examPrimaryUrl)}
           courses={courses}
           examControls={examControls}
           contentCatalog={contentCatalog}
@@ -257,6 +261,22 @@ function DashboardShell({
           onCatalogVersionBumped={handleCatalogVersionBumped}
           onOpenExamLeaderboard={handleOpenExamLeaderboard}
           onOpenTemplatesGuide={handleOpenTemplatesGuide}
+          onOpenCourseThemes={(courseId) => {
+            setSelectedThemeCourseId(courseId ?? null);
+            setActiveSection('course_themes');
+          }}
+        />
+      )}
+
+      {activeSection === 'course_themes' && (
+        <CourseThemesView
+          loading={loading}
+          courses={courses}
+          examControls={examControls}
+          initialSelectedCourseId={selectedThemeCourseId}
+          onCoursesChange={setCourses}
+          onCatalogVersionBumped={handleCatalogVersionBumped}
+          onOpenExamsView={() => setActiveSection('exams')}
         />
       )}
 
@@ -302,8 +322,8 @@ function DashboardShell({
         <DriveCatalogView
           key="article"
           type="article"
-          folderUrl={sources.articlesSourceUrl}
-          extraFolderUrls={articleSourceUrls.filter((u) => u !== sources.articlesSourceUrl.trim())}
+          folderUrl={articlePrimaryUrl}
+          extraFolderUrls={articleSourceUrls.filter((u) => u !== articlePrimaryUrl)}
           loading={loading}
           items={contentCatalog}
           users={users}

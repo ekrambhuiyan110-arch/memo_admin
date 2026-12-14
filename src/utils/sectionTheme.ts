@@ -65,6 +65,21 @@ export const SECTION_THEME: Record<AdminSection, SectionColorTokens> = {
     cardHover: 'hover:border-emerald-300 dark:hover:border-emerald-700/80',
     textAccent: 'text-emerald-600 dark:text-emerald-400',
   },
+  course_themes: {
+    iconChip:
+      'bg-slate-100 text-slate-700 dark:bg-slate-800/70 dark:text-slate-300',
+    iconChipActive:
+      'bg-slate-900 text-white shadow-xs dark:bg-slate-100 dark:text-slate-900',
+    navActive:
+      'bg-slate-100 text-slate-900 font-medium ring-1 ring-slate-200/80 dark:bg-slate-800/80 dark:text-slate-100 dark:ring-slate-700',
+    mobileActive: 'text-slate-900 dark:text-slate-100',
+    solidBtn:
+      'bg-slate-900 text-white hover:bg-slate-800 shadow-xs focus-visible:outline-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white',
+    softBtn:
+      'border border-slate-200/80 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800',
+    cardHover: 'hover:border-slate-300 dark:hover:border-slate-700',
+    textAccent: 'text-slate-700 dark:text-slate-300',
+  },
   users: {
     iconChip:
       'bg-sky-50 text-sky-600 dark:bg-sky-950/60 dark:text-sky-400',

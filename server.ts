@@ -3,7 +3,6 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import * as XLSX from 'xlsx';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -19,6 +18,12 @@ interface PublicDriveFileEntry {
   name: string;
   mimeType: string;
   webViewLink: string;
+  provider?: 'google' | 'onedrive';
+  downloadUrl?: string;
+  oneDriveShareUrl?: string;
+  oneDriveItemId?: string;
+  oneDriveDriveId?: string;
+  size?: string;
 }
 
 interface VerifiedFirebaseUser {
@@ -419,7 +424,842 @@ function parseEmbeddedFolderHtml(html: string, folderId: string): PublicDriveFil
     });
   }
 
-  return entries.sort((a, b) => a.name.localeCompare(b.name));
+  return entries;
+}
+
+/* ============================================================
+ * Microsoft OneDrive & SharePoint Public Link Resolution
+ * ============================================================ */
+const ONEDRIVE_BADGER_APP_ID = '5cbed6ac-a083-4e14-b191-b4ba07653de2';
+let cachedBadgerToken: { token: string; expiresAt: number } | null = null;
+
+function isAllowedOneDriveHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase();
+  if (!host) return false;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.local') ||
+    /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) ||
+    host.includes(':')
+  ) {
+    return false;
+  }
+  return (
+    host === '1drv.ms' ||
+    host.endsWith('.1drv.ms') ||
+    host === '1drv.com' ||
+    host.endsWith('.1drv.com') ||
+    host === 'onedrive.live.com' ||
+    host.endsWith('.onedrive.live.com') ||
+    host === 'api.onedrive.com' ||
+    host === 'my.microsoftpersonalcontent.com' ||
+    host === 'graph.microsoft.com' ||
+    host.endsWith('.svc.ms') ||
+    host.endsWith('.sharepoint.com') ||
+    host.endsWith('.sharepoint-df.com') ||
+    host.endsWith('.users.storage.live.com') ||
+    host.endsWith('.livefilestore.com') ||
+    host.endsWith('.msocdn.com')
+  );
+}
+
+function isAllowedOneDriveUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    return isAllowedOneDriveHost(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function isOneDriveUrlServer(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || !/^https?:\/\//i.test(trimmed)) return false;
+  return isAllowedOneDriveUrl(trimmed);
+}
+
+function encodeOneDriveShareToken(shareUrl: string): string {
+  const b64 = Buffer.from(shareUrl.trim(), 'utf8')
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+  return `u!${b64}`;
+}
+
+function shortOneDriveHash(input: string): string {
+  return crypto.createHash('sha1').update(input).digest('hex').slice(0, 10);
+}
+
+function makeOneDriveEntryId(shareUrl: string, rawItemId: string): string {
+  const cleanItem = rawItemId.replace(/[^a-zA-Z0-9_-]/g, '_').replace(/^_+|_+$/g, '').slice(0, 48);
+  return `od_${shortOneDriveHash(shareUrl)}_${cleanItem || 'item'}`;
+}
+
+function isCloudFolderMime(mimeType: string | undefined): boolean {
+  return (
+    mimeType === 'application/vnd.google-apps.folder' ||
+    mimeType === 'application/vnd.onedrive.folder'
+  );
+}
+
+async function getOneDriveBadgerToken(forceRefresh = false): Promise<string | null> {
+  const now = Date.now();
+  if (!forceRefresh && cachedBadgerToken && now < cachedBadgerToken.expiresAt) {
+    return cachedBadgerToken.token;
+  }
+  try {
+    const res = await fetch('https://api-badgerp.svc.ms/v1.0/token', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'User-Agent': BROWSER_USER_AGENT,
+      },
+      body: JSON.stringify({ appId: ONEDRIVE_BADGER_APP_ID }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as { token?: string; expiryTimeUtc?: string };
+    if (!json.token) return null;
+    let expiresAt = now + 15 * 60 * 1000;
+    if (json.expiryTimeUtc) {
+      const parsedExp = Date.parse(json.expiryTimeUtc);
+      if (Number.isFinite(parsedExp) && parsedExp > now + 60_000) {
+        expiresAt = parsedExp - 60_000;
+      }
+    }
+    cachedBadgerToken = { token: json.token, expiresAt };
+    return json.token;
+  } catch {
+    return null;
+  }
+}
+
+function collectResponseCookies(res: Response, cookieJar: Map<string, string>) {
+  const anyHeaders = res.headers as unknown as {
+    getSetCookie?: () => string[];
+    get?: (k: string) => string | null;
+  };
+  const rawList =
+    typeof anyHeaders.getSetCookie === 'function'
+      ? anyHeaders.getSetCookie()
+      : res.headers.get('set-cookie')
+        ? [res.headers.get('set-cookie') as string]
+        : [];
+  rawList.forEach((raw) => {
+    const firstPart = raw.split(';')[0] || '';
+    const eqIdx = firstPart.indexOf('=');
+    if (eqIdx > 0) {
+      const name = firstPart.slice(0, eqIdx).trim();
+      const val = firstPart.slice(eqIdx + 1).trim();
+      if (name) cookieJar.set(name, val);
+    }
+  });
+}
+
+function formatCookieHeader(cookieJar: Map<string, string>): string {
+  return Array.from(cookieJar.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ');
+}
+
+async function resolveOneDriveRedirects(
+  initialUrl: string,
+  fetchFinalBody = false
+): Promise<{
+  finalUrl: string;
+  cookiesHeader: string;
+  status: number;
+  bodyText: string;
+  contentType: string;
+}> {
+  const cookieJar = new Map<string, string>();
+  let currentUrl = initialUrl.trim();
+  if (currentUrl.startsWith('http://')) {
+    currentUrl = `https://${currentUrl.slice(7)}`;
+  }
+
+  let finalStatus = 0;
+  let bodyText = '';
+  let contentType = '';
+
+  for (let hop = 0; hop < 8; hop += 1) {
+    if (!isAllowedOneDriveUrl(currentUrl)) {
+      throw new Error('Blocked untrusted OneDrive/SharePoint redirect target.');
+    }
+    const cookieHeader = formatCookieHeader(cookieJar);
+    const res = await fetch(currentUrl, {
+      method: 'GET',
+      headers: {
+        'User-Agent': BROWSER_USER_AGENT,
+        Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
+        ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+      },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(12000),
+    });
+
+    collectResponseCookies(res, cookieJar);
+    finalStatus = res.status;
+    contentType = (res.headers.get('content-type') || '').toLowerCase();
+
+    const location = res.headers.get('location');
+    if (location && res.status >= 300 && res.status < 400) {
+      const nextUrl = new URL(location, currentUrl).toString();
+      currentUrl = nextUrl;
+      continue;
+    }
+
+    if (fetchFinalBody) {
+      bodyText = await res.text().catch(() => '');
+    }
+    break;
+  }
+
+  return {
+    finalUrl: currentUrl,
+    cookiesHeader: formatCookieHeader(cookieJar),
+    status: finalStatus,
+    bodyText,
+    contentType,
+  };
+}
+
+interface OneDriveDriveItemPayload {
+  id?: string;
+  name?: string;
+  size?: number;
+  webUrl?: string;
+  folder?: { childCount?: number };
+  file?: { mimeType?: string };
+  parentReference?: { driveId?: string; id?: string; path?: string };
+  children?: OneDriveDriveItemPayload[];
+  value?: OneDriveDriveItemPayload[];
+  '@content.downloadUrl'?: string;
+  '@microsoft.graph.downloadUrl'?: string;
+  '@odata.nextLink'?: string;
+}
+
+function mapOneDriveChildToEntry(
+  item: OneDriveDriveItemPayload,
+  shareUrl: string,
+  fallbackAuthKey?: string,
+  fallbackCid?: string
+): PublicDriveFileEntry | null {
+  const rawId = String(item.id || '').trim();
+  const name = String(item.name || '').trim();
+  if (!rawId || !name) return null;
+
+  const isFolder = Boolean(item.folder);
+  const inferredMime = isFolder
+    ? 'application/vnd.onedrive.folder'
+    : item.file?.mimeType || inferMimeTypeFromEntry(name, '');
+  const driveId = item.parentReference?.driveId || fallbackCid || undefined;
+  const cdnDownload =
+    item['@content.downloadUrl'] || item['@microsoft.graph.downloadUrl'] || '';
+  const apiContentDownload =
+    driveId && fallbackAuthKey
+      ? `https://api.onedrive.com/v1.0/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(rawId)}/content?authkey=${encodeURIComponent(fallbackAuthKey)}`
+      : `https://api.onedrive.com/v1.0/shares/${encodeOneDriveShareToken(shareUrl)}/items/${encodeURIComponent(rawId)}/content`;
+
+  const downloadUrl = isFolder ? undefined : apiContentDownload || cdnDownload || undefined;
+  const webViewLink =
+    (item.webUrl && isAllowedOneDriveUrl(item.webUrl) ? item.webUrl : '') ||
+    downloadUrl ||
+    shareUrl;
+
+  return {
+    id: makeOneDriveEntryId(shareUrl, rawId),
+    name,
+    mimeType: inferredMime,
+    webViewLink,
+    provider: 'onedrive',
+    downloadUrl,
+    oneDriveShareUrl: shareUrl,
+    oneDriveItemId: rawId,
+    oneDriveDriveId: driveId,
+    size: typeof item.size === 'number' ? String(item.size) : undefined,
+  };
+}
+
+function buildOneDriveQueryCandidates(
+  rawUrl: string,
+  finalUrl: string,
+  targetItemId?: string
+): {
+  shareTokens: string[];
+  cid?: string;
+  resid?: string;
+  authkey?: string;
+} {
+  const urlCandidates = Array.from(
+    new Set([rawUrl.trim(), finalUrl.trim()].filter((u) => u && isAllowedOneDriveUrl(u)))
+  );
+
+  let cid = '';
+  let resid = '';
+  let authkey = '';
+
+  for (const candidate of urlCandidates) {
+    try {
+      const parsed = new URL(candidate);
+      const qCid = parsed.searchParams.get('cid') || '';
+      const qId = parsed.searchParams.get('id') || parsed.searchParams.get('resid') || '';
+      const qAuth = parsed.searchParams.get('authkey') || '';
+      const qRedeem = parsed.searchParams.get('redeem') || '';
+
+      if (qCid && !cid) cid = qCid;
+      if (qId && !resid) resid = qId;
+      if (qAuth && !authkey) authkey = qAuth;
+
+      if (qRedeem) {
+        try {
+          const decoded = Buffer.from(
+            qRedeem.replace(/-/g, '+').replace(/_/g, '/'),
+            'base64'
+          ).toString('utf8');
+          if (/^https?:\/\//i.test(decoded) && isAllowedOneDriveUrl(decoded)) {
+            if (!urlCandidates.includes(decoded)) urlCandidates.push(decoded);
+          }
+        } catch {
+          // ignore malformed redeem token
+        }
+      }
+
+      // Check path-based /f/c/{cid}/{itemId}
+      const pathMatch = parsed.pathname.match(/\/(?:f|u|x|b|w|p|t|i)\/c\/([^/]+)\/([^/?#]+)/i);
+      if (pathMatch) {
+        if (!cid) cid = pathMatch[1];
+        if (!resid) resid = pathMatch[2];
+      }
+    } catch {
+      // ignore invalid URL
+    }
+  }
+
+  if (targetItemId) {
+    resid = targetItemId;
+  }
+
+  return {
+    shareTokens: urlCandidates.map(encodeOneDriveShareToken),
+    cid: cid || undefined,
+    resid: resid || undefined,
+    authkey: authkey || undefined,
+  };
+}
+
+async function fetchOneDriveChildrenJson(
+  url: string,
+  headers: Record<string, string>
+): Promise<{
+  rootItem: OneDriveDriveItemPayload;
+  children: OneDriveDriveItemPayload[];
+} | null> {
+  const res = await fetch(url, {
+    headers: {
+      Accept: 'application/json',
+      'User-Agent': BROWSER_USER_AGENT,
+      ...headers,
+    },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(12000),
+  });
+  if (!res.ok) return null;
+
+  const data = (await res.json().catch(() => null)) as OneDriveDriveItemPayload | null;
+  if (!data || typeof data !== 'object') return null;
+
+  const collected: OneDriveDriveItemPayload[] = Array.isArray(data.children)
+    ? [...data.children]
+    : Array.isArray(data.value)
+      ? [...data.value]
+      : [];
+
+  let nextLink = data['@odata.nextLink'];
+  let pages = 0;
+  while (nextLink && pages < 5 && isAllowedOneDriveUrl(nextLink)) {
+    pages += 1;
+    const nextRes = await fetch(nextLink, {
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': BROWSER_USER_AGENT,
+        ...headers,
+      },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!nextRes.ok) break;
+    const nextJson = (await nextRes.json().catch(() => null)) as OneDriveDriveItemPayload | null;
+    if (!nextJson || !Array.isArray(nextJson.value)) break;
+    collected.push(...nextJson.value);
+    nextLink = nextJson['@odata.nextLink'];
+  }
+
+  return { rootItem: data, children: collected };
+}
+
+function extractSharePointListRowsFromHtml(html: string): Array<Record<string, unknown>> {
+  const marker = 'g_listData';
+  const idx = html.indexOf(marker);
+  if (idx === -1) return [];
+  const eqIdx = html.indexOf('=', idx);
+  if (eqIdx === -1) return [];
+  const braceStart = html.indexOf('{', eqIdx);
+  if (braceStart === -1) return [];
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let endIdx = -1;
+
+  for (let i = braceStart; i < Math.min(html.length, braceStart + 600_000); i += 1) {
+    const ch = html[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        endIdx = i + 1;
+        break;
+      }
+    }
+  }
+
+  if (endIdx === -1) return [];
+  try {
+    const parsed = JSON.parse(html.slice(braceStart, endIdx)) as {
+      ListData?: { Row?: Array<Record<string, unknown>> };
+    };
+    return Array.isArray(parsed.ListData?.Row) ? parsed.ListData!.Row! : [];
+  } catch {
+    return [];
+  }
+}
+
+async function listSharePointAnonymousFolder(
+  rawUrl: string,
+  finalUrl: string,
+  cookiesHeader: string,
+  bodyText: string,
+  overrideFolderPath?: string
+): Promise<PublicDriveFileEntry[] | null> {
+  const parsedFinal = new URL(finalUrl);
+  if (!parsedFinal.hostname.toLowerCase().endsWith('.sharepoint.com')) {
+    return null;
+  }
+
+  const origin = parsedFinal.origin;
+  const folderPath =
+    overrideFolderPath || parsedFinal.searchParams.get('id') || '';
+
+  // Determine site path prefix (e.g. /personal/user_domain_com or /sites/sitename)
+  const siteMatch = (folderPath || parsedFinal.pathname).match(/^(\/(?:personal|sites|teams)\/[^/]+)/i);
+  const sitePath = siteMatch ? siteMatch[1] : '';
+
+  const mapRowsToEntries = (rows: Array<Record<string, unknown>>): PublicDriveFileEntry[] => {
+    const entries: PublicDriveFileEntry[] = [];
+    rows.forEach((row) => {
+      const name = String(row.FileLeafRef || row.LinkFilename || '').trim();
+      const fileRef = String(row.FileRef || '').trim();
+      const uniqueId = String(row.UniqueId || '').replace(/[{}]/g, '').trim();
+      const isFolder = String(row.FSObjType ?? '') === '1';
+      if (!name) return;
+
+      const mimeType = isFolder
+        ? 'application/vnd.onedrive.folder'
+        : inferMimeTypeFromEntry(name, '');
+      const downloadUrl = isFolder
+        ? undefined
+        : uniqueId
+          ? `${origin}${sitePath}/_layouts/15/download.aspx?UniqueId=${encodeURIComponent(uniqueId)}`
+          : fileRef
+            ? `${origin}${sitePath}/_layouts/15/download.aspx?SourceUrl=${encodeURIComponent(fileRef)}`
+            : undefined;
+      const webViewLink = fileRef
+        ? `${origin}${fileRef.startsWith('/') ? '' : '/'}${encodeURI(fileRef)}`
+        : downloadUrl || rawUrl;
+
+      entries.push({
+        id: makeOneDriveEntryId(rawUrl, uniqueId || fileRef || name),
+        name,
+        mimeType,
+        webViewLink,
+        provider: 'onedrive',
+        downloadUrl,
+        oneDriveShareUrl: rawUrl,
+        oneDriveItemId: fileRef || uniqueId || name,
+        size: row.File_x0020_Size ? String(row.File_x0020_Size) : undefined,
+      });
+    });
+    return entries.sort((a, b) => a.name.localeCompare(b.name));
+  };
+
+  if (!overrideFolderPath && bodyText) {
+    const embeddedRows = extractSharePointListRowsFromHtml(bodyText);
+    if (embeddedRows.length > 0) {
+      return mapRowsToEntries(embeddedRows);
+    }
+  }
+
+  if (folderPath) {
+    const listRootMatch = folderPath.match(/^(\/(?:personal|sites|teams)\/[^/]+\/[^/]+)/i);
+    const listRootUrl = listRootMatch ? listRootMatch[1] : `${sitePath}/Documents`;
+    const renderEndpoint = `${origin}${sitePath}/_api/web/GetListUsingPath(DecodedUrl=@a1)/RenderListDataAsStream?@a1='${encodeURIComponent(
+      listRootUrl
+    )}'&RootFolder=${encodeURIComponent(folderPath)}`;
+    try {
+      const res = await fetch(renderEndpoint, {
+        method: 'POST',
+        headers: {
+          'User-Agent': BROWSER_USER_AGENT,
+          Accept: 'application/json;odata=verbose',
+          'Content-Type': 'application/json;odata=verbose',
+          ...(cookiesHeader ? { Cookie: cookiesHeader } : {}),
+        },
+        body: JSON.stringify({
+          parameters: {
+            RenderOptions: 2,
+            AllowMultipleValueFilterForTaxonomyFields: true,
+            FolderServerRelativeUrl: folderPath,
+          },
+        }),
+        signal: AbortSignal.timeout(12000),
+      });
+      if (res.ok) {
+        const json = (await res.json().catch(() => null)) as {
+          ListData?: { Row?: Array<Record<string, unknown>> };
+          d?: { RenderListDataAsStream?: { ListData?: { Row?: Array<Record<string, unknown>> } } };
+        } | null;
+        const rows =
+          json?.ListData?.Row || json?.d?.RenderListDataAsStream?.ListData?.Row || [];
+        if (Array.isArray(rows) && rows.length > 0) {
+          return mapRowsToEntries(rows);
+        }
+      }
+    } catch {
+      // Fallback handled below
+    }
+  }
+
+  return null;
+}
+
+async function listOneDriveFolderServer(
+  rawUrl: string,
+  targetItemId?: string,
+  overrideFolderPath?: string
+): Promise<{ files: PublicDriveFileEntry[]; isFolder: boolean }> {
+  const cleanUrl = rawUrl.trim();
+  if (!isAllowedOneDriveUrl(cleanUrl)) {
+    throw new Error('Invalid Microsoft OneDrive / SharePoint URL.');
+  }
+
+  const resolved = await resolveOneDriveRedirects(cleanUrl, true);
+  const { shareTokens, cid, resid, authkey } = buildOneDriveQueryCandidates(
+    cleanUrl,
+    resolved.finalUrl,
+    targetItemId
+  );
+
+  // Strategy 1: Personal Content API v2.0 with Badger Token (supports 1drv.ms/f/c/, redeem links, modern shares)
+  const badgerToken = await getOneDriveBadgerToken();
+  if (badgerToken) {
+    const badgerHeaders = {
+      Authorization: `Badger ${badgerToken}`,
+      Prefer: 'autoredeem',
+    };
+
+    const personalUrls: string[] = [];
+    for (const token of shareTokens) {
+      if (targetItemId) {
+        personalUrls.push(
+          `https://my.microsoftpersonalcontent.com/_api/v2.0/shares/${encodeURIComponent(token)}/items/${encodeURIComponent(targetItemId)}?$expand=children`,
+          `https://my.microsoftpersonalcontent.com/_api/v2.0/shares/${encodeURIComponent(token)}/driveItem?$expand=children`
+        );
+      } else {
+        personalUrls.push(
+          `https://my.microsoftpersonalcontent.com/_api/v2.0/shares/${encodeURIComponent(token)}/driveItem?$expand=children`,
+          `https://my.microsoftpersonalcontent.com/_api/v2.0/shares/${encodeURIComponent(token)}/root?$expand=children`
+        );
+      }
+    }
+    if (cid && resid) {
+      const authParam = authkey ? `&authkey=${encodeURIComponent(authkey)}` : '';
+      personalUrls.push(
+        `https://my.microsoftpersonalcontent.com/_api/v2.0/drives/${encodeURIComponent(cid)}/items/${encodeURIComponent(resid)}?$expand=children${authParam}`
+      );
+    }
+
+    for (const endpoint of personalUrls) {
+      try {
+        const res = await fetchOneDriveChildrenJson(endpoint, badgerHeaders);
+        if (!res) continue;
+
+        if (res.children.length > 0 || res.rootItem.folder) {
+          const mapped = res.children
+            .map((child) => mapOneDriveChildToEntry(child, cleanUrl, authkey, cid))
+            .filter((x): x is PublicDriveFileEntry => Boolean(x))
+            .sort((a, b) => a.name.localeCompare(b.name));
+          return { files: mapped, isFolder: true };
+        }
+
+        if (res.rootItem.file && res.rootItem.id && res.rootItem.name) {
+          const single = mapOneDriveChildToEntry(res.rootItem, cleanUrl, authkey, cid);
+          return { files: single ? [single] : [], isFolder: false };
+        }
+      } catch {
+        // Try next candidate
+      }
+    }
+  }
+
+  // Strategy 2: Legacy Consumer OneDrive Public Shares API (api.onedrive.com/v1.0)
+  const legacyUrls: string[] = [];
+  for (const token of shareTokens) {
+    if (targetItemId) {
+      legacyUrls.push(
+        `https://api.onedrive.com/v1.0/shares/${encodeURIComponent(token)}/items/${encodeURIComponent(targetItemId)}?expand=children`,
+        `https://api.onedrive.com/v1.0/shares/${encodeURIComponent(token)}/items/${encodeURIComponent(targetItemId)}/children`
+      );
+    } else {
+      legacyUrls.push(
+        `https://api.onedrive.com/v1.0/shares/${encodeURIComponent(token)}/driveItem?expand=children`,
+        `https://api.onedrive.com/v1.0/shares/${encodeURIComponent(token)}/root?expand=children`
+      );
+    }
+  }
+  if (cid && resid && authkey) {
+    legacyUrls.push(
+      `https://api.onedrive.com/v1.0/drives/${encodeURIComponent(cid)}/items/${encodeURIComponent(resid)}?authkey=${encodeURIComponent(authkey)}&expand=children`
+    );
+  }
+
+  for (const endpoint of legacyUrls) {
+    try {
+      const res = await fetchOneDriveChildrenJson(endpoint, {});
+      if (!res) continue;
+      if (res.children.length > 0 || res.rootItem.folder) {
+        const mapped = res.children
+          .map((child) => mapOneDriveChildToEntry(child, cleanUrl, authkey, cid))
+          .filter((x): x is PublicDriveFileEntry => Boolean(x))
+          .sort((a, b) => a.name.localeCompare(b.name));
+        return { files: mapped, isFolder: true };
+      }
+      if (res.rootItem.file && res.rootItem.id && res.rootItem.name) {
+        const single = mapOneDriveChildToEntry(res.rootItem, cleanUrl, authkey, cid);
+        return { files: single ? [single] : [], isFolder: false };
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  // Strategy 3: SharePoint / OneDrive for Business Anonymous Links
+  const spFiles = await listSharePointAnonymousFolder(
+    cleanUrl,
+    resolved.finalUrl,
+    resolved.cookiesHeader,
+    resolved.bodyText,
+    overrideFolderPath
+  );
+  if (spFiles) {
+    return { files: spFiles, isFolder: true };
+  }
+
+  throw new Error(
+    'Could not read Microsoft OneDrive folder. Ensure sharing is set to "Anyone with the link can view" (Consumer OneDrive 1drv.ms / onedrive.live.com).'
+  );
+}
+
+async function fetchBinaryFromCandidateUrl(
+  candidateUrl: string,
+  allowHtmlFile: boolean,
+  extraHeaders: Record<string, string> = {}
+): Promise<{ buffer: Buffer; contentType: string } | null> {
+  if (!candidateUrl || !isAllowedOneDriveUrl(candidateUrl)) return null;
+
+  const cookieJar = new Map<string, string>();
+  let currentUrl = candidateUrl;
+
+  for (let hop = 0; hop < 8; hop += 1) {
+    if (!isAllowedOneDriveUrl(currentUrl)) return null;
+    const cookieStr = formatCookieHeader(cookieJar);
+    const res = await fetch(currentUrl, {
+      method: 'GET',
+      headers: {
+        'User-Agent': BROWSER_USER_AGENT,
+        ...(cookieStr ? { Cookie: cookieStr } : {}),
+        ...extraHeaders,
+      },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(20000),
+    });
+
+    collectResponseCookies(res, cookieJar);
+    const location = res.headers.get('location');
+    if (location && res.status >= 300 && res.status < 400) {
+      currentUrl = new URL(location, currentUrl).toString();
+      continue;
+    }
+
+    if (!res.ok) return null;
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    const buffer = Buffer.from(await res.arrayBuffer());
+    if (buffer.length === 0) return null;
+
+    if (contentType.includes('text/html')) {
+      const preview = buffer.subarray(0, 1024).toString('utf8').toLowerCase();
+      const isAuthOrViewerHtml =
+        preview.includes('login.microsoftonline.com') ||
+        preview.includes('login.live.com') ||
+        preview.includes('onedrive.aspx') ||
+        preview.includes('sign in to your account');
+      if (isAuthOrViewerHtml || !allowHtmlFile) {
+        if (preview.includes('<html') || preview.includes('<!doctype')) {
+          return null;
+        }
+      }
+    }
+
+    return { buffer, contentType };
+  }
+
+  return null;
+}
+
+async function downloadOneDriveFileServer(params: {
+  url?: string;
+  shareUrl?: string;
+  itemId?: string;
+  driveId?: string;
+  downloadUrl?: string;
+  fileName?: string;
+}): Promise<{ buffer: Buffer; contentType: string }> {
+  const lowerName = (params.fileName || '').toLowerCase();
+  const allowHtmlFile = lowerName.endsWith('.html') || lowerName.endsWith('.htm');
+
+  const rawPrimaryUrl = (params.shareUrl || params.url || params.downloadUrl || '').trim();
+  const resolved =
+    rawPrimaryUrl && isAllowedOneDriveUrl(rawPrimaryUrl)
+      ? await resolveOneDriveRedirects(rawPrimaryUrl, false).catch(() => null)
+      : null;
+
+  const { shareTokens, cid, resid, authkey } = buildOneDriveQueryCandidates(
+    rawPrimaryUrl || 'https://1drv.ms',
+    resolved?.finalUrl || rawPrimaryUrl || 'https://1drv.ms',
+    params.itemId
+  );
+  const resolvedDriveId = params.driveId || cid;
+  const resolvedItemId = params.itemId || resid;
+
+  // 1) Resolve fresh @content.downloadUrl via Badger Personal Content API v2.0
+  const badgerToken = await getOneDriveBadgerToken();
+  if (badgerToken) {
+    const badgerHeaders = {
+      Authorization: `Badger ${badgerToken}`,
+      Prefer: 'autoredeem',
+    };
+    const metaCandidates: string[] = [];
+    for (const token of shareTokens) {
+      if (resolvedItemId) {
+        metaCandidates.push(
+          `https://my.microsoftpersonalcontent.com/_api/v2.0/shares/${encodeURIComponent(token)}/items/${encodeURIComponent(resolvedItemId)}?$select=id,name,@content.downloadUrl`
+        );
+      }
+      metaCandidates.push(
+        `https://my.microsoftpersonalcontent.com/_api/v2.0/shares/${encodeURIComponent(token)}/driveItem?$select=id,name,@content.downloadUrl`
+      );
+    }
+    if (resolvedDriveId && resolvedItemId) {
+      const authParam = authkey ? `&authkey=${encodeURIComponent(authkey)}` : '';
+      metaCandidates.push(
+        `https://my.microsoftpersonalcontent.com/_api/v2.0/drives/${encodeURIComponent(resolvedDriveId)}/items/${encodeURIComponent(resolvedItemId)}?$select=id,name,@content.downloadUrl${authParam}`
+      );
+    }
+
+    for (const metaUrl of metaCandidates) {
+      try {
+        const metaRes = await fetch(metaUrl, {
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': BROWSER_USER_AGENT,
+            ...badgerHeaders,
+          },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!metaRes.ok) continue;
+        const metaJson = (await metaRes.json().catch(() => null)) as OneDriveDriveItemPayload | null;
+        const freshDl =
+          metaJson?.['@content.downloadUrl'] || metaJson?.['@microsoft.graph.downloadUrl'];
+        if (freshDl) {
+          const downloaded = await fetchBinaryFromCandidateUrl(freshDl, allowHtmlFile);
+          if (downloaded) return downloaded;
+        }
+      } catch {
+        // Try next candidate
+      }
+    }
+  }
+
+  // 2) Candidate direct & legacy OneDrive/SharePoint URLs
+  const candidateUrls: string[] = [];
+  if (params.downloadUrl && isAllowedOneDriveUrl(params.downloadUrl)) {
+    candidateUrls.push(params.downloadUrl);
+  }
+  if (resolvedDriveId && resolvedItemId && authkey) {
+    candidateUrls.push(
+      `https://api.onedrive.com/v1.0/drives/${encodeURIComponent(resolvedDriveId)}/items/${encodeURIComponent(resolvedItemId)}/content?authkey=${encodeURIComponent(authkey)}`,
+      `https://onedrive.live.com/download?cid=${encodeURIComponent(resolvedDriveId)}&resid=${encodeURIComponent(resolvedItemId)}&authkey=${encodeURIComponent(authkey)}`
+    );
+  }
+  for (const token of shareTokens) {
+    if (resolvedItemId) {
+      candidateUrls.push(
+        `https://api.onedrive.com/v1.0/shares/${encodeURIComponent(token)}/items/${encodeURIComponent(resolvedItemId)}/content`
+      );
+    }
+    candidateUrls.push(
+      `https://api.onedrive.com/v1.0/shares/${encodeURIComponent(token)}/root/content`
+    );
+  }
+  if (params.url && isAllowedOneDriveUrl(params.url)) {
+    try {
+      const u = new URL(params.url);
+      u.searchParams.set('download', '1');
+      candidateUrls.push(u.toString());
+    } catch {
+      // ignore
+    }
+    candidateUrls.push(params.url);
+  }
+
+  const cookieHeaders: Record<string, string> = resolved?.cookiesHeader
+    ? { Cookie: resolved.cookiesHeader }
+    : {};
+
+  for (const cand of Array.from(new Set(candidateUrls))) {
+    const downloaded = await fetchBinaryFromCandidateUrl(cand, allowHtmlFile, cookieHeaders);
+    if (downloaded) return downloaded;
+  }
+
+  throw new Error(
+    'Could not download file from Microsoft OneDrive. Ensure the file/folder is shared as "Anyone with the link can view".'
+  );
 }
 
 function extractDriveFolderIdServer(urlOrId: string): string | null {
@@ -637,7 +1477,7 @@ function extractRecordsFromObjectArray(
 }
 
 function isTransactionBackupFile(entry: PublicDriveFileEntry): boolean {
-  if (entry.mimeType === 'application/vnd.google-apps.folder') return false;
+  if (isCloudFolderMime(entry.mimeType)) return false;
   const lower = entry.name.toLowerCase();
   const mime = entry.mimeType.toLowerCase();
   return (
@@ -652,11 +1492,11 @@ function isTransactionBackupFile(entry: PublicDriveFileEntry): boolean {
   );
 }
 
-function parseTransactionBuffer(
+async function parseTransactionBuffer(
   fileName: string,
   mimeType: string,
   buffer: Buffer
-): ParsedDriveTrxRecord[] {
+): Promise<ParsedDriveTrxRecord[]> {
   const lower = fileName.toLowerCase();
   const isJson = mimeType === 'application/json' || lower.endsWith('.json');
   const trimmedText = buffer.toString('utf8').replace(/^\uFEFF/, '').trim();
@@ -706,6 +1546,7 @@ function parseTransactionBuffer(
   }
 
   // Fallback to Excel / CSV / TSV / Google Sheet workbook parsing
+  const XLSX = await import('xlsx');
   const workbook = XLSX.read(buffer, { type: 'buffer' });
   const records: ParsedDriveTrxRecord[] = [];
   for (const sheetName of workbook.SheetNames) {
@@ -748,34 +1589,66 @@ async function scanMemorizerBackupTransactions(
     error?: string;
   }>;
 }> {
-  const folderId = extractDriveFolderIdServer(folderUrlOrId);
-  if (!folderId) {
-    throw new Error('Invalid Google Drive memorizer backup folder URL.');
-  }
-
-  const rootEntries = await listDriveFolderServer(folderId, driveAccessToken);
+  const isOneDrive = isOneDriveUrlServer(folderUrlOrId);
   const filesById = new Map<string, PublicDriveFileEntry>();
-  const subfolderIds: string[] = [];
 
-  rootEntries.forEach((entry) => {
-    if (entry.mimeType === 'application/vnd.google-apps.folder') {
-      subfolderIds.push(entry.id);
-    } else if (isTransactionBackupFile(entry)) {
-      filesById.set(entry.id, entry);
+  if (isOneDrive) {
+    const rootRes = await listOneDriveFolderServer(folderUrlOrId);
+    const subfolderEntries: PublicDriveFileEntry[] = [];
+    rootRes.files.forEach((entry) => {
+      if (isCloudFolderMime(entry.mimeType)) {
+        subfolderEntries.push(entry);
+      } else if (isTransactionBackupFile(entry)) {
+        filesById.set(entry.id, entry);
+      }
+    });
+
+    for (const sub of subfolderEntries.slice(0, 10)) {
+      try {
+        const subIsSpPath = Boolean(sub.oneDriveItemId?.startsWith('/'));
+        const subRes = await listOneDriveFolderServer(
+          sub.oneDriveShareUrl || folderUrlOrId,
+          subIsSpPath ? undefined : sub.oneDriveItemId,
+          subIsSpPath ? sub.oneDriveItemId : undefined
+        );
+        subRes.files.forEach((child) => {
+          if (isTransactionBackupFile(child) && !filesById.has(child.id)) {
+            filesById.set(child.id, child);
+          }
+        });
+      } catch {
+        // Skip inaccessible subfolder
+      }
     }
-  });
+  } else {
+    const folderId = extractDriveFolderIdServer(folderUrlOrId);
+    if (!folderId) {
+      throw new Error('Invalid Google Drive or Microsoft OneDrive backup folder URL.');
+    }
 
-  // Scan up to 10 immediate subfolders (e.g., if user organizes transactions by month/folder)
-  for (const subId of subfolderIds.slice(0, 10)) {
-    try {
-      const children = await listDriveFolderServer(subId, driveAccessToken);
-      children.forEach((child) => {
-        if (isTransactionBackupFile(child) && !filesById.has(child.id)) {
-          filesById.set(child.id, child);
-        }
-      });
-    } catch {
-      // Skip inaccessible subfolder
+    const rootEntries = await listDriveFolderServer(folderId, driveAccessToken);
+    const subfolderIds: string[] = [];
+
+    rootEntries.forEach((entry) => {
+      if (isCloudFolderMime(entry.mimeType)) {
+        subfolderIds.push(entry.id);
+      } else if (isTransactionBackupFile(entry)) {
+        filesById.set(entry.id, entry);
+      }
+    });
+
+    // Scan up to 10 immediate subfolders (e.g., if user organizes transactions by month/folder)
+    for (const subId of subfolderIds.slice(0, 10)) {
+      try {
+        const children = await listDriveFolderServer(subId, driveAccessToken);
+        children.forEach((child) => {
+          if (isTransactionBackupFile(child) && !filesById.has(child.id)) {
+            filesById.set(child.id, child);
+          }
+        });
+      } catch {
+        // Skip inaccessible subfolder
+      }
     }
   }
 
@@ -791,8 +1664,20 @@ async function scanMemorizerBackupTransactions(
 
   for (const file of targetFiles) {
     try {
-      const buffer = await downloadDriveFileServer(file.id, file.mimeType, driveAccessToken);
-      const parsed = parseTransactionBuffer(file.name, file.mimeType, buffer);
+      const buffer =
+        file.provider === 'onedrive'
+          ? (
+              await downloadOneDriveFileServer({
+                url: file.webViewLink,
+                shareUrl: file.oneDriveShareUrl,
+                itemId: file.oneDriveItemId,
+                driveId: file.oneDriveDriveId,
+                downloadUrl: file.downloadUrl,
+                fileName: file.name,
+              })
+            ).buffer
+          : await downloadDriveFileServer(file.id, file.mimeType, driveAccessToken);
+      const parsed = await parseTransactionBuffer(file.name, file.mimeType, buffer);
       records.push(...parsed);
       fileSummaries.push({
         id: file.id,
@@ -855,7 +1740,7 @@ function isFreePriceTextServer(raw: unknown): boolean {
  * ============================================================ */
 async function createServer() {
   const app = express();
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
 
   app.use(express.json({ limit: '1mb' }));
 
@@ -970,6 +1855,64 @@ async function createServer() {
       error:
         'Could not download public Drive file. Ensure the file is shared as "Anyone with the link can view" or reconnect Google Drive.',
     });
+  });
+
+  // Public Microsoft OneDrive / SharePoint folder scanner
+  app.get('/api/onedrive/public-folder', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const itemId = typeof req.query.itemId === 'string' ? req.query.itemId.trim() : undefined;
+    const folderPath =
+      typeof req.query.folderPath === 'string' ? req.query.folderPath.trim() : undefined;
+
+    if (!rawUrl || !isAllowedOneDriveUrl(rawUrl)) {
+      res.status(400).json({ error: 'Invalid Microsoft OneDrive / SharePoint URL.' });
+      return;
+    }
+
+    try {
+      const result = await listOneDriveFolderServer(rawUrl, itemId || undefined, folderPath || undefined);
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.json(result);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Failed to scan Microsoft OneDrive folder.';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  // Public Microsoft OneDrive / SharePoint file downloader
+  app.get('/api/onedrive/public-file', async (req, res) => {
+    const url = typeof req.query.url === 'string' ? req.query.url.trim() : undefined;
+    const shareUrl = typeof req.query.shareUrl === 'string' ? req.query.shareUrl.trim() : undefined;
+    const itemId = typeof req.query.itemId === 'string' ? req.query.itemId.trim() : undefined;
+    const driveId = typeof req.query.driveId === 'string' ? req.query.driveId.trim() : undefined;
+    const downloadUrl =
+      typeof req.query.downloadUrl === 'string' ? req.query.downloadUrl.trim() : undefined;
+    const fileName = typeof req.query.fileName === 'string' ? req.query.fileName.trim() : undefined;
+
+    const anyUrl = [url, shareUrl, downloadUrl].find((u) => u && isAllowedOneDriveUrl(u));
+    if (!anyUrl) {
+      res.status(400).json({ error: 'Invalid Microsoft OneDrive / SharePoint file URL.' });
+      return;
+    }
+
+    try {
+      const result = await downloadOneDriveFileServer({
+        url,
+        shareUrl,
+        itemId,
+        driveId,
+        downloadUrl,
+        fileName,
+      });
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.setHeader('Content-Type', result.contentType || 'application/octet-stream');
+      res.send(result.buffer);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Could not download public OneDrive file.';
+      res.status(403).json({ error: message });
+    }
   });
 
   // Verify student payment Transaction ID against Drive "memorizer backup" folder & lock 1 TrxID = 1 Gmail
@@ -1469,12 +2412,24 @@ async function createServer() {
   });
 
   if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
+    const vitePromise = (async () => {
+      const { createServer: createViteServer } = await import('vite');
+      return createViteServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      });
+    })();
+    vitePromise.catch((err) => {
+      console.error('Failed to initialize Vite middleware:', err);
     });
-    app.use(vite.middlewares);
+    app.use(async (req, res, next) => {
+      try {
+        const vite = await vitePromise;
+        vite.middlewares(req, res, next);
+      } catch (err) {
+        next(err);
+      }
+    });
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
@@ -1488,4 +2443,7 @@ async function createServer() {
   });
 }
 
-createServer();
+createServer().catch((err) => {
+  console.error('Fatal server startup error:', err);
+  process.exit(1);
+});

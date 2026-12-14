@@ -17,6 +17,7 @@ import {
   FileSpreadsheet,
   FolderPlus,
   HardDrive,
+  Palette,
   Pencil,
   Play,
   Plus,
@@ -38,9 +39,12 @@ import {
   extractDriveFileId,
   extractDriveFolderId,
   isCourseOrQbSpreadsheet,
+  isOneDriveFolderUrl,
+  isOneDriveUrl,
   listDriveFolderFiles,
   parseExamWorkbookBuffer,
   resolveCourseIdMatch,
+  type OneDriveDownloadHints,
   type ParsedExamWorkbookResult,
 } from '../../services/driveService';
 import {
@@ -68,6 +72,13 @@ import type {
   ExamStatus,
   UserProfile,
 } from '../../types/memorizer';
+import {
+  buildCourseTheme,
+  COURSE_THEME_PRESETS,
+  DEFAULT_COURSE_THEME,
+  normalizeHexColor,
+  resolveCourseTheme,
+} from '../../utils/courseTheme';
 import {
   getTodayDateString,
   normalizeIsoDate,
@@ -105,6 +116,7 @@ interface ExamsHierarchyViewProps {
   onCatalogVersionBumped: (nextVersion: number | null) => void;
   onOpenExamLeaderboard: (examId: string) => void;
   onOpenTemplatesGuide?: (tab: 'exam') => void;
+  onOpenCourseThemes?: (courseId?: string) => void;
 }
 
 const EMPTY_COURSE_FORM: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'> = {
@@ -117,6 +129,7 @@ const EMPTY_COURSE_FORM: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'> 
   defaultEnrolled: false,
   linkedBookIds: [],
   linkedBookTitles: [],
+  theme: { ...DEFAULT_COURSE_THEME },
   sortOrder: 1,
 };
 
@@ -157,6 +170,7 @@ export function ExamsHierarchyView({
   onCatalogVersionBumped,
   onOpenExamLeaderboard,
   onOpenTemplatesGuide,
+  onOpenCourseThemes,
 }: ExamsHierarchyViewProps) {
   const { user, driveAccessToken, reconnectGoogleDrive, clearDriveToken, reconnectingDrive } =
     useAuth();
@@ -178,6 +192,7 @@ export function ExamsHierarchyView({
   // Course modal
   const [courseModalOpen, setCourseModalOpen] = useState(false);
   const [courseForm, setCourseForm] = useState(EMPTY_COURSE_FORM);
+  const [courseThemeHexDraft, setCourseThemeHexDraft] = useState(DEFAULT_COURSE_THEME.accent);
   const [bookSearchQuery, setBookSearchQuery] = useState('');
   const [editingCourseId, setEditingCourseId] = useState<string | null>(null);
   const [savingCourse, setSavingCourse] = useState(false);
@@ -402,12 +417,15 @@ export function ExamsHierarchyView({
     setEditingCourseId(null);
     setBookSearchQuery('');
     setCourseForm({ ...EMPTY_COURSE_FORM, sortOrder: courses.length + 1 });
+    setCourseThemeHexDraft(DEFAULT_COURSE_THEME.accent);
     setCourseModalOpen(true);
   };
 
   const openEditCourse = (c: ExamCourseCatalogItem) => {
+    const resolvedTheme = resolveCourseTheme(c.theme);
     setEditingCourseId(c.courseId);
     setBookSearchQuery('');
+    setCourseThemeHexDraft(resolvedTheme.accent);
     setCourseForm({
       courseId: c.courseId,
       title: c.title,
@@ -416,10 +434,16 @@ export function ExamsHierarchyView({
       sourceUrl: c.sourceUrl,
       driveFileId: c.driveFileId,
       fileName: c.fileName,
+      storageProvider: c.storageProvider,
+      downloadUrl: c.downloadUrl,
+      oneDriveShareUrl: c.oneDriveShareUrl,
+      oneDriveItemId: c.oneDriveItemId,
+      oneDriveDriveId: c.oneDriveDriveId,
       isPublished: c.isPublished,
       defaultEnrolled: c.defaultEnrolled,
       linkedBookIds: c.linkedBookIds ? [...c.linkedBookIds] : [],
       linkedBookTitles: c.linkedBookTitles ? [...c.linkedBookTitles] : [],
+      theme: resolvedTheme,
       sortOrder: c.sortOrder,
     });
     setCourseModalOpen(true);
@@ -489,11 +513,13 @@ export function ExamsHierarchyView({
       ).length;
       const cleanLinkedBookIds = (courseForm.linkedBookIds ?? []).filter(Boolean);
       const cleanLinkedBookTitles = (courseForm.linkedBookTitles ?? []).filter(Boolean);
+      const resolvedTheme = resolveCourseTheme(courseForm.theme);
       const { courseId: savedId, nextVersion } = await saveExamCourse(
         {
           ...courseForm,
           linkedBookIds: cleanLinkedBookIds,
           linkedBookTitles: cleanLinkedBookTitles,
+          theme: resolvedTheme,
           examCount: activeExamCount,
         },
         user.email,
@@ -508,6 +534,7 @@ export function ExamsHierarchyView({
         sourceUrl: courseForm.sourceUrl.trim(),
         linkedBookIds: cleanLinkedBookIds,
         linkedBookTitles: cleanLinkedBookTitles,
+        theme: resolvedTheme,
         examCount: activeExamCount,
         updatedBy: user.email,
       };
@@ -760,6 +787,14 @@ export function ExamsHierarchyView({
           negativeMark: item.negativeMark,
           sheetName: item.sheetName,
           questionCount: item.questionCount,
+          sourceUrl: item.sourceUrl,
+          driveFileId: item.driveFileId,
+          fileName: item.fileName,
+          storageProvider: item.storageProvider,
+          downloadUrl: item.downloadUrl,
+          oneDriveShareUrl: item.oneDriveShareUrl,
+          oneDriveItemId: item.oneDriveItemId,
+          oneDriveDriveId: item.oneDriveDriveId,
           syllabus: item.syllabus,
           instruction: item.instruction,
           isPublished: item.isPublished,
@@ -819,6 +854,14 @@ export function ExamsHierarchyView({
         negativeMark: item.negativeMark,
         sheetName: item.sheetName,
         questionCount: item.questionCount,
+        sourceUrl: item.sourceUrl,
+        driveFileId: item.driveFileId,
+        fileName: item.fileName,
+        storageProvider: item.storageProvider,
+        downloadUrl: item.downloadUrl,
+        oneDriveShareUrl: item.oneDriveShareUrl,
+        oneDriveItemId: item.oneDriveItemId,
+        oneDriveDriveId: item.oneDriveDriveId,
         syllabus: item.syllabus,
         instruction: item.instruction,
         isPublished: item.isPublished,
@@ -943,6 +986,14 @@ export function ExamsHierarchyView({
         negativeMark: Number(inlineDraft.negativeMark) || 0,
         sheetName: inlineDraft.sheetName.trim() || undefined,
         questionCount: item.questionCount,
+        sourceUrl: item.sourceUrl,
+        driveFileId: item.driveFileId,
+        fileName: item.fileName,
+        storageProvider: item.storageProvider,
+        downloadUrl: item.downloadUrl,
+        oneDriveShareUrl: item.oneDriveShareUrl,
+        oneDriveItemId: item.oneDriveItemId,
+        oneDriveDriveId: item.oneDriveDriveId,
         syllabus: inlineDraft.syllabus,
         instruction: inlineDraft.instruction.trim() || undefined,
       };
@@ -1004,17 +1055,47 @@ export function ExamsHierarchyView({
   ) => {
     if (boundExamUrls.length === 0 || !user?.email || !user?.uid) {
       if (!silentIfEmpty) {
-        showToast('Exam Drive URL not set', 'info', 'Set examsSourceUrl under Drive Sources.');
+        showToast('Exam source URL not set', 'info', 'Set examsSourceUrl or examsOneDriveUrl under Drive Sources.');
       }
       return;
     }
 
     setSyncingFolderAll(true);
     try {
-      const workbooksMap = new Map<string, { url: string; fileId?: string; fileName?: string }>();
+      const workbooksMap = new Map<
+        string,
+        {
+          url: string;
+          fileId?: string;
+          fileName?: string;
+          mimeType?: string;
+          provider?: 'google' | 'onedrive';
+          downloadUrl?: string;
+          oneDriveShareUrl?: string;
+          oneDriveItemId?: string;
+          oneDriveDriveId?: string;
+        }
+      >();
 
       for (const sourceUrl of boundExamUrls) {
-        if (extractDriveFolderId(sourceUrl)) {
+        if (isOneDriveUrl(sourceUrl)) {
+          const files = await listDriveFolderFiles(sourceUrl, driveAccessToken);
+          const sheets = files.filter(isCourseOrQbSpreadsheet);
+          sheets.forEach((f) => {
+            if (!workbooksMap.has(f.id)) {
+              workbooksMap.set(f.id, {
+                url: f.oneDriveShareUrl || f.webViewLink || f.downloadUrl || sourceUrl,
+                fileName: f.name,
+                mimeType: f.mimeType,
+                provider: 'onedrive',
+                downloadUrl: f.downloadUrl,
+                oneDriveShareUrl: f.oneDriveShareUrl || f.webViewLink || sourceUrl,
+                oneDriveItemId: f.oneDriveItemId || f.id,
+                oneDriveDriveId: f.oneDriveDriveId,
+              });
+            }
+          });
+        } else if (extractDriveFolderId(sourceUrl)) {
           const files = await listDriveFolderFiles(sourceUrl, driveAccessToken);
           const sheets = files.filter(isCourseOrQbSpreadsheet);
           sheets.forEach((f) => {
@@ -1023,6 +1104,8 @@ export function ExamsHierarchyView({
                 url: f.webViewLink || `https://drive.google.com/file/d/${f.id}/view`,
                 fileId: f.id,
                 fileName: f.name,
+                mimeType: f.mimeType,
+                provider: 'google',
               });
             }
           });
@@ -1030,7 +1113,7 @@ export function ExamsHierarchyView({
           const fid = extractDriveFileId(sourceUrl) ?? undefined;
           const key = fid || sourceUrl;
           if (!workbooksMap.has(key)) {
-            workbooksMap.set(key, { url: sourceUrl, fileId: fid });
+            workbooksMap.set(key, { url: sourceUrl, fileId: fid, provider: 'google' });
           }
         }
       }
@@ -1039,11 +1122,19 @@ export function ExamsHierarchyView({
       if (onlyNewWorkbooks) {
         workbooksToParse = workbooksToParse.filter((wb) => {
           const hasLinkedExamDirectly = examControls.some(
-            (ex) => (wb.fileId && ex.driveFileId === wb.fileId) || ex.sourceUrl === wb.url
+            (ex) =>
+              (wb.fileId && ex.driveFileId === wb.fileId) ||
+              (wb.oneDriveItemId && ex.oneDriveItemId === wb.oneDriveItemId) ||
+              (wb.oneDriveShareUrl && ex.oneDriveShareUrl === wb.oneDriveShareUrl) ||
+              ex.sourceUrl === wb.url
           );
           if (hasLinkedExamDirectly) return false;
           const linkedCourses = courses.filter(
-            (c) => (wb.fileId && c.driveFileId === wb.fileId) || c.sourceUrl === wb.url
+            (c) =>
+              (wb.fileId && c.driveFileId === wb.fileId) ||
+              (wb.oneDriveItemId && c.oneDriveItemId === wb.oneDriveItemId) ||
+              (wb.oneDriveShareUrl && c.oneDriveShareUrl === wb.oneDriveShareUrl) ||
+              c.sourceUrl === wb.url
           );
           if (linkedCourses.length === 0) return true;
           const hasAnyLinkedExam = linkedCourses.some((lc) =>
@@ -1068,12 +1159,37 @@ export function ExamsHierarchyView({
       let lastNextVersion: number | null = null;
 
       for (const wb of workbooksToParse) {
+        const isOd = wb.provider === 'onedrive' || isOneDriveUrl(wb.url);
+        const odHints: OneDriveDownloadHints | undefined = isOd
+          ? {
+              shareUrl: wb.oneDriveShareUrl || wb.url,
+              itemId: wb.oneDriveItemId,
+              driveId: wb.oneDriveDriveId,
+              downloadUrl: wb.downloadUrl,
+              fileName: wb.fileName,
+            }
+          : undefined;
         const buffer = await downloadDriveWorkbookBuffer(
-          wb.fileId || wb.url,
-          undefined,
-          driveAccessToken
+          isOd ? wb.oneDriveShareUrl || wb.url : wb.fileId || wb.url,
+          wb.mimeType,
+          driveAccessToken,
+          odHints
         );
-        const parsed = parseExamWorkbookBuffer(buffer, wb.url, wb.fileId, wb.fileName);
+        const parsed = parseExamWorkbookBuffer(
+          buffer,
+          wb.url,
+          isOd ? undefined : wb.fileId,
+          wb.fileName,
+          isOd
+            ? {
+                storageProvider: 'onedrive',
+                downloadUrl: wb.downloadUrl,
+                oneDriveShareUrl: wb.oneDriveShareUrl || wb.url,
+                oneDriveItemId: wb.oneDriveItemId,
+                oneDriveDriveId: wb.oneDriveDriveId,
+              }
+            : undefined
+        );
         parsed.courses.forEach((c) => {
           const currentCourses = Array.from(mergedCoursesMap.values());
           const matchedId =
@@ -1104,6 +1220,7 @@ export function ExamsHierarchyView({
             courseId: targetCid,
             linkedBookIds: existingCourse?.linkedBookIds,
             linkedBookTitles: existingCourse?.linkedBookTitles,
+            theme: existingCourse?.theme ?? { ...DEFAULT_COURSE_THEME },
           };
           parsedCoursesBatch.push(coursePayload);
           mergedCoursesMap.set(targetCid, {
@@ -1242,7 +1359,9 @@ export function ExamsHierarchyView({
   const handleScanImportSource = async (explicitToken?: string) => {
     const url = importSourceUrl.trim();
     if (!url) {
-      setImportError('Enter a Google Drive Folder URL, Google Sheet URL, or upload a local .xlsx file.');
+      setImportError(
+        'Enter a Google Drive or Microsoft OneDrive Folder/File URL, Google Sheet URL, or upload a local .xlsx file.'
+      );
       return;
     }
     const token = explicitToken ?? driveAccessToken;
@@ -1253,7 +1372,17 @@ export function ExamsHierarchyView({
     setParsedResult(null);
 
     try {
-      if (extractDriveFolderId(url)) {
+      if (isOneDriveUrl(url)) {
+        const files = await listDriveFolderFiles(url, token);
+        const workbooks = files.filter(isCourseOrQbSpreadsheet);
+        if (workbooks.length === 0) {
+          setImportError('No .xlsx, .xls, or .csv files found at this OneDrive link.');
+        } else if (workbooks.length === 1 && !isOneDriveFolderUrl(url)) {
+          await handleSelectDriveWorkbook(workbooks[0]);
+        } else {
+          setDriveFolderFiles(workbooks);
+        }
+      } else if (extractDriveFolderId(url)) {
         const files = await listDriveFolderFiles(url, token);
         const workbooks = files.filter(isCourseOrQbSpreadsheet);
         if (workbooks.length === 0) {
@@ -1271,7 +1400,7 @@ export function ExamsHierarchyView({
       if (err instanceof DriveAuthError) {
         clearDriveToken();
       }
-      setImportError(err instanceof Error ? err.message : 'Unable to scan Drive source.');
+      setImportError(err instanceof Error ? err.message : 'Unable to scan cloud source.');
     } finally {
       setScanningImport(false);
     }
@@ -1281,12 +1410,41 @@ export function ExamsHierarchyView({
     setScanningImport(true);
     setImportError(null);
     try {
-      const buffer = await downloadDriveWorkbookBuffer(file.id, file.mimeType, driveAccessToken);
+      const isOd =
+        file.provider === 'onedrive' ||
+        isOneDriveUrl(file.oneDriveShareUrl || file.webViewLink || '');
+      const shareUrl = isOd
+        ? file.oneDriveShareUrl || file.webViewLink || file.downloadUrl || ''
+        : file.webViewLink || `https://drive.google.com/file/d/${file.id}/view`;
+      const odHints: OneDriveDownloadHints | undefined = isOd
+        ? {
+            shareUrl,
+            itemId: file.oneDriveItemId || file.id,
+            driveId: file.oneDriveDriveId,
+            downloadUrl: file.downloadUrl,
+            fileName: file.name,
+          }
+        : undefined;
+      const buffer = await downloadDriveWorkbookBuffer(
+        isOd ? shareUrl || file.id : file.id,
+        file.mimeType,
+        driveAccessToken,
+        odHints
+      );
       const parsed = parseExamWorkbookBuffer(
         buffer,
-        file.webViewLink || `https://drive.google.com/file/d/${file.id}/view`,
-        file.id,
-        file.name
+        shareUrl,
+        isOd ? undefined : file.id,
+        file.name,
+        isOd
+          ? {
+              storageProvider: 'onedrive',
+              downloadUrl: file.downloadUrl,
+              oneDriveShareUrl: shareUrl || undefined,
+              oneDriveItemId: file.oneDriveItemId || file.id,
+              oneDriveDriveId: file.oneDriveDriveId,
+            }
+          : undefined
       );
       setParsedResult(parsed);
     } catch (err) {
@@ -1305,15 +1463,23 @@ export function ExamsHierarchyView({
     setImportError(null);
     try {
       const buffer = await file.arrayBuffer();
+      const trimmedInput = importSourceUrl.trim();
       const fallbackUrl =
-        importSourceUrl.trim() && !extractDriveFolderId(importSourceUrl.trim())
-          ? importSourceUrl.trim()
+        trimmedInput && !extractDriveFolderId(trimmedInput) && !isOneDriveFolderUrl(trimmedInput)
+          ? trimmedInput
           : '';
+      const isOdFallback = Boolean(fallbackUrl && isOneDriveUrl(fallbackUrl));
       const parsed = parseExamWorkbookBuffer(
         buffer,
         fallbackUrl,
-        fallbackUrl ? (extractDriveFileId(fallbackUrl) ?? undefined) : undefined,
-        file.name
+        fallbackUrl && !isOdFallback ? (extractDriveFileId(fallbackUrl) ?? undefined) : undefined,
+        file.name,
+        isOdFallback
+          ? {
+              storageProvider: 'onedrive',
+              oneDriveShareUrl: fallbackUrl,
+            }
+          : undefined
       );
       setParsedResult(parsed);
     } catch (err) {
@@ -1357,6 +1523,7 @@ export function ExamsHierarchyView({
           courseId: targetCid,
           linkedBookIds: existingCourse?.linkedBookIds,
           linkedBookTitles: existingCourse?.linkedBookTitles,
+          theme: existingCourse?.theme ?? { ...DEFAULT_COURSE_THEME },
         };
         coursesToWrite.push(coursePayload);
         courseMap.set(targetCid, {
@@ -1906,6 +2073,17 @@ export function ExamsHierarchyView({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            {onOpenCourseThemes && (
+              <button
+                type="button"
+                onClick={() => onOpenCourseThemes()}
+                data-tip="Course Themes"
+                aria-label="Course Themes"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <Palette className="h-3.5 w-3.5" />
+              </button>
+            )}
             {courses.length > 0 && (
               <button
                 type="button"
@@ -1999,7 +2177,7 @@ export function ExamsHierarchyView({
       {boundExamUrls.length === 0 && (
         <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/35 dark:text-amber-200">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-400" />
-          <span>Exam Drive source URL not configured.</span>
+          <span>Exam Google Drive / OneDrive source URL not configured.</span>
         </div>
       )}
 
@@ -2107,6 +2285,22 @@ export function ExamsHierarchyView({
 
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
+                        {onOpenCourseThemes ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenCourseThemes(course.courseId)}
+                            data-tip={`Theme: ${resolveCourseTheme(course.theme).accent}`}
+                            aria-label={`Edit theme for ${course.title}`}
+                            className="h-3 w-3 shrink-0 rounded-full ring-1 ring-black/15 transition-transform hover:scale-110"
+                            style={{ backgroundColor: resolveCourseTheme(course.theme).accent }}
+                          />
+                        ) : (
+                          <span
+                            className="h-3 w-3 shrink-0 rounded-full ring-1 ring-black/15"
+                            style={{ backgroundColor: resolveCourseTheme(course.theme).accent }}
+                            aria-hidden="true"
+                          />
+                        )}
                         <button
                           type="button"
                           onClick={() => setAnalyticsTarget({ kind: 'course', course })}
@@ -2397,14 +2591,14 @@ export function ExamsHierarchyView({
             {/* Option A: Google Drive Folder or Sheet URL */}
             <div className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3.5 space-y-2.5 dark:border-zinc-800 dark:bg-zinc-950/60">
               <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
-                1. Scan Google Drive Folder or Google Sheet / Excel URL
+                1. Scan Google Drive / Microsoft OneDrive Folder or Spreadsheet URL
               </label>
               <div className="flex flex-col gap-2 sm:flex-row">
                 <input
                   type="url"
                   value={importSourceUrl}
                   onChange={(e) => setImportSourceUrl(e.target.value)}
-                  placeholder="https://drive.google.com/... or https://docs.google.com/spreadsheets/..."
+                  placeholder="https://drive.google.com/... or https://1drv.ms/..."
                   className="h-8 flex-1 rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                 />
                 <button
@@ -2508,7 +2702,7 @@ export function ExamsHierarchyView({
                 </div>
                 {parsedResult.courses.some((c) => !c.sourceUrl.trim()) && (
                   <p className="mt-1.5 rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-200">
-                    Warning: Local files have no Google Drive URL. Paste the Google Drive / Sheet URL in step 1 (or edit the course later) so app users can download the exam questions.
+                    Warning: Local files have no cloud URL. Paste the Google Drive / OneDrive URL in step 1 (or edit the course later) so app users can download the exam questions.
                   </p>
                 )}
               </div>
@@ -2640,6 +2834,89 @@ export function ExamsHierarchyView({
                   className="mt-1 w-full rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                 />
               </div>
+
+              {/* Single Accent Course Theme Selector */}
+              {(() => {
+                const modalTheme = resolveCourseTheme(courseForm.theme);
+                return (
+                  <div className="rounded-xl border border-[#EEF0F3] bg-[#F6F7F9] p-3.5 space-y-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-[#111827] dark:text-slate-200">
+                        Course Theme (Single Accent)
+                      </span>
+                      <span className="font-mono text-[11px] text-[#6B7280] dark:text-slate-400">
+                        {modalTheme.accent} · tint {modalTheme.tint}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {COURSE_THEME_PRESETS.map((preset) => {
+                        const selected = modalTheme.accent === preset.accent;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => {
+                              const nextTheme = buildCourseTheme(preset.accent);
+                              setCourseThemeHexDraft(nextTheme.accent);
+                              setCourseForm((prev) => ({
+                                ...prev,
+                                theme: nextTheme,
+                              }));
+                            }}
+                            aria-label={`Use ${preset.name} (${preset.accent})`}
+                            data-tip={`${preset.name} · ${preset.accent}`}
+                            className="flex h-6 w-6 items-center justify-center rounded-full"
+                            style={{
+                              backgroundColor: preset.accent,
+                              boxShadow: selected
+                                ? `0 0 0 2px #FFFFFF, 0 0 0 3.5px ${preset.accent}`
+                                : 'inset 0 0 0 1px rgba(17,24,39,0.12)',
+                            }}
+                          >
+                            {selected && <Check className="h-3 w-3 text-white" />}
+                          </button>
+                        );
+                      })}
+
+                      <div className="ml-auto flex h-7 items-center gap-1.5 rounded-lg border border-[#EEF0F3] bg-white px-2 dark:border-slate-700 dark:bg-slate-900">
+                        <input
+                          type="color"
+                          value={modalTheme.accent}
+                          onChange={(e) => {
+                            const nextTheme = buildCourseTheme(e.target.value);
+                            setCourseThemeHexDraft(nextTheme.accent);
+                            setCourseForm((prev) => ({
+                              ...prev,
+                              theme: nextTheme,
+                            }));
+                          }}
+                          aria-label="Custom course accent color"
+                          className="h-4 w-4 shrink-0 cursor-pointer border-0 bg-transparent p-0"
+                        />
+                        <input
+                          type="text"
+                          maxLength={7}
+                          value={courseThemeHexDraft}
+                          onChange={(e) => {
+                            const rawVal = e.target.value;
+                            setCourseThemeHexDraft(rawVal);
+                            const normalized = normalizeHexColor(rawVal);
+                            if (normalized) {
+                              setCourseForm((prev) => ({
+                                ...prev,
+                                theme: buildCourseTheme(normalized),
+                              }));
+                            }
+                          }}
+                          onBlur={() => setCourseThemeHexDraft(modalTheme.accent)}
+                          className="w-16 bg-transparent font-mono text-[11px] uppercase text-[#111827] focus:outline-none dark:text-slate-100"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
                 <div className="flex flex-wrap items-center justify-between gap-2">

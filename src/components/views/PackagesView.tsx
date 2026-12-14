@@ -47,6 +47,7 @@ import { useToast } from '../../contexts/ToastContext';
 import {
   extractDriveFileId,
   isCourseOrQbSpreadsheet,
+  isOneDriveUrl,
   listDriveFolderFiles,
   resolveCourseIdMatch,
 } from '../../services/driveService';
@@ -54,6 +55,7 @@ import {
   approveOrGrantPackageEnrollment,
   deletePackageItem,
   fetchAllPackageEnrollments,
+  getCategorySourceUrls,
   isApprovedEnrollmentStatus,
   rejectPackageEnrollmentAdmin,
   revokePackageEnrollmentAdmin,
@@ -71,6 +73,7 @@ import {
   PACKAGE_ROUTE_OPTIONS,
   type ContentCatalogItem,
   type ContentSourcesConfig,
+  type DriveFileItem,
   type ExamControlItem,
   type ExamCourseCatalogItem,
   type PackageBannerMode,
@@ -603,7 +606,8 @@ export function PackagesView({
         title: c?.title || existing?.title || cid,
         subtitle: c?.category || existing?.subtitle,
         courseKey: c?.courseKey || existing?.courseKey,
-        driveFileId: c?.driveFileId || existing?.driveFileId,
+        driveFileId:
+          c?.storageProvider === 'onedrive' ? undefined : c?.driveFileId || existing?.driveFileId,
       });
     });
 
@@ -616,7 +620,8 @@ export function PackagesView({
         title: q?.title || existing?.title || qid,
         subtitle: q?.category || existing?.subtitle,
         courseKey: q?.courseKey || existing?.courseKey,
-        driveFileId: q?.driveFileId || existing?.driveFileId,
+        driveFileId:
+          q?.storageProvider === 'onedrive' ? undefined : q?.driveFileId || existing?.driveFileId,
       });
     });
 
@@ -631,7 +636,8 @@ export function PackagesView({
         title: ec?.title || existing?.title || ecId,
         subtitle:
           ec?.subtitle || (ecExamCount > 0 ? `${ecExamCount} Exams` : existing?.subtitle),
-        driveFileId: ec?.driveFileId || existing?.driveFileId,
+        driveFileId:
+          ec?.storageProvider === 'onedrive' ? undefined : ec?.driveFileId || existing?.driveFileId,
         examCount: ecExamCount,
       });
     });
@@ -753,31 +759,64 @@ export function PackagesView({
       return;
     }
 
-    const folderUrl =
-      target === 'course'
-        ? sources.coursesDriveUrl.trim() || DEFAULT_CONTENT_SOURCES.coursesDriveUrl
-        : sources.questionBankDriveUrl.trim() || DEFAULT_CONTENT_SOURCES.questionBankDriveUrl;
+    const configuredUrls = getCategorySourceUrls(sources, target);
+    const urlsToScan =
+      configuredUrls.length > 0
+        ? configuredUrls
+        : !sources.existsInFirestore
+          ? [
+              target === 'course'
+                ? DEFAULT_CONTENT_SOURCES.coursesDriveUrl
+                : DEFAULT_CONTENT_SOURCES.questionBankDriveUrl,
+            ]
+          : [];
+
+    if (urlsToScan.length === 0) {
+      showToast('No folder URL configured', 'info', 'Add a Google Drive or OneDrive folder URL in Sources.');
+      return;
+    }
 
     setSyncingDriveCombo(target);
     try {
-      const files = await listDriveFolderFiles(folderUrl, driveAccessToken);
-      const validFiles = files.filter(isCourseOrQbSpreadsheet);
+      const filesById = new Map<string, DriveFileItem>();
+      let scannedGoogle = false;
+      let scannedOneDrive = false;
+
+      for (const folderUrl of urlsToScan) {
+        if (isOneDriveUrl(folderUrl)) {
+          scannedOneDrive = true;
+        } else {
+          scannedGoogle = true;
+        }
+        const files = await listDriveFolderFiles(folderUrl, driveAccessToken);
+        files.filter(isCourseOrQbSpreadsheet).forEach((f) => {
+          if (!filesById.has(f.id)) filesById.set(f.id, f);
+        });
+      }
+
+      const validFiles = Array.from(filesById.values());
       const result = await syncDriveFilesToCatalog(
         target,
         validFiles,
         contentCatalog,
         user.email,
-        user.uid
+        user.uid,
+        {
+          scannedProviders: {
+            google: scannedGoogle,
+            onedrive: scannedOneDrive,
+          },
+        }
       );
       onContentCatalogChange(result.mergedItems);
       onCatalogVersionBumped(result.nextVersion);
       showToast(
-        `Synced ${target === 'course' ? 'Courses' : 'Question Bank'} from Drive`,
+        `Synced ${target === 'course' ? 'Courses' : 'Question Bank'} from Sources`,
         'success',
-        `${validFiles.length} Drive files checked (${result.addedCount} added)`
+        `${validFiles.length} cloud file(s) checked (${result.addedCount} added)`
       );
     } catch (err) {
-      showToast('Drive sync failed', 'error', err instanceof Error ? err.message : undefined);
+      showToast('Source sync failed', 'error', err instanceof Error ? err.message : undefined);
     } finally {
       setSyncingDriveCombo(null);
     }
@@ -2047,7 +2086,7 @@ export function PackagesView({
               <div className="flex items-center justify-between gap-2 border-b border-zinc-100 pb-3 dark:border-zinc-800">
                 <div>
                   <h3 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                    Backup Drive Folder
+                    Backup Cloud Folder (Google Drive / OneDrive)
                   </h3>
                   <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
                     Share as Viewer for Transaction ID files (.json, .xlsx, .csv, Sheet).
@@ -2068,7 +2107,7 @@ export function PackagesView({
               <div className="mt-3 space-y-3">
                 <div>
                   <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
-                    memorizer backup Google Drive Folder URL *
+                    memorizer backup Folder URL (Google Drive or OneDrive) *
                   </label>
                   <input
                     type="url"
@@ -2079,7 +2118,7 @@ export function PackagesView({
                         memorizerBackupFolderUrl: e.target.value,
                       }))
                     }
-                    placeholder="https://drive.google.com/drive/folders/..."
+                    placeholder="https://drive.google.com/drive/folders/... or https://1drv.ms/f/..."
                     className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
                 </div>

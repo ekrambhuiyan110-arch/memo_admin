@@ -83,16 +83,42 @@ export function OverviewView({
   const qbItems = contentCatalog.filter((c) => c.type === 'qb' && !c.isDeleted);
 
   const sourceEntries = [
-    { key: 'coursesDriveUrl', label: 'Courses Folder', url: sources.coursesDriveUrl },
+    {
+      key: 'coursesDriveUrl',
+      label: 'Courses Folder',
+      url: sources.coursesDriveUrl,
+      oneDriveUrl: sources.coursesOneDriveUrl,
+    },
     {
       key: 'questionBankDriveUrl',
       label: 'Question Bank Folder',
       url: sources.questionBankDriveUrl,
+      oneDriveUrl: sources.questionBankOneDriveUrl,
     },
-    { key: 'booksDriveUrl', label: 'Books Folder', url: sources.booksDriveUrl },
-    { key: 'apkUploadDriveUrl', label: 'APK Upload Drive', url: sources.apkUploadDriveUrl },
-    { key: 'articlesSourceUrl', label: 'Articles Source', url: sources.articlesSourceUrl },
-    { key: 'examsSourceUrl', label: 'Exams Source', url: sources.examsSourceUrl },
+    {
+      key: 'booksDriveUrl',
+      label: 'Books Folder',
+      url: sources.booksDriveUrl,
+      oneDriveUrl: sources.booksOneDriveUrl,
+    },
+    {
+      key: 'apkUploadDriveUrl',
+      label: 'APK Upload Drive',
+      url: sources.apkUploadDriveUrl,
+      oneDriveUrl: sources.apkUploadOneDriveUrl,
+    },
+    {
+      key: 'articlesSourceUrl',
+      label: 'Articles Source',
+      url: sources.articlesSourceUrl,
+      oneDriveUrl: sources.articlesOneDriveUrl,
+    },
+    {
+      key: 'examsSourceUrl',
+      label: 'Exams Source',
+      url: sources.examsSourceUrl,
+      oneDriveUrl: sources.examsOneDriveUrl,
+    },
   ];
 
   const publishedCoursesCount = courses.filter((c) => c.isPublished).length;
@@ -328,7 +354,9 @@ export function OverviewView({
               </thead>
               <tbody className={EXCEL_TBODY}>
                 {sourceEntries.map((item, idx) => {
-                  const hasUrl = item.url.trim().length > 0 && isSafeHttpUrl(item.url);
+                  const hasGoogle = item.url.trim().length > 0 && isSafeHttpUrl(item.url);
+                  const hasOneDrive =
+                    item.oneDriveUrl.trim().length > 0 && isSafeHttpUrl(item.oneDriveUrl);
                   return (
                     <tr key={item.key} className={EXCEL_TR}>
                       <td className={EXCEL_TD_INDEX}>{idx + 1}</td>
@@ -338,22 +366,56 @@ export function OverviewView({
                         {item.label}
                       </td>
                       <td
-                        className={`${EXCEL_TD} max-w-[260px] truncate text-[11px] text-slate-500 dark:text-slate-400`}
+                        className={`${EXCEL_TD} max-w-[260px] text-[11px] text-slate-500 dark:text-slate-400`}
                       >
-                        {hasUrl ? item.url : 'Not set'}
+                        {!hasGoogle && !hasOneDrive ? (
+                          'Not set'
+                        ) : (
+                          <div className="space-y-0.5">
+                            {hasGoogle && (
+                              <p className="truncate" title={item.url}>
+                                {item.url}
+                              </p>
+                            )}
+                            {hasOneDrive && (
+                              <p
+                                className="truncate text-sky-600 dark:text-sky-400"
+                                title={item.oneDriveUrl}
+                              >
+                                OneDrive: {item.oneDriveUrl}
+                              </p>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className={`${EXCEL_TD} text-right whitespace-nowrap`}>
-                        {hasUrl ? (
-                          <a
-                            href={item.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            aria-label={`Open ${item.label}`}
-                            data-tip="Open in Drive"
-                            className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors ${SECTION_THEME.sources.softBtn}`}
-                          >
-                            <ExternalLink className="h-3 w-3" />
-                          </a>
+                        {hasGoogle || hasOneDrive ? (
+                          <div className="inline-flex items-center justify-end gap-1">
+                            {hasGoogle && (
+                              <a
+                                href={item.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                aria-label={`Open ${item.label} in Google Drive`}
+                                data-tip="Open in Google Drive"
+                                className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors ${SECTION_THEME.sources.softBtn}`}
+                              >
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
+                            )}
+                            {hasOneDrive && (
+                              <a
+                                href={item.oneDriveUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                aria-label={`Open ${item.label} in OneDrive`}
+                                data-tip="Open in OneDrive"
+                                className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-sky-50 text-sky-600 transition-colors hover:bg-sky-100 dark:bg-sky-950/60 dark:text-sky-400 dark:hover:bg-sky-900/60"
+                              >
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
+                            )}
+                          </div>
                         ) : (
                           <button
                             type="button"
