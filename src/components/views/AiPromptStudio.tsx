@@ -75,10 +75,35 @@ export function AiPromptStudio({
       inputs.runningDate
   );
 
+  const copyTextWithFallback = async (text: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return;
+      } catch {
+        // Fall through to execCommand fallback
+      }
+    }
+    if (typeof document !== 'undefined') {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      textarea.style.pointerEvents = 'none';
+      document.body.appendChild(textarea);
+      textarea.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(textarea);
+      if (ok) return;
+    }
+    throw new Error('Clipboard unavailable');
+  };
+
   const handleCopyPrompt = async (mode: AiPromptMode, text: string) => {
     const key = `${activeSection.id}:${mode}`;
     try {
-      await navigator.clipboard.writeText(text);
+      await copyTextWithFallback(text);
       setCopiedMode(key);
       showToast(
         'AI প্রম্পট কপি হয়েছে',
@@ -167,7 +192,7 @@ export function AiPromptStudio({
       <div className="border-b border-slate-200/80 px-4 py-3 dark:border-slate-800">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
-            ঐচ্ছিক কাস্টমাইজেশন{' '}
+            <span>ঐচ্ছিক কাস্টমাইজেশন </span>
             <span className="font-normal text-slate-500 dark:text-slate-400">
               (ফাঁকা রাখলে প্রম্পটে ডিফল্ট গাইড প্লেসহোল্ডার থাকবে)
             </span>
@@ -179,7 +204,7 @@ export function AiPromptStudio({
               className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
             >
               <RotateCcw className="h-3 w-3" />
-              রিসেট
+              <span>রিসেট</span>
             </button>
           )}
         </div>
@@ -279,15 +304,15 @@ export function AiPromptStudio({
               className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-medium text-white whitespace-nowrap transition-colors hover:bg-indigo-700"
             >
               {copiedMode === `${activeSection.id}:with_resource` ? (
-                <>
-                  <Check className="h-3.5 w-3.5" />
-                  কপি হয়েছে
-                </>
+                <span key="copied" className="inline-flex items-center gap-1.5">
+                  <Check className="h-3.5 w-3.5 shrink-0" />
+                  <span>কপি হয়েছে</span>
+                </span>
               ) : (
-                <>
-                  <Copy className="h-3.5 w-3.5" />
-                  প্রম্পট কপি
-                </>
+                <span key="idle" className="inline-flex items-center gap-1.5">
+                  <Copy className="h-3.5 w-3.5 shrink-0" />
+                  <span>প্রম্পট কপি</span>
+                </span>
               )}
             </button>
           </div>
@@ -317,15 +342,15 @@ export function AiPromptStudio({
               className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-800 whitespace-nowrap transition-colors hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800 dark:border-slate-700 dark:bg-zinc-900 dark:text-slate-100 dark:hover:border-emerald-700 dark:hover:bg-emerald-950/50 dark:hover:text-emerald-300"
             >
               {copiedMode === `${activeSection.id}:from_scratch` ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                  কপি হয়েছে
-                </>
+                <span key="copied" className="inline-flex items-center gap-1.5">
+                  <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <span>কপি হয়েছে</span>
+                </span>
               ) : (
-                <>
-                  <Copy className="h-3.5 w-3.5" />
-                  প্রম্পট কপি
-                </>
+                <span key="idle" className="inline-flex items-center gap-1.5">
+                  <Copy className="h-3.5 w-3.5 shrink-0" />
+                  <span>প্রম্পট কপি</span>
+                </span>
               )}
             </button>
           </div>

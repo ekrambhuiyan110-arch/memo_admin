@@ -195,51 +195,47 @@ service cloud.firestore {
       allow delete: if isOwner(userId) || isAdmin();
     }
 
-    match /examQuestionStats/{examId}/questions/{questionId} {
+    // Single-document aggregate per-exam question stats (1 write & 1 read per exam; no personal data exposed)
+    match /examQuestionStats/{examId} {
       allow read: if isSignedIn();
       allow create: if (isSignedIn() && isNotSuspended(request.auth.uid)
-        && request.resource.data.keys().hasAll(['examId', 'questionId', 'rightCount', 'wrongCount', 'skippedCount', 'totalCount'])
+        && request.resource.data.keys().hasAll(['examId', 'totalSubmissions', 'stats'])
         && request.resource.data.examId == examId
-        && request.resource.data.questionId == questionId
-        && request.resource.data.rightCount is int && request.resource.data.rightCount >= 0 && request.resource.data.rightCount <= 1
-        && request.resource.data.wrongCount is int && request.resource.data.wrongCount >= 0 && request.resource.data.wrongCount <= 1
-        && request.resource.data.skippedCount is int && request.resource.data.skippedCount >= 0 && request.resource.data.skippedCount <= 1
-        && request.resource.data.totalCount == 1
-        && (request.resource.data.rightCount + request.resource.data.wrongCount + request.resource.data.skippedCount) == 1)
+        && request.resource.data.totalSubmissions is int && request.resource.data.totalSubmissions == 1
+        && request.resource.data.stats is map && request.resource.data.stats.size() <= 1000)
         || isAdmin();
       allow update: if (isSignedIn() && isNotSuspended(request.auth.uid)
         && request.resource.data.examId == examId
-        && request.resource.data.questionId == questionId
-        && resource.data.rightCount is int
-        && resource.data.wrongCount is int
-        && resource.data.skippedCount is int
-        && resource.data.totalCount is int
-        && request.resource.data.rightCount is int && request.resource.data.rightCount >= resource.data.rightCount && request.resource.data.rightCount <= resource.data.rightCount + 1
-        && request.resource.data.wrongCount is int && request.resource.data.wrongCount >= resource.data.wrongCount && request.resource.data.wrongCount <= resource.data.wrongCount + 1
-        && request.resource.data.skippedCount is int && request.resource.data.skippedCount >= resource.data.skippedCount && request.resource.data.skippedCount <= resource.data.skippedCount + 1
-        && request.resource.data.totalCount == resource.data.totalCount + 1
-        && (request.resource.data.rightCount + request.resource.data.wrongCount + request.resource.data.skippedCount) == request.resource.data.totalCount)
+        && request.resource.data.totalSubmissions is int
+        && (!('totalSubmissions' in resource.data) || request.resource.data.totalSubmissions == resource.data.totalSubmissions + 1)
+        && request.resource.data.stats is map && request.resource.data.stats.size() <= 1000)
         || isAdmin();
       allow delete: if isAdmin();
     }
 
+    // Legacy per-question subcollection kept read-only for backward compatibility with older exams
+    match /examQuestionStats/{examId}/questions/{questionId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
     match /appConfig/{configId} {
-      allow read: if configId == 'payment' || isSignedIn();
+      allow read: if true;
       allow write: if isAdmin();
     }
 
     match /contentCatalog/{itemId} {
-      allow read: if isSignedIn();
+      allow read: if true;
       allow write: if isAdmin();
     }
 
     match /examCourseCatalog/{courseId} {
-      allow read: if isSignedIn();
+      allow read: if true;
       allow write: if isAdmin();
     }
 
     match /examControls/{examId} {
-      allow read: if isSignedIn();
+      allow read: if true;
       allow write: if isAdmin();
     }
 
