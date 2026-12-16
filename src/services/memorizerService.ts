@@ -1936,19 +1936,89 @@ export async function toggleCoursePublished(
   }
 }
 
-export async function deleteExamCourse(courseId: string, adminUid: string): Promise<number | null> {
+export async function deleteExamCourse(
+  courseId: string,
+  adminUid: string,
+  cascadeExamIds: string[] = []
+): Promise<number | null> {
   const firestore = requireDb();
   const docId = sanitizeDocId(courseId);
   const path = `examCourseCatalog/${docId}`;
+  const cleanExamIds = Array.from(
+    new Set(cascadeExamIds.map((id) => sanitizeDocId(id)).filter(Boolean))
+  );
+
   try {
-    await runResilientWrite(
-      'Deleting exam course',
-      () => deleteDoc(doc(firestore, 'examCourseCatalog', docId)),
-      [{ docPath: path, deleteDoc: true }]
-    );
+    if (cleanExamIds.length === 0) {
+      await runResilientWrite(
+        'Deleting exam course',
+        () => deleteDoc(doc(firestore, 'examCourseCatalog', docId)),
+        [{ docPath: path, deleteDoc: true }]
+      );
+    } else {
+      const targets: Array<{ collectionName: 'examCourseCatalog' | 'examControls'; docId: string }> = [
+        { collectionName: 'examCourseCatalog', docId },
+        ...cleanExamIds.map((eid) => ({ collectionName: 'examControls' as const, docId: eid })),
+      ];
+      for (let i = 0; i < targets.length; i += 400) {
+        const slice = targets.slice(i, i + 400);
+        await runResilientWrite(
+          'Deleting exam course and its exams',
+          async () => {
+            const batch = writeBatch(firestore);
+            slice.forEach((t) => {
+              batch.delete(doc(firestore, t.collectionName, t.docId));
+            });
+            await batch.commit();
+          },
+          slice.map((t) => ({
+            docPath: `${t.collectionName}/${t.docId}`,
+            deleteDoc: true,
+          }))
+        );
+      }
+    }
     return await bumpCatalogVersion(adminUid);
   } catch (error) {
     throw formatFirestoreError(error, OperationType.DELETE, path, getCurrentUser());
+  }
+}
+
+export async function pruneMissingDriveExamData(
+  courseIds: string[],
+  examIds: string[],
+  adminUid: string
+): Promise<number | null> {
+  const firestore = requireDb();
+  const cleanCourseIds = Array.from(new Set(courseIds.map((id) => sanitizeDocId(id)).filter(Boolean)));
+  const cleanExamIds = Array.from(new Set(examIds.map((id) => sanitizeDocId(id)).filter(Boolean)));
+  const targets: Array<{ collectionName: 'examCourseCatalog' | 'examControls'; docId: string }> = [
+    ...cleanCourseIds.map((cid) => ({ collectionName: 'examCourseCatalog' as const, docId: cid })),
+    ...cleanExamIds.map((eid) => ({ collectionName: 'examControls' as const, docId: eid })),
+  ];
+  if (targets.length === 0) return null;
+
+  try {
+    for (let i = 0; i < targets.length; i += 400) {
+      const slice = targets.slice(i, i + 400);
+      await runResilientWrite(
+        'Cleanup missing exam catalog items',
+        async () => {
+          const batch = writeBatch(firestore);
+          slice.forEach((t) => {
+            batch.delete(doc(firestore, t.collectionName, t.docId));
+          });
+          await batch.commit();
+        },
+        slice.map((t) => ({
+          docPath: `${t.collectionName}/${t.docId}`,
+          deleteDoc: true,
+        }))
+      );
+    }
+    return await bumpCatalogVersion(adminUid);
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.DELETE, 'examControls', getCurrentUser());
   }
 }
 

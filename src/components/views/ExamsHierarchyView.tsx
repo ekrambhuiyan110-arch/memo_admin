@@ -47,6 +47,7 @@ import {
   deleteExamControl,
   deleteExamCourse,
   importParsedExamWorkbook,
+  pruneMissingDriveExamData,
   saveExamControl,
   saveExamCourse,
   syncDailyExamStatuses,
@@ -66,6 +67,7 @@ import type {
   ExamControlItem,
   ExamCourseCatalogItem,
   ExamStatus,
+  FirestoreDateValue,
   PackageItem,
   UserProfile,
 } from '../../types/memorizer';
@@ -156,6 +158,20 @@ const EMPTY_CONTROL_FORM: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
 
 const SUGGESTED_SUBJECTS = ['English', 'Bangla', 'Math', 'GK', 'Model Test', 'General'];
 
+function toExamUpdatedEpochMs(val: FirestoreDateValue): number {
+  if (val == null) return 0;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+  if (typeof val === 'string') {
+    const ms = Date.parse(val);
+    return Number.isFinite(ms) ? ms : 0;
+  }
+  if (typeof val === 'object') {
+    if ('toMillis' in val && typeof val.toMillis === 'function') return val.toMillis();
+    if ('seconds' in val && typeof val.seconds === 'number') return val.seconds * 1000;
+  }
+  return 0;
+}
+
 export function ExamsHierarchyView({
   loading,
   examsSourceUrl,
@@ -235,6 +251,18 @@ export function ExamsHierarchyView({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [syncingDaily, setSyncingDaily] = useState(false);
   const [syncingFolderAll, setSyncingFolderAll] = useState(false);
+  const [missingFromDrive, setMissingFromDrive] = useState<{
+    courseIds: string[];
+    examIds: string[];
+    titles: string[];
+  } | null>(null);
+  const [pruningDriveMissing, setPruningDriveMissing] = useState(false);
+  const [confirmPruneDriveOpen, setConfirmPruneDriveOpen] = useState(false);
+  const [deletingAllOrphans, setDeletingAllOrphans] = useState(false);
+  const [confirmDeleteOrphansOpen, setConfirmDeleteOrphansOpen] = useState(false);
+  const [deletingDuplicates, setDeletingDuplicates] = useState(false);
+  const [confirmDeleteDuplicatesOpen, setConfirmDeleteDuplicatesOpen] = useState(false);
+  const [dismissedDuplicatesKey, setDismissedDuplicatesKey] = useState('');
   const [previewCourse, setPreviewCourse] = useState<ExamCourseCatalogItem | null>(null);
   const autoScannedFolderRef = useRef<string>('');
   const syncedCountsSignatureRef = useRef<string>('');
@@ -415,6 +443,49 @@ export function ExamsHierarchyView({
       ),
     [filteredExams, courseIdsSet, resolveExamCourseId]
   );
+
+  // Duplicate exams sharing the same courseId + non-empty sheetName (typically left behind after renaming ExamTitle in Excel)
+  const duplicateSheetExams = useMemo(() => {
+    const groups = new Map<string, ExamControlItem[]>();
+    examControls.forEach((ex) => {
+      const cleanSheet = ex.sheetName?.trim().toLowerCase();
+      if (!cleanSheet) return;
+      const cids = getExamCourseIdsList(ex).map((cid) => resolveExamCourseId(cid));
+      const primaryCid = cids[0] || ex.courseId || '';
+      if (!primaryCid) return;
+      const key = `${primaryCid}::${cleanSheet}`;
+      const list = groups.get(key) ?? [];
+      list.push(ex);
+      groups.set(key, list);
+    });
+
+    const staleSet = new Set<string>();
+    const staleTitles: string[] = [];
+    groups.forEach((list) => {
+      if (list.length <= 1) return;
+      const sorted = [...list].sort((a, b) => {
+        const timeDiff = toExamUpdatedEpochMs(b.updatedAt) - toExamUpdatedEpochMs(a.updatedAt);
+        if (timeDiff !== 0) return timeDiff;
+        const pubDiff = (b.isPublished !== false ? 1 : 0) - (a.isPublished !== false ? 1 : 0);
+        if (pubDiff !== 0) return pubDiff;
+        return (b.questionCount ?? 0) - (a.questionCount ?? 0);
+      });
+      sorted.slice(1).forEach((dup) => {
+        if (!staleSet.has(dup.examId)) {
+          staleSet.add(dup.examId);
+          staleTitles.push(dup.title || dup.examId);
+        }
+      });
+    });
+
+    const examIds = Array.from(staleSet);
+    return {
+      examIds,
+      titles: staleTitles,
+      signature: examIds.slice().sort().join('|'),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [examControls, resolveExamCourseId]);
 
   const toggleCourseCollapse = (courseId: string) => {
     setCollapsedCourses((prev) => {
@@ -603,14 +674,39 @@ export function ExamsHierarchyView({
     }
   };
 
+  const exclusiveExamsForDeletingCourse = useMemo(() => {
+    if (!deletingCourse) return [];
+    const targetId = deletingCourse.courseId;
+    const otherCourses = courses.filter((c) => c.courseId !== targetId);
+    return examControls.filter((ex) => {
+      if (!examBelongsToCourse(ex, targetId)) return false;
+      return !otherCourses.some((other) => examBelongsToCourse(ex, other.courseId));
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deletingCourse, courses, examControls]);
+
   const handleConfirmDeleteCourse = async () => {
     if (!deletingCourse || !user?.uid) return;
     setBusyId(deletingCourse.courseId);
     try {
-      const nextVersion = await deleteExamCourse(deletingCourse.courseId, user.uid);
-      onCoursesChange(courses.filter((c) => c.courseId !== deletingCourse.courseId));
+      const cascadeIds = exclusiveExamsForDeletingCourse.map((e) => e.examId);
+      const cascadeSet = new Set(cascadeIds);
+      const nextVersion = await deleteExamCourse(deletingCourse.courseId, user.uid, cascadeIds);
+      const nextCourses = courses.filter((c) => c.courseId !== deletingCourse.courseId);
+      const nextExams = examControls.filter((e) => !cascadeSet.has(e.examId));
+      onCoursesChange(nextCourses);
+      onExamControlsChange(nextExams);
+      if (user.email) {
+        void syncLinkedPackagesSafe([deletingCourse.courseId], nextCourses, nextExams, user.email);
+      }
       onCatalogVersionBumped(nextVersion);
-      showToast('Exam course deleted', 'success', deletingCourse.title);
+      showToast(
+        'Exam course deleted',
+        'success',
+        cascadeIds.length > 0
+          ? `${deletingCourse.title} (+${cascadeIds.length} exam(s))`
+          : deletingCourse.title
+      );
       setDeletingCourse(null);
     } catch (err) {
       showToast('Delete failed', 'error', err instanceof Error ? err.message : undefined);
@@ -1058,15 +1154,23 @@ export function ExamsHierarchyView({
           mimeType?: string;
         }
       >();
+      let hasSuccessfulFolderScan = false;
+      const scannedDriveFileIds = new Set<string>();
+      const scannedUrls = new Set<string>();
 
       for (const sourceUrl of boundExamUrls) {
         if (extractDriveFolderId(sourceUrl)) {
           const files = await listDriveFolderFiles(sourceUrl, driveAccessToken);
+          hasSuccessfulFolderScan = true;
           const sheets = files.filter(isCourseOrQbSpreadsheet);
           sheets.forEach((f) => {
+            scannedDriveFileIds.add(f.id);
+            const fallbackViewUrl = `https://drive.google.com/file/d/${f.id}/view`;
+            if (f.webViewLink) scannedUrls.add(f.webViewLink);
+            scannedUrls.add(fallbackViewUrl);
             if (!workbooksMap.has(f.id)) {
               workbooksMap.set(f.id, {
-                url: f.webViewLink || `https://drive.google.com/file/d/${f.id}/view`,
+                url: f.webViewLink || fallbackViewUrl,
                 fileId: f.id,
                 fileName: f.name,
                 mimeType: f.mimeType,
@@ -1075,12 +1179,66 @@ export function ExamsHierarchyView({
           });
         } else {
           const fid = extractDriveFileId(sourceUrl) ?? undefined;
+          if (fid) scannedDriveFileIds.add(fid);
+          scannedUrls.add(sourceUrl);
           const key = fid || sourceUrl;
           if (!workbooksMap.has(key)) {
             workbooksMap.set(key, { url: sourceUrl, fileId: fid });
           }
         }
       }
+
+      const detectMissingDriveItems = (
+        targetCourses: ExamCourseCatalogItem[],
+        targetExams: ExamControlItem[]
+      ) => {
+        if (!hasSuccessfulFolderScan) return;
+        const missingCourseSet = new Set<string>();
+        const missingTitles: string[] = [];
+
+        targetCourses.forEach((c) => {
+          const fid = c.driveFileId?.trim() || extractDriveFileId(c.sourceUrl || '') || '';
+          if (!fid) return;
+          if (!scannedDriveFileIds.has(fid) && !scannedUrls.has((c.sourceUrl || '').trim())) {
+            missingCourseSet.add(c.courseId);
+            missingTitles.push(c.title || c.courseId);
+          }
+        });
+
+        const survivingCourses = targetCourses.filter((c) => !missingCourseSet.has(c.courseId));
+        const missingExamSet = new Set<string>();
+
+        targetExams.forEach((ex) => {
+          const fid = ex.driveFileId?.trim() || extractDriveFileId(ex.sourceUrl || '') || '';
+          const missingFile =
+            Boolean(fid) &&
+            !scannedDriveFileIds.has(fid) &&
+            !scannedUrls.has((ex.sourceUrl || '').trim());
+          const belongsOnlyToMissingCourse =
+            getExamCourseIdsList(ex).some((cid) => missingCourseSet.has(resolveCourseIdMatch(cid, targetCourses) || cid)) &&
+            !survivingCourses.some((sc) =>
+              getExamCourseIdsList(ex).some(
+                (cid) => cid === sc.courseId || resolveCourseIdMatch(cid, targetCourses) === sc.courseId
+              )
+            );
+          if (missingFile || belongsOnlyToMissingCourse) {
+            missingExamSet.add(ex.examId);
+            if (!belongsOnlyToMissingCourse) {
+              missingTitles.push(ex.title || ex.examId);
+            }
+          }
+        });
+
+        if (missingCourseSet.size > 0 || missingExamSet.size > 0) {
+          setMissingFromDrive({
+            courseIds: Array.from(missingCourseSet),
+            examIds: Array.from(missingExamSet),
+            titles: Array.from(new Set(missingTitles)),
+          });
+        } else {
+          setMissingFromDrive(null);
+        }
+      };
 
       let workbooksToParse = Array.from(workbooksMap.values());
       if (onlyNewWorkbooks) {
@@ -1102,10 +1260,14 @@ export function ExamsHierarchyView({
           );
           return !hasAnyLinkedExam;
         });
-        if (workbooksToParse.length === 0) return;
+        if (workbooksToParse.length === 0) {
+          detectMissingDriveItems(courses, examControls);
+          return;
+        }
       }
 
       if (workbooksToParse.length === 0) {
+        detectMissingDriveItems(courses, examControls);
         if (!silentIfEmpty) {
           showToast('No exam spreadsheets found', 'info');
         }
@@ -1116,6 +1278,11 @@ export function ExamsHierarchyView({
       const mergedExamsMap = new Map(examControls.map((ex) => [ex.examId, ex]));
       const parsedCoursesBatch: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'>[] = [];
       const parsedExamsBatch: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'>[] = [];
+      const parsedWorkbooksMeta: Array<{
+        fileId?: string;
+        url: string;
+        claimedExamIds: Set<string>;
+      }> = [];
       let lastNextVersion: number | null = null;
 
       for (const wb of workbooksToParse) {
@@ -1170,6 +1337,7 @@ export function ExamsHierarchyView({
         });
 
         const allKnownCourses = Array.from(mergedCoursesMap.values());
+        const claimedExamIds = new Set<string>();
         parsed.exams.forEach((rawEx) => {
           const rawCourseIds = getExamCourseIdsList(rawEx);
           const resolvedCourseIds = Array.from(
@@ -1180,16 +1348,41 @@ export function ExamsHierarchyView({
           const resolvedCid = resolvedCourseIds[0] || rawEx.courseId;
           let resolvedEid = rawEx.examId;
           const existingCollision = mergedExamsMap.get(resolvedEid);
-          if (
+          const exactSameCourseCollision =
             existingCollision &&
-            !getExamCourseIdsList(existingCollision).some(
+            getExamCourseIdsList(existingCollision).some(
               (cid) => (resolveCourseIdMatch(cid, allKnownCourses) || cid) === resolvedCid
-            )
-          ) {
+            );
+
+          if (existingCollision && !exactSameCourseCollision) {
             const courseSlug = resolvedCid.replace(/^exam_course_/, '');
             const strippedEid = resolvedEid.replace(/^exam_/, '');
             resolvedEid = sanitizeDocId(`exam_${courseSlug}_${strippedEid}`);
+          } else if (!existingCollision && rawEx.sheetName?.trim()) {
+            // Reconcile renamed exams in-place when SheetName + courseId + workbook match an existing doc
+            const targetSheetLower = rawEx.sheetName.trim().toLowerCase();
+            const sheetCandidates = Array.from(mergedExamsMap.values()).filter((ex) => {
+              if (claimedExamIds.has(ex.examId)) return false;
+              if ((ex.sheetName?.trim().toLowerCase() || '') !== targetSheetLower) return false;
+              const matchesCourse = getExamCourseIdsList(ex).some(
+                (cid) => (resolveCourseIdMatch(cid, allKnownCourses) || cid) === resolvedCid
+              );
+              if (!matchesCourse) return false;
+              if (wb.fileId && ex.driveFileId && ex.driveFileId !== wb.fileId) return false;
+              return true;
+            });
+            if (sheetCandidates.length > 0) {
+              sheetCandidates.sort((a, b) => {
+                const aTitleMatch = a.title.trim() === rawEx.title.trim() ? 1 : 0;
+                const bTitleMatch = b.title.trim() === rawEx.title.trim() ? 1 : 0;
+                if (bTitleMatch !== aTitleMatch) return bTitleMatch - aTitleMatch;
+                return toExamUpdatedEpochMs(b.updatedAt) - toExamUpdatedEpochMs(a.updatedAt);
+              });
+              resolvedEid = sheetCandidates[0].examId;
+            }
           }
+
+          claimedExamIds.add(resolvedEid);
           const finalExam: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
             ...rawEx,
             examId: resolvedEid,
@@ -1199,9 +1392,38 @@ export function ExamsHierarchyView({
           parsedExamsBatch.push(finalExam);
           mergedExamsMap.set(resolvedEid, { ...finalExam, updatedBy: user.email! });
         });
+
+        parsedWorkbooksMeta.push({
+          fileId: wb.fileId,
+          url: wb.url,
+          claimedExamIds,
+        });
       }
 
       if (parsedCoursesBatch.length > 0 || parsedExamsBatch.length > 0) {
+        // Detect any stale/renamed exams that still point to a freshly parsed workbook but were not in this parse
+        const staleWorkbookExamIds: string[] = [];
+        const staleWorkbookTitles: string[] = [];
+        parsedWorkbooksMeta.forEach((meta) => {
+          Array.from(mergedExamsMap.values()).forEach((ex) => {
+            if (meta.claimedExamIds.has(ex.examId)) return;
+            const belongsToParsedWb =
+              (meta.fileId && ex.driveFileId === meta.fileId) ||
+              (meta.url && ex.sourceUrl === meta.url);
+            if (belongsToParsedWb) {
+              staleWorkbookExamIds.push(ex.examId);
+              staleWorkbookTitles.push(ex.title || ex.examId);
+            }
+          });
+        });
+
+        const uniqueStaleIds = Array.from(new Set(staleWorkbookExamIds));
+        // On manual Sync Drive Exams, automatically remove old/renamed stale rows from the re-parsed workbook
+        const autoPruneStale = !silentIfEmpty && uniqueStaleIds.length > 0;
+        if (autoPruneStale) {
+          uniqueStaleIds.forEach((eid) => mergedExamsMap.delete(eid));
+        }
+
         const allMergedCourses = Array.from(mergedCoursesMap.values());
         const allMergedExams = Array.from(mergedExamsMap.values());
         const countsByCourse = new Map<string, number>();
@@ -1228,6 +1450,13 @@ export function ExamsHierarchyView({
           countsByCourse
         );
 
+        if (autoPruneStale) {
+          const pruneVersion = await pruneMissingDriveExamData([], uniqueStaleIds, user.uid);
+          if (pruneVersion !== null) {
+            lastNextVersion = pruneVersion;
+          }
+        }
+
         const nextCoursesSorted = allMergedCourses
           .map((c) => ({
             ...c,
@@ -1240,6 +1469,7 @@ export function ExamsHierarchyView({
 
         onCoursesChange(nextCoursesSorted);
         onExamControlsChange(nextExamsSorted);
+        detectMissingDriveItems(nextCoursesSorted, nextExamsSorted);
         void syncCourseExamCountsSafe(nextCoursesSorted, nextExamsSorted, user.email);
         const syncedCourseIds = Array.from(
           new Set([
@@ -1252,8 +1482,12 @@ export function ExamsHierarchyView({
         showToast(
           `Synced ${workbooksToParse.length} Exam workbook(s)`,
           'success',
-          `${parsedCoursesBatch.length} course(s) · ${parsedExamsBatch.length} exam(s)`
+          `${parsedCoursesBatch.length} course(s) · ${parsedExamsBatch.length} exam(s)${
+            autoPruneStale ? ` · removed ${uniqueStaleIds.length} old duplicate(s)` : ''
+          }`
         );
+      } else {
+        detectMissingDriveItems(courses, examControls);
       }
     } catch (err) {
       if (err instanceof DriveAuthError) {
@@ -1264,6 +1498,90 @@ export function ExamsHierarchyView({
       }
     } finally {
       setSyncingFolderAll(false);
+    }
+  };
+
+  const handlePruneMissingFromDrive = async () => {
+    if (!missingFromDrive || !user?.uid) return;
+    setPruningDriveMissing(true);
+    try {
+      const courseSet = new Set(missingFromDrive.courseIds);
+      const examSet = new Set(missingFromDrive.examIds);
+      const nextVersion = await pruneMissingDriveExamData(
+        missingFromDrive.courseIds,
+        missingFromDrive.examIds,
+        user.uid
+      );
+      const nextCourses = courses.filter((c) => !courseSet.has(c.courseId));
+      const nextExams = examControls.filter((e) => !examSet.has(e.examId));
+      onCoursesChange(nextCourses);
+      onExamControlsChange(nextExams);
+      if (user.email) {
+        void syncCourseExamCountsSafe(nextCourses, nextExams, user.email);
+        void syncLinkedPackagesSafe(missingFromDrive.courseIds, nextCourses, nextExams, user.email);
+      }
+      onCatalogVersionBumped(nextVersion);
+      showToast(
+        'Missing Drive items removed',
+        'success',
+        `${missingFromDrive.courseIds.length} course(s) · ${missingFromDrive.examIds.length} exam(s)`
+      );
+      setMissingFromDrive(null);
+      setConfirmPruneDriveOpen(false);
+    } catch (err) {
+      showToast('Cleanup failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setPruningDriveMissing(false);
+    }
+  };
+
+  const handleDeleteAllOrphanExams = async () => {
+    if (orphanExams.length === 0 || !user?.uid) return;
+    setDeletingAllOrphans(true);
+    try {
+      const orphanIds = orphanExams.map((e) => e.examId);
+      const orphanSet = new Set(orphanIds);
+      const nextVersion = await pruneMissingDriveExamData([], orphanIds, user.uid);
+      const nextExams = examControls.filter((e) => !orphanSet.has(e.examId));
+      onExamControlsChange(nextExams);
+      onCatalogVersionBumped(nextVersion);
+      showToast('Unlinked exams deleted', 'success', `${orphanIds.length} exam(s) removed`);
+      setConfirmDeleteOrphansOpen(false);
+    } catch (err) {
+      showToast('Delete failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setDeletingAllOrphans(false);
+    }
+  };
+
+  const handleDeleteDuplicateSheetExams = async () => {
+    if (duplicateSheetExams.examIds.length === 0 || !user?.uid) return;
+    setDeletingDuplicates(true);
+    try {
+      const dupIds = duplicateSheetExams.examIds;
+      const dupSet = new Set(dupIds);
+      const affectedCids = Array.from(
+        new Set(
+          examControls
+            .filter((e) => dupSet.has(e.examId))
+            .flatMap((e) => getExamCourseIdsList(e))
+            .map((cid) => resolveExamCourseId(cid))
+        )
+      );
+      const nextVersion = await pruneMissingDriveExamData([], dupIds, user.uid);
+      const nextExams = examControls.filter((e) => !dupSet.has(e.examId));
+      onExamControlsChange(nextExams);
+      if (user.email) {
+        void syncCourseExamCountsSafe(courses, nextExams, user.email);
+        void syncLinkedPackagesSafe(affectedCids, courses, nextExams, user.email);
+      }
+      onCatalogVersionBumped(nextVersion);
+      showToast('Duplicate exams removed', 'success', `${dupIds.length} older duplicate(s) removed`);
+      setConfirmDeleteDuplicatesOpen(false);
+    } catch (err) {
+      showToast('Cleanup failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setDeletingDuplicates(false);
     }
   };
 
@@ -1441,6 +1759,10 @@ export function ExamsHierarchyView({
       const allCoursesSnapshot = Array.from(courseMap.values());
       const examMap = new Map(examControls.map((ex) => [ex.examId, ex]));
       const examsToWrite: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'>[] = [];
+      const claimedImportIds = new Set<string>();
+      const importedDriveFileId = parsedResult.exams.find((e) => e.driveFileId)?.driveFileId;
+      const importedSourceUrl = parsedResult.exams.find((e) => e.sourceUrl)?.sourceUrl;
+
       parsedResult.exams.forEach((rawEx) => {
         const rawCourseIds = getExamCourseIdsList(rawEx);
         const resolvedCourseIds = Array.from(
@@ -1449,14 +1771,66 @@ export function ExamsHierarchyView({
           )
         );
         const resolvedCid = resolvedCourseIds[0] || rawEx.courseId;
+        let resolvedEid = rawEx.examId;
+        const existingCollision = examMap.get(resolvedEid);
+        const exactSameCourseCollision =
+          existingCollision &&
+          getExamCourseIdsList(existingCollision).some(
+            (cid) => (resolveCourseIdMatch(cid, allCoursesSnapshot) || cid) === resolvedCid
+          );
+
+        if (existingCollision && !exactSameCourseCollision) {
+          const courseSlug = resolvedCid.replace(/^exam_course_/, '');
+          const strippedEid = resolvedEid.replace(/^exam_/, '');
+          resolvedEid = sanitizeDocId(`exam_${courseSlug}_${strippedEid}`);
+        } else if (!existingCollision && rawEx.sheetName?.trim()) {
+          const targetSheetLower = rawEx.sheetName.trim().toLowerCase();
+          const sheetCandidates = Array.from(examMap.values()).filter((ex) => {
+            if (claimedImportIds.has(ex.examId)) return false;
+            if ((ex.sheetName?.trim().toLowerCase() || '') !== targetSheetLower) return false;
+            const matchesCourse = getExamCourseIdsList(ex).some(
+              (cid) => (resolveCourseIdMatch(cid, allCoursesSnapshot) || cid) === resolvedCid
+            );
+            if (!matchesCourse) return false;
+            if (importedDriveFileId && ex.driveFileId && ex.driveFileId !== importedDriveFileId)
+              return false;
+            return true;
+          });
+          if (sheetCandidates.length > 0) {
+            sheetCandidates.sort((a, b) => {
+              const aTitleMatch = a.title.trim() === rawEx.title.trim() ? 1 : 0;
+              const bTitleMatch = b.title.trim() === rawEx.title.trim() ? 1 : 0;
+              if (bTitleMatch !== aTitleMatch) return bTitleMatch - aTitleMatch;
+              return toExamUpdatedEpochMs(b.updatedAt) - toExamUpdatedEpochMs(a.updatedAt);
+            });
+            resolvedEid = sheetCandidates[0].examId;
+          }
+        }
+
+        claimedImportIds.add(resolvedEid);
         const finalExam: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
           ...rawEx,
+          examId: resolvedEid,
           courseId: resolvedCid,
           courseIds: resolvedCourseIds,
         };
         examsToWrite.push(finalExam);
-        examMap.set(finalExam.examId, { ...finalExam, updatedBy: user.email! });
+        examMap.set(resolvedEid, { ...finalExam, updatedBy: user.email! });
       });
+
+      const staleImportedExamIds: string[] = [];
+      if (importedDriveFileId || importedSourceUrl) {
+        Array.from(examMap.values()).forEach((ex) => {
+          if (claimedImportIds.has(ex.examId)) return;
+          const belongsToImportedWb =
+            (importedDriveFileId && ex.driveFileId === importedDriveFileId) ||
+            (importedSourceUrl && ex.sourceUrl === importedSourceUrl);
+          if (belongsToImportedWb) {
+            staleImportedExamIds.push(ex.examId);
+            examMap.delete(ex.examId);
+          }
+        });
+      }
 
       const allCourses = Array.from(courseMap.values());
       const allExams = Array.from(examMap.values());
@@ -1474,13 +1848,19 @@ export function ExamsHierarchyView({
         });
       });
 
-      const nextVersion = await importParsedExamWorkbook(
+      let nextVersion = await importParsedExamWorkbook(
         coursesToWrite,
         examsToWrite,
         user.email,
         user.uid,
         countsByCourse
       );
+      if (staleImportedExamIds.length > 0) {
+        const pruneVersion = await pruneMissingDriveExamData([], staleImportedExamIds, user.uid);
+        if (pruneVersion !== null) {
+          nextVersion = pruneVersion;
+        }
+      }
 
       const nextCoursesSorted = allCourses
         .map((c) => ({
@@ -2097,9 +2477,97 @@ export function ExamsHierarchyView({
       {coursesMissingSourceUrl.length > 0 && (
         <div className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs text-red-900 dark:border-red-900/50 dark:bg-red-950/35 dark:text-red-200">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-red-700 dark:text-red-400" />
-          <span>{coursesMissingSourceUrl.length} exam course(s) missing source URL.</span>
+          <span>
+            {coursesMissingSourceUrl.length} exam course(s) have no Drive/Sheet URL (created manually or uploaded from local Excel).
+          </span>
         </div>
       )}
+
+      {missingFromDrive && (missingFromDrive.courseIds.length > 0 || missingFromDrive.examIds.length > 0) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-950 dark:border-amber-900/50 dark:bg-amber-950/35 dark:text-amber-200">
+          <div className="flex min-w-0 items-center gap-2">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-400" />
+            <span className="truncate">
+              {missingFromDrive.courseIds.length > 0
+                ? `${missingFromDrive.courseIds.length} course(s)`
+                : ''}
+              {missingFromDrive.courseIds.length > 0 && missingFromDrive.examIds.length > 0
+                ? ' & '
+                : ''}
+              {missingFromDrive.examIds.length > 0
+                ? `${missingFromDrive.examIds.length} exam(s)`
+                : ''}{' '}
+              no longer exist in the Google Drive Exam folder
+              {missingFromDrive.titles.length > 0
+                ? ` (${missingFromDrive.titles.slice(0, 3).join(', ')}${missingFromDrive.titles.length > 3 ? ` +${missingFromDrive.titles.length - 3}` : ''})`
+                : ''}.
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              disabled={pruningDriveMissing}
+              onClick={() => setConfirmPruneDriveOpen(true)}
+              className="inline-flex h-7 items-center gap-1 rounded border border-red-300 bg-white px-2.5 text-[11px] font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-800 dark:bg-zinc-900 dark:text-red-300 dark:hover:bg-red-950/60"
+            >
+              <Trash2 className="h-3 w-3" />
+              Remove Missing
+            </button>
+            <button
+              type="button"
+              onClick={() => setMissingFromDrive(null)}
+              data-tip="Dismiss"
+              aria-label="Dismiss missing Drive alert"
+              className="inline-flex h-7 w-7 items-center justify-center rounded border border-amber-300 bg-white text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-zinc-900 dark:text-amber-200 dark:hover:bg-amber-950"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {duplicateSheetExams.examIds.length > 0 &&
+        dismissedDuplicatesKey !== duplicateSheetExams.signature && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-950 dark:border-amber-900/50 dark:bg-amber-950/35 dark:text-amber-200">
+            <div className="flex min-w-0 items-center gap-2">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-400" />
+              <span className="truncate">
+                {duplicateSheetExams.examIds.length} duplicate exam(s) share the same SheetName (e.g. after renaming exam titles in Excel).
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {boundExamUrls.length > 0 && (
+                <button
+                  type="button"
+                  disabled={syncingFolderAll}
+                  onClick={() => handleSyncAllFromExamFolder(false, false)}
+                  className="inline-flex h-7 items-center gap-1 rounded border border-indigo-300 bg-white px-2.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50 disabled:opacity-50 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/60"
+                >
+                  <RefreshCw className={`h-3 w-3 ${syncingFolderAll ? 'animate-spin' : ''}`} />
+                  Sync &amp; Clean from Sheet
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={deletingDuplicates}
+                onClick={() => setConfirmDeleteDuplicatesOpen(true)}
+                className="inline-flex h-7 items-center gap-1 rounded border border-red-300 bg-white px-2.5 text-[11px] font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-800 dark:bg-zinc-900 dark:text-red-300 dark:hover:bg-red-950/60"
+              >
+                <Trash2 className="h-3 w-3" />
+                Remove Older Duplicates
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissedDuplicatesKey(duplicateSheetExams.signature)}
+                data-tip="Dismiss"
+                aria-label="Dismiss duplicate exams alert"
+                className="inline-flex h-7 w-7 items-center justify-center rounded border border-amber-300 bg-white text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-zinc-900 dark:text-amber-200 dark:hover:bg-amber-950"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
       {staleStatusCount > 0 && (
         <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 dark:border-amber-900/50 dark:bg-amber-950/35">
@@ -2452,10 +2920,24 @@ export function ExamsHierarchyView({
 
           {orphanExams.length > 0 && (
             <section className={EXCEL_TABLE_WRAPPER}>
-              <div className="border-b border-zinc-200 bg-zinc-100/80 px-3.5 py-2 dark:border-zinc-800 dark:bg-zinc-950/70">
-                <h3 className="font-display text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-                  Unlinked Exams ({orphanExams.length})
-                </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-zinc-100/80 px-3.5 py-2 dark:border-zinc-800 dark:bg-zinc-950/70">
+                <div>
+                  <h3 className="font-display text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                    Unlinked Exams ({orphanExams.length})
+                  </h3>
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    CourseID did not match any active course, or its parent course was deleted earlier.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={deletingAllOrphans}
+                  onClick={() => setConfirmDeleteOrphansOpen(true)}
+                  className="inline-flex h-7 items-center gap-1 rounded border border-red-200 bg-white px-2.5 text-[11px] font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-900/60 dark:bg-zinc-900 dark:text-red-300 dark:hover:bg-red-950/50"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  Delete All Unlinked
+                </button>
               </div>
               {renderExamTable(orphanExams)}
             </section>
@@ -3244,11 +3726,53 @@ export function ExamsHierarchyView({
       <ConfirmDialog
         open={Boolean(deletingCourse)}
         title="Delete exam course group?"
-        description={`Remove "${deletingCourse?.title}" (${deletingCourse?.courseId}) from examCourseCatalog?`}
+        description={`Remove "${deletingCourse?.title}" (${deletingCourse?.courseId}) from examCourseCatalog${
+          exclusiveExamsForDeletingCourse.length > 0
+            ? ` along with its ${exclusiveExamsForDeletingCourse.length} exclusive exam(s)`
+            : ''
+        }?`}
         confirmLabel="Delete Course"
         loading={Boolean(deletingCourse && busyId === deletingCourse.courseId)}
         onConfirm={handleConfirmDeleteCourse}
         onCancel={() => setDeletingCourse(null)}
+      />
+
+      <ConfirmDialog
+        open={confirmPruneDriveOpen && Boolean(missingFromDrive)}
+        title="Remove items missing from Google Drive?"
+        description={`Delete ${missingFromDrive?.courseIds.length ?? 0} exam course(s) and ${
+          missingFromDrive?.examIds.length ?? 0
+        } exam(s) that are no longer present in your Google Drive Exam folder(s)?`}
+        confirmLabel="Remove Missing"
+        loading={pruningDriveMissing}
+        onConfirm={handlePruneMissingFromDrive}
+        onCancel={() => setConfirmPruneDriveOpen(false)}
+      />
+
+      <ConfirmDialog
+        open={confirmDeleteOrphansOpen && orphanExams.length > 0}
+        title="Delete all unlinked exams?"
+        description={`Remove all ${orphanExams.length} unlinked exam(s) that are not linked to any active exam course?`}
+        confirmLabel="Delete All"
+        loading={deletingAllOrphans}
+        onConfirm={handleDeleteAllOrphanExams}
+        onCancel={() => setConfirmDeleteOrphansOpen(false)}
+      />
+
+      <ConfirmDialog
+        open={confirmDeleteDuplicatesOpen && duplicateSheetExams.examIds.length > 0}
+        title="Remove older duplicate exams?"
+        description={`Remove ${duplicateSheetExams.examIds.length} older duplicate exam(s) (${duplicateSheetExams.titles
+          .slice(0, 3)
+          .join(', ')}${
+          duplicateSheetExams.titles.length > 3
+            ? ` +${duplicateSheetExams.titles.length - 3} more`
+            : ''
+        }) that share the same SheetName with a newer entry?`}
+        confirmLabel="Remove Duplicates"
+        loading={deletingDuplicates}
+        onConfirm={handleDeleteDuplicateSheetExams}
+        onCancel={() => setConfirmDeleteDuplicatesOpen(false)}
       />
 
       <ExamAnalyticsDrawer

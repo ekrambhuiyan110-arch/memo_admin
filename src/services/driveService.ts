@@ -1240,7 +1240,7 @@ export function parseExamWorkbookBuffer(
           });
         }
 
-        const rawExamRef = explicitExamId || title || sheetTabName || `${idx + 1}`;
+        const rawExamRef = explicitExamId || sheetTabName || title || `${idx + 1}`;
         if (!title && !explicitExamId && !sheetTabName) return;
 
         let examId = toAndroidExamId(rawExamRef);
