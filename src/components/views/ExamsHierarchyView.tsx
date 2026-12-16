@@ -28,7 +28,6 @@ import {
   Trash2,
   Trophy,
   Upload,
-  UserCheck,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
@@ -52,7 +51,7 @@ import {
   saveExamCourse,
   syncDailyExamStatuses,
   syncExamCourseCounts,
-  toggleCourseDefaultEnrolled,
+  syncLinkedPackagesForExamCourses,
   toggleCoursePublished,
   toggleExamControlPublished,
   updateExamStatus,
@@ -67,6 +66,7 @@ import type {
   ExamControlItem,
   ExamCourseCatalogItem,
   ExamStatus,
+  PackageItem,
   UserProfile,
 } from '../../types/memorizer';
 import {
@@ -107,9 +107,11 @@ interface ExamsHierarchyViewProps {
   courses: ExamCourseCatalogItem[];
   examControls: ExamControlItem[];
   contentCatalog?: ContentCatalogItem[];
+  packages?: PackageItem[];
   users: UserProfile[];
   onCoursesChange: (next: ExamCourseCatalogItem[]) => void;
   onExamControlsChange: (next: ExamControlItem[]) => void;
+  onPackagesChange?: (next: PackageItem[]) => void;
   onCatalogVersionBumped: (nextVersion: number | null) => void;
   onOpenExamLeaderboard: (examId: string) => void;
   onOpenTemplatesGuide?: (tab: 'exam') => void;
@@ -161,9 +163,11 @@ export function ExamsHierarchyView({
   courses,
   examControls,
   contentCatalog = [],
+  packages = [],
   users,
   onCoursesChange,
   onExamControlsChange,
+  onPackagesChange,
   onCatalogVersionBumped,
   onOpenExamLeaderboard,
   onOpenTemplatesGuide,
@@ -287,6 +291,27 @@ export function ExamsHierarchyView({
       }
     } catch {
       // Non-blocking background count sync
+    }
+  };
+
+  const syncLinkedPackagesSafe = async (
+    affectedCourseIds: string[],
+    targetCourses: ExamCourseCatalogItem[],
+    nextExams: ExamControlItem[],
+    actorEmail: string
+  ) => {
+    if (affectedCourseIds.length === 0) return;
+    try {
+      const updatedPackages = await syncLinkedPackagesForExamCourses({
+        affectedCourseIds,
+        examCourses: targetCourses,
+        examControls: nextExams,
+        adminActor: actorEmail,
+        packages: packages.length > 0 ? packages : undefined,
+      });
+      onPackagesChange?.(updatedPackages);
+    } catch {
+      // Non-blocking sync so exam saving succeeds even if package sync encounters a transient error
     }
   };
 
@@ -432,7 +457,7 @@ export function ExamsHierarchyView({
       driveFileId: c.driveFileId,
       fileName: c.fileName,
       isPublished: c.isPublished,
-      defaultEnrolled: c.defaultEnrolled,
+      defaultEnrolled: false,
       linkedBookIds: c.linkedBookIds ? [...c.linkedBookIds] : [],
       linkedBookTitles: c.linkedBookTitles ? [...c.linkedBookTitles] : [],
       theme: resolvedTheme,
@@ -509,6 +534,7 @@ export function ExamsHierarchyView({
       const { courseId: savedId, nextVersion } = await saveExamCourse(
         {
           ...courseForm,
+          defaultEnrolled: false,
           linkedBookIds: cleanLinkedBookIds,
           linkedBookTitles: cleanLinkedBookTitles,
           theme: resolvedTheme,
@@ -520,6 +546,7 @@ export function ExamsHierarchyView({
       const nextItem: ExamCourseCatalogItem = {
         ...courseForm,
         courseId: savedId,
+        defaultEnrolled: false,
         title: courseForm.title.trim(),
         subtitle: courseForm.subtitle.trim(),
         description: courseForm.description.trim(),
@@ -566,35 +593,6 @@ export function ExamsHierarchyView({
       onCatalogVersionBumped(nextVersion);
       showToast(
         nextPublished ? 'Exam course activated' : 'Exam course deactivated',
-        'success',
-        course.title
-      );
-    } catch (err) {
-      showToast('Toggle failed', 'error', err instanceof Error ? err.message : undefined);
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleToggleDefaultEnrolled = async (course: ExamCourseCatalogItem) => {
-    if (!user?.email || !user?.uid) return;
-    const nextEnrolled = !course.defaultEnrolled;
-    setBusyId(course.courseId);
-    try {
-      const nextVersion = await toggleCourseDefaultEnrolled(
-        course.courseId,
-        nextEnrolled,
-        user.email,
-        user.uid
-      );
-      onCoursesChange(
-        courses.map((c) =>
-          c.courseId === course.courseId ? { ...c, defaultEnrolled: nextEnrolled } : c
-        )
-      );
-      onCatalogVersionBumped(nextVersion);
-      showToast(
-        nextEnrolled ? 'Auto-enroll enabled' : 'Auto-enroll disabled',
         'success',
         course.title
       );
@@ -716,15 +714,23 @@ export function ExamsHierarchyView({
         instruction: controlForm.instruction?.trim() || undefined,
         updatedBy: user.email,
       };
-      const exists = examControls.some((c) => c.examId === savedId);
+      const existingExam = examControls.find((c) => c.examId === savedId);
+      const exists = Boolean(existingExam);
       const updated = exists
         ? examControls.map((c) => (c.examId === savedId ? nextItem : c))
         : [...examControls, nextItem];
       const sortedNextExams = updated.sort(
         (a, b) => a.courseId.localeCompare(b.courseId) || a.serialNumber - b.serialNumber
       );
+      const affectedCourseIds = Array.from(
+        new Set([
+          ...parsedCourseIds,
+          ...(existingExam ? getExamCourseIdsList(existingExam).map((c) => resolveExamCourseId(c)) : []),
+        ])
+      );
       onExamControlsChange(sortedNextExams);
       void syncCourseExamCountsSafe(courses, sortedNextExams, user.email);
+      void syncLinkedPackagesSafe(affectedCourseIds, courses, sortedNextExams, user.email);
       onCatalogVersionBumped(nextVersion);
       showToast(exists ? 'Exam updated' : 'Exam added', 'success', `Status: ${savedStatus}`);
       setControlModalOpen(false);
@@ -1013,7 +1019,11 @@ export function ExamsHierarchyView({
       const nextExams = examControls.filter((c) => c.examId !== deletingControl.examId);
       onExamControlsChange(nextExams);
       if (user.email) {
+        const affectedCids = Array.from(
+          new Set(getExamCourseIdsList(deletingControl).map((c) => resolveExamCourseId(c)))
+        );
         void syncCourseExamCountsSafe(courses, nextExams, user.email);
+        void syncLinkedPackagesSafe(affectedCids, courses, nextExams, user.email);
       }
       onCatalogVersionBumped(nextVersion);
       showToast('Exam deleted', 'success', deletingControl.title);
@@ -1231,6 +1241,13 @@ export function ExamsHierarchyView({
         onCoursesChange(nextCoursesSorted);
         onExamControlsChange(nextExamsSorted);
         void syncCourseExamCountsSafe(nextCoursesSorted, nextExamsSorted, user.email);
+        const syncedCourseIds = Array.from(
+          new Set([
+            ...parsedCoursesBatch.map((c) => c.courseId),
+            ...parsedExamsBatch.flatMap((ex) => getExamCourseIdsList(ex)),
+          ])
+        );
+        void syncLinkedPackagesSafe(syncedCourseIds, nextCoursesSorted, nextExamsSorted, user.email);
         onCatalogVersionBumped(lastNextVersion);
         showToast(
           `Synced ${workbooksToParse.length} Exam workbook(s)`,
@@ -1478,6 +1495,13 @@ export function ExamsHierarchyView({
       onCoursesChange(nextCoursesSorted);
       onExamControlsChange(nextExamsSorted);
       void syncCourseExamCountsSafe(nextCoursesSorted, nextExamsSorted, user.email);
+      const importedCourseIds = Array.from(
+        new Set([
+          ...coursesToWrite.map((c) => c.courseId),
+          ...examsToWrite.flatMap((ex) => getExamCourseIdsList(ex)),
+        ])
+      );
+      void syncLinkedPackagesSafe(importedCourseIds, nextCoursesSorted, nextExamsSorted, user.email);
 
       onCatalogVersionBumped(nextVersion);
       showToast(
@@ -2283,21 +2307,6 @@ export function ExamsHierarchyView({
                     <button
                       type="button"
                       disabled={isBusy}
-                      onClick={() => handleToggleDefaultEnrolled(course)}
-                      data-tip={course.defaultEnrolled ? 'Auto-Enroll Enabled' : 'Manual Enroll'}
-                      aria-label={course.defaultEnrolled ? 'Switch to Manual Enroll' : 'Enable Auto-Enroll'}
-                      className={`inline-flex h-7 w-7 items-center justify-center rounded border ${
-                        course.defaultEnrolled
-                          ? 'border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300'
-                          : 'border-zinc-200 bg-white text-zinc-500 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800'
-                      }`}
-                    >
-                      <UserCheck className="h-3.5 w-3.5" />
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={isBusy}
                       onClick={() => handleToggleCoursePublished(course)}
                       data-tip={course.isPublished ? 'Deactivate Course' : 'Activate Course'}
                       aria-label={course.isPublished ? `Deactivate ${course.title}` : `Activate ${course.title}`}
@@ -2893,17 +2902,6 @@ export function ExamsHierarchyView({
                     className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 dark:border-zinc-700 dark:bg-zinc-950"
                   />
                   Active in App
-                </label>
-                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
-                  <input
-                    type="checkbox"
-                    checked={courseForm.defaultEnrolled}
-                    onChange={(e) =>
-                      setCourseForm({ ...courseForm, defaultEnrolled: e.target.checked })
-                    }
-                    className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 dark:border-zinc-700 dark:bg-zinc-950"
-                  />
-                  Default Enrolled
                 </label>
               </div>
             </div>

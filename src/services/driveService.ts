@@ -860,7 +860,7 @@ export function parseExamWorkbookBuffer(
         driveFileId: resolvedDriveId || undefined,
         fileName: fileName || undefined,
         isPublished: pickBool(n, true, 'ispublished', 'published', 'active', 'isactive'),
-        defaultEnrolled: pickBool(n, false, 'defaultenrolled', 'autoenroll', 'enrolled'),
+        defaultEnrolled: false,
         sortOrder: pickNum(n, idx + 1, 'sortorder', 'order', 'serial', 'sl'),
       });
     });

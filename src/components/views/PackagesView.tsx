@@ -157,17 +157,26 @@ suspend fun syncPackageEntitlements(uid: String, email: String?, db: FirebaseFir
     val unlockedExamCourseIds = collectSet("unlockedExamCourseIds")
     val unlockedExamIds = collectSet("unlockedExamIds")
 
-    // Also read users/{uid}/courses where isEnrolled == true
+    // Also read users/{uid}/courses and users/{uid}/examEnrollments where isEnrolled == true
     val enrolledCourseDocs = db.collection("users").document(uid)
         .collection("courses").whereEqualTo("isEnrolled", true)
         .get().await()
     val directCourseIds = enrolledCourseDocs.documents.map { it.id }.toSet()
 
-    // Use helper in Course / QB / Exam adapters:
+    val enrolledExamCourseDocs = db.collection("users").document(uid)
+        .collection("examEnrollments").whereEqualTo("isEnrolled", true)
+        .get().await()
+    val directExamCourseIds = enrolledExamCourseDocs.documents.map { it.id }.toSet()
+    val allUnlockedExamCourseIds = unlockedExamCourseIds + directExamCourseIds
+
+    // IMPORTANT: Do NOT auto-unlock exams from examCourseCatalog.defaultEnrolled.
+    // Unlock an exam whenever its parent Exam Course is linked to an active package/enrollment:
     // isCourseUnlocked = course.id in unlockedCourseIds || course.id in directCourseIds ||
     //                    course.driveFileId in unlockedDriveIds || course.courseKey.lowercase() in unlockedCourseKeys
     // isQbUnlocked     = qb.id in unlockedQbIds || qb.driveFileId in unlockedQbDriveIds
-    // isExamUnlocked   = exam.courseId in unlockedExamCourseIds || exam.courseIds.any { it in unlockedExamCourseIds } || exam.id in unlockedExamIds
+    // isExamUnlocked   = exam.courseId in allUnlockedExamCourseIds ||
+    //                    exam.courseIds.any { it in allUnlockedExamCourseIds } ||
+    //                    exam.id in unlockedExamIds
 }
 
 // 2) Handle "Free Access" directly inside Android App (when priceText is Free and actionUrl is blank)
@@ -588,7 +597,8 @@ export function PackagesView({
     nextCourseIds: string[],
     nextQbIds: string[],
     nextExamCourseIds: string[],
-    nextExamIds: string[]
+    nextExamIds: string[],
+    fallbackBundleItems: PackageBundleItem[] = form.bundleItems
   ): PackageBundleItem[] => {
     const items: PackageBundleItem[] = [];
     const courseById = new Map(availableCourses.map((c) => [c.id, c]));
@@ -598,7 +608,7 @@ export function PackagesView({
 
     nextCourseIds.forEach((cid) => {
       const c = courseById.get(cid);
-      const existing = form.bundleItems.find((b) => b.type === 'course' && b.id === cid);
+      const existing = fallbackBundleItems.find((b) => b.type === 'course' && b.id === cid);
       items.push({
         id: cid,
         type: 'course',
@@ -611,7 +621,7 @@ export function PackagesView({
 
     nextQbIds.forEach((qid) => {
       const q = qbById.get(qid);
-      const existing = form.bundleItems.find((b) => b.type === 'qb' && b.id === qid);
+      const existing = fallbackBundleItems.find((b) => b.type === 'qb' && b.id === qid);
       items.push({
         id: qid,
         type: 'qb',
@@ -624,7 +634,7 @@ export function PackagesView({
 
     nextExamCourseIds.forEach((ecId) => {
       const ec = examCourseById.get(ecId);
-      const existing = form.bundleItems.find((b) => b.type === 'exam_course' && b.id === ecId);
+      const existing = fallbackBundleItems.find((b) => b.type === 'exam_course' && b.id === ecId);
       const ecExamCount =
         activeExamsCountByCourseId.get(ecId) ?? ec?.examCount ?? existing?.examCount ?? 0;
       items.push({
@@ -640,7 +650,7 @@ export function PackagesView({
 
     nextExamIds.forEach((exId) => {
       const ex = examById.get(exId);
-      const existing = form.bundleItems.find((b) => b.type === 'exam' && b.id === exId);
+      const existing = fallbackBundleItems.find((b) => b.type === 'exam' && b.id === exId);
       items.push({
         id: exId,
         type: 'exam',
@@ -651,6 +661,16 @@ export function PackagesView({
     });
 
     return items;
+  };
+
+  const expandLinkedCourseExamIds = (
+    linkedExamCourseIds: string[],
+    selectedExamIds: string[]
+  ): string[] => {
+    const childExamIds = linkedExamCourseIds.flatMap((cid) =>
+      (examsByCourseId.get(cid) ?? []).map((ch) => ch.examId)
+    );
+    return Array.from(new Set([...selectedExamIds, ...childExamIds]));
   };
 
   const applyBundleSelections = (
@@ -856,17 +876,16 @@ export function PackagesView({
     setComboSearch('');
     setPreviewTab('card');
     setPreviewImageFailed(false);
-    const hydratedExamIds = Array.from(
-      new Set([
-        ...pkg.includedExamIds,
-        ...pkg.includedExamCourseIds.flatMap((cid) => {
-          const children = examsByCourseId.get(cid) ?? [];
-          const hasAnyChildSelected = children.some((ch) =>
-            pkg.includedExamIds.includes(ch.examId)
-          );
-          return hasAnyChildSelected ? [] : children.map((ch) => ch.examId);
-        }),
-      ])
+    const hydratedExamIds = expandLinkedCourseExamIds(
+      pkg.includedExamCourseIds,
+      pkg.includedExamIds
+    );
+    const hydratedBundleItems = rebuildBundleItemsFromIds(
+      pkg.includedCourseIds,
+      pkg.includedQbIds,
+      pkg.includedExamCourseIds,
+      hydratedExamIds,
+      pkg.bundleItems
     );
     setForm({
       id: pkg.id,
@@ -877,14 +896,15 @@ export function PackagesView({
       features: [...pkg.features],
       includeCourses: pkg.includeCourses,
       includeQb: pkg.includeQb,
-      includeExams: pkg.includeExams,
+      includeExams:
+        pkg.includeExams || pkg.includedExamCourseIds.length > 0 || hydratedExamIds.length > 0,
       includeBooks: pkg.includeBooks,
       includeArticles: pkg.includeArticles,
       includedCourseIds: [...pkg.includedCourseIds],
       includedQbIds: [...pkg.includedQbIds],
       includedExamCourseIds: [...pkg.includedExamCourseIds],
       includedExamIds: hydratedExamIds,
-      bundleItems: [...pkg.bundleItems],
+      bundleItems: hydratedBundleItems,
       priceText: pkg.priceText,
       originalPriceText: pkg.originalPriceText,
       accentColorHex: pkg.accentColorHex || '#4F46E5',
@@ -902,6 +922,17 @@ export function PackagesView({
   const handleDuplicate = (pkg: PackageItem) => {
     const maxOrder = sortedPackages.reduce((max, p) => Math.max(max, p.displayOrder), 0);
     const nextId = sanitizeDocId(`${pkg.id}_copy`);
+    const hydratedExamIds = expandLinkedCourseExamIds(
+      pkg.includedExamCourseIds,
+      pkg.includedExamIds
+    );
+    const hydratedBundleItems = rebuildBundleItemsFromIds(
+      pkg.includedCourseIds,
+      pkg.includedQbIds,
+      pkg.includedExamCourseIds,
+      hydratedExamIds,
+      pkg.bundleItems
+    );
     setEditingId(null);
     setIdTouched(true);
     setActionUrlTouched(false);
@@ -914,6 +945,8 @@ export function PackagesView({
       ...pkg,
       id: nextId,
       title: pkg.title ? `${pkg.title} (Copy)` : '',
+      includedExamIds: hydratedExamIds,
+      bundleItems: hydratedBundleItems,
       actionUrl: isFreePackagePrice(pkg.priceText) ? '' : buildWebsiteEnrollUrl(nextId),
       displayOrder: maxOrder + 1,
       isActive: false,
@@ -1008,16 +1041,21 @@ export function PackagesView({
 
     setSaving(true);
     try {
+      const finalIncludedExamIds = expandLinkedCourseExamIds(
+        form.includedExamCourseIds,
+        form.includedExamIds
+      );
       const refreshedBundleItems = rebuildBundleItemsFromIds(
         form.includedCourseIds,
         form.includedQbIds,
         form.includedExamCourseIds,
-        form.includedExamIds
+        finalIncludedExamIds
       );
       const saved = await savePackageItem(
         {
           ...form,
           id: finalId,
+          includedExamIds: finalIncludedExamIds,
           bundleItems: refreshedBundleItems,
           actionUrl: finalActionUrl,
         },
@@ -1296,6 +1334,8 @@ export function PackagesView({
         existingEnrollmentId: rec.id,
         existingUserId: rec.userId,
         contentCatalog,
+        examControls,
+        examCourses,
       });
       setEnrollments((prev) =>
         [approved, ...prev.filter((r) => r.id !== approved.id)].sort(
@@ -1354,6 +1394,8 @@ export function PackagesView({
         paymentMethod: 'Admin Manual Grant',
         note: grantNote.trim() || undefined,
         contentCatalog,
+        examControls,
+        examCourses,
       });
       setEnrollments((prev) =>
         [granted, ...prev.filter((r) => r.id !== granted.id)].sort(
@@ -3032,6 +3074,9 @@ export function PackagesView({
                         </p>
                       ) : (
                         <div className="space-y-1.5">
+                          <p className="px-1 text-[10px] text-zinc-500 dark:text-zinc-400">
+                            Linking an Exam Course automatically includes all of its exams by default.
+                          </p>
                           {filteredComboExamCourses.map((ec) => {
                             const childExams = examsByCourseId.get(ec.courseId) ?? [];
                             const selectedChildCount = childExams.filter((ex) =>
@@ -3041,10 +3086,11 @@ export function PackagesView({
                               childExams.length > 0 && selectedChildCount === childExams.length;
                             const someChildrenSelected =
                               selectedChildCount > 0 && selectedChildCount < childExams.length;
+                            const isCourseLinked = form.includedExamCourseIds.includes(ec.courseId);
                             const courseChecked =
                               childExams.length > 0
-                                ? allChildrenSelected
-                                : form.includedExamCourseIds.includes(ec.courseId);
+                                ? allChildrenSelected || isCourseLinked
+                                : isCourseLinked;
                             return (
                               <div
                                 key={ec.courseId}
@@ -3055,7 +3101,7 @@ export function PackagesView({
                                     <input
                                       type="checkbox"
                                       ref={(el) => {
-                                        if (el) el.indeterminate = someChildrenSelected;
+                                        if (el) el.indeterminate = someChildrenSelected && !isCourseLinked;
                                       }}
                                       checked={courseChecked}
                                       onChange={() => toggleExamCourseInBundle(ec.courseId)}
@@ -3066,9 +3112,11 @@ export function PackagesView({
                                     </span>
                                   </div>
                                   <span className="shrink-0 text-[10px] text-zinc-400 tabular-nums">
-                                    {selectedChildCount > 0
-                                      ? `${selectedChildCount}/${childExams.length} exams`
-                                      : `${childExams.length} exams`}
+                                    {isCourseLinked
+                                      ? `All ${childExams.length} exams`
+                                      : selectedChildCount > 0
+                                        ? `${selectedChildCount}/${childExams.length} exams`
+                                        : `${childExams.length} exams`}
                                   </span>
                                 </label>
 

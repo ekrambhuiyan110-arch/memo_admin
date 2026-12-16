@@ -255,9 +255,11 @@ function DashboardShell({
           courses={courses}
           examControls={examControls}
           contentCatalog={contentCatalog}
+          packages={packages}
           users={users}
           onCoursesChange={setCourses}
           onExamControlsChange={setExamControls}
+          onPackagesChange={setPackages}
           onCatalogVersionBumped={handleCatalogVersionBumped}
           onOpenExamLeaderboard={handleOpenExamLeaderboard}
           onOpenTemplatesGuide={handleOpenTemplatesGuide}

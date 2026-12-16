@@ -80,6 +80,7 @@ import {
   extractDriveFileId,
   inferCategoryFromFilename,
   normalizeCourseKey,
+  resolveCourseIdMatch,
   stripFileExtension,
 } from './driveService';
 
@@ -1672,7 +1673,7 @@ export async function fetchExamCourseCatalog(): Promise<ExamCourseCatalogItem[]>
             : undefined,
         fileName: typeof data.fileName === 'string' && data.fileName.trim() ? data.fileName.trim() : undefined,
         isPublished: Boolean(data.isPublished),
-        defaultEnrolled: Boolean(data.defaultEnrolled),
+        defaultEnrolled: false,
         examCount:
           typeof data.examCount === 'number' && Number.isFinite(data.examCount)
             ? data.examCount
@@ -1738,7 +1739,7 @@ export async function saveExamCourse(
     driveFileId: driveFileId || null,
     fileName: input.fileName?.trim() || null,
     isPublished: Boolean(input.isPublished),
-    defaultEnrolled: Boolean(input.defaultEnrolled),
+    defaultEnrolled: false,
     ...(typeof input.examCount === 'number' && Number.isFinite(input.examCount)
       ? { examCount: Math.max(0, Math.round(input.examCount)) }
       : {}),
@@ -1924,39 +1925,6 @@ export async function toggleCoursePublished(
         {
           docPath: path,
           fields: { isPublished, updatedBy: adminEmail },
-          merge: true,
-          serverTimestampFields: ['updatedAt'],
-        },
-      ]
-    );
-    return await bumpCatalogVersion(adminUid);
-  } catch (error) {
-    throw formatFirestoreError(error, OperationType.UPDATE, path, getCurrentUser());
-  }
-}
-
-export async function toggleCourseDefaultEnrolled(
-  courseId: string,
-  defaultEnrolled: boolean,
-  adminEmail: string,
-  adminUid: string
-): Promise<number | null> {
-  const firestore = requireDb();
-  const docId = sanitizeDocId(courseId);
-  const path = `examCourseCatalog/${docId}`;
-  try {
-    await runResilientWrite(
-      'Updating auto-enroll setting',
-      () =>
-        updateDoc(doc(firestore, 'examCourseCatalog', docId), {
-          defaultEnrolled,
-          updatedBy: adminEmail,
-          updatedAt: serverTimestamp(),
-        }),
-      [
-        {
-          docPath: path,
-          fields: { defaultEnrolled, updatedBy: adminEmail },
           merge: true,
           serverTimestampFields: ['updatedAt'],
         },
@@ -2429,7 +2397,7 @@ export async function importParsedExamWorkbook(
           driveFileId: driveFileId || null,
           fileName: course.fileName?.trim() || null,
           isPublished: Boolean(course.isPublished),
-          defaultEnrolled: Boolean(course.defaultEnrolled),
+          defaultEnrolled: false,
           ...(typeof computedCount === 'number' ? { examCount: computedCount } : {}),
           ...(course.theme
             ? {
@@ -3886,6 +3854,190 @@ export async function deletePackageItem(packageId: string): Promise<void> {
   }
 }
 
+function getExamsForCourseIds(
+  courseIds: string[],
+  examControls: ExamControlItem[],
+  examCourses: ExamCourseCatalogItem[] = []
+): ExamControlItem[] {
+  const cleanCourseIds = Array.from(
+    new Set(courseIds.map((c) => c.trim()).filter(Boolean))
+  );
+  if (cleanCourseIds.length === 0 || examControls.length === 0) return [];
+  const targetSet = new Set(cleanCourseIds);
+  const normalizedTargetKeys = new Set(
+    cleanCourseIds.map((cid) => normalizeCourseKey(cid)).filter(Boolean)
+  );
+
+  return examControls.filter((ex) => {
+    const rawCids = ex.courseIds?.length ? ex.courseIds : [ex.courseId];
+    return rawCids.some((rawCid) => {
+      const trimmed = rawCid.trim();
+      if (!trimmed) return false;
+      if (targetSet.has(trimmed)) return true;
+      const sanitized = sanitizeDocId(trimmed);
+      if (sanitized && targetSet.has(sanitized)) return true;
+      if (examCourses.length > 0) {
+        const matched = resolveCourseIdMatch(trimmed, examCourses);
+        if (matched && targetSet.has(matched)) return true;
+      }
+      const norm = normalizeCourseKey(trimmed);
+      return Boolean(norm && normalizedTargetKeys.has(norm));
+    });
+  });
+}
+
+export async function syncLinkedPackagesForExamCourses(params: {
+  affectedCourseIds: string[];
+  examCourses: ExamCourseCatalogItem[];
+  examControls: ExamControlItem[];
+  adminActor: string;
+  packages?: PackageItem[];
+}): Promise<PackageItem[]> {
+  const cleanAffected = Array.from(
+    new Set(params.affectedCourseIds.map((c) => c.trim()).filter(Boolean))
+  );
+  const packagesList = params.packages ?? (await fetchPackages());
+  if (cleanAffected.length === 0 || packagesList.length === 0) {
+    return packagesList;
+  }
+
+  const affectedSet = new Set(cleanAffected);
+  const examById = new Map(params.examControls.map((ex) => [ex.examId, ex]));
+  const examCourseById = new Map(params.examCourses.map((ec) => [ec.courseId, ec]));
+
+  const updatedPackages: PackageItem[] = [];
+  const changedPackages: PackageItem[] = [];
+  const nowMs = Date.now();
+
+  packagesList.forEach((pkg) => {
+    const linkedCourses = pkg.includedExamCourseIds ?? [];
+    if (!linkedCourses.some((cid) => affectedSet.has(cid))) {
+      updatedPackages.push(pkg);
+      return;
+    }
+
+    const linkedSet = new Set(linkedCourses);
+    const childExams = getExamsForCourseIds(
+      linkedCourses,
+      params.examControls,
+      params.examCourses
+    );
+    const childExamIds = childExams.map((ex) => ex.examId);
+    const existingExamBundleById = new Map(
+      pkg.bundleItems.filter((b) => b.type === 'exam').map((b) => [b.id, b])
+    );
+
+    const retainedExistingExamIds = pkg.includedExamIds.filter((exId) => {
+      if (examById.has(exId)) return true;
+      const prevBundle = existingExamBundleById.get(exId);
+      // Drop deleted exam IDs that belonged to one of the linked courses
+      return !(prevBundle?.parentCourseId && linkedSet.has(prevBundle.parentCourseId));
+    });
+
+    const nextExamIds = Array.from(new Set([...retainedExistingExamIds, ...childExamIds]));
+
+    const nonExamBundleItems = pkg.bundleItems.filter(
+      (b) => b.type !== 'exam_course' && b.type !== 'exam'
+    );
+    const nextExamCourseBundleItems: PackageBundleItem[] = linkedCourses.map((ecId) => {
+      const ec = examCourseById.get(ecId);
+      const existing = pkg.bundleItems.find((b) => b.type === 'exam_course' && b.id === ecId);
+      const activeCount = getExamsForCourseIds([ecId], params.examControls, params.examCourses).filter(
+        (ex) => ex.isPublished !== false
+      ).length;
+      const ecExamCount = activeCount > 0 ? activeCount : (ec?.examCount ?? existing?.examCount ?? 0);
+      return {
+        id: ecId,
+        type: 'exam_course',
+        title: ec?.title || existing?.title || ecId,
+        subtitle:
+          ec?.subtitle || (ecExamCount > 0 ? `${ecExamCount} Exams` : existing?.subtitle),
+        driveFileId: ec?.driveFileId || existing?.driveFileId,
+        examCount: ecExamCount,
+      };
+    });
+    const nextExamBundleItems: PackageBundleItem[] = nextExamIds.map((exId) => {
+      const ex = examById.get(exId);
+      const existing = existingExamBundleById.get(exId);
+      return {
+        id: exId,
+        type: 'exam',
+        title: ex?.title || existing?.title || exId,
+        subtitle: ex?.subject || existing?.subtitle,
+        parentCourseId: ex?.courseId || existing?.parentCourseId,
+      };
+    });
+
+    const nextBundleItems = [
+      ...nonExamBundleItems,
+      ...nextExamCourseBundleItems,
+      ...nextExamBundleItems,
+    ];
+
+    const examIdsChanged =
+      nextExamIds.length !== pkg.includedExamIds.length ||
+      nextExamIds.some((id, idx) => pkg.includedExamIds[idx] !== id);
+    const bundleItemsChanged =
+      JSON.stringify(nextBundleItems) !== JSON.stringify(pkg.bundleItems);
+
+    if (!examIdsChanged && !bundleItemsChanged) {
+      updatedPackages.push(pkg);
+      return;
+    }
+
+    const nextPkg: PackageItem = {
+      ...pkg,
+      includeExams: Boolean(pkg.includeExams) || linkedCourses.length > 0 || nextExamIds.length > 0,
+      includedExamIds: nextExamIds,
+      bundleItems: nextBundleItems,
+      updatedAt: nowMs,
+      updatedBy: params.adminActor,
+    };
+    updatedPackages.push(nextPkg);
+    changedPackages.push(nextPkg);
+  });
+
+  if (changedPackages.length === 0) {
+    return packagesList;
+  }
+
+  const firestore = requireDb();
+  await runResilientWrite(
+    'Sync package exams for linked courses',
+    async () => {
+      const batch = writeBatch(firestore);
+      changedPackages.forEach((p) => {
+        const docId = sanitizeDocId(p.id);
+        batch.set(
+          doc(firestore, 'packages', docId),
+          {
+            includeExams: p.includeExams,
+            includedExamIds: p.includedExamIds,
+            bundleItems: p.bundleItems,
+            updatedAt: p.updatedAt,
+            updatedBy: params.adminActor,
+          },
+          { merge: true }
+        );
+      });
+      await batch.commit();
+    },
+    changedPackages.map((p) => ({
+      docPath: `packages/${sanitizeDocId(p.id)}`,
+      fields: {
+        includeExams: p.includeExams,
+        includedExamIds: p.includedExamIds,
+        bundleItems: p.bundleItems,
+        updatedAt: p.updatedAt,
+        updatedBy: params.adminActor,
+      },
+      merge: true,
+    }))
+  );
+
+  return updatedPackages;
+}
+
 /* ============================================================
  * Payment Settings (appConfig/payment) & Package Enrollment
  * ============================================================ */
@@ -4251,6 +4403,8 @@ export interface ApproveOrGrantPackageInput {
   existingEnrollmentId?: string;
   existingUserId?: string;
   contentCatalog?: ContentCatalogItem[];
+  examControls?: ExamControlItem[];
+  examCourses?: ExamCourseCatalogItem[];
 }
 
 export interface VerifyAndEnrollInput {
@@ -4275,7 +4429,9 @@ export interface VerifyAndEnrollResult {
 
 function buildResolvedPackageUnlocks(
   pkg: PackageItem,
-  contentCatalog: ContentCatalogItem[] = []
+  contentCatalog: ContentCatalogItem[] = [],
+  examControls: ExamControlItem[] = [],
+  examCourses: ExamCourseCatalogItem[] = []
 ) {
   const catalogById = new Map(contentCatalog.map((item) => [item.id, item]));
   const bundleByKey = new Map(pkg.bundleItems.map((b) => [`${b.type}:${b.id}`, b]));
@@ -4298,10 +4454,16 @@ function buildResolvedPackageUnlocks(
       ...pkg.bundleItems.filter((b) => b.type === 'exam_course').map((b) => b.id),
     ])
   );
+  const linkedCourseExams = getExamsForCourseIds(
+    includedExamCourseIds,
+    examControls,
+    examCourses
+  );
   const includedExamIds = Array.from(
     new Set([
       ...pkg.includedExamIds,
       ...pkg.bundleItems.filter((b) => b.type === 'exam').map((b) => b.id),
+      ...linkedCourseExams.map((ex) => ex.examId),
     ])
   );
 
@@ -4316,7 +4478,7 @@ function buildResolvedPackageUnlocks(
     };
   });
 
-  // Ensure every selected course/qb without bundleItems entry still contributes its key & driveFileId
+  // Ensure every selected course/qb/examCourse/exam without bundleItems entry still contributes metadata
   const existingKeys = new Set(enrichedBundleItems.map((b) => `${b.type}:${b.id}`));
   includedCourseIds.forEach((cid) => {
     if (existingKeys.has(`course:${cid}`)) return;
@@ -4330,6 +4492,7 @@ function buildResolvedPackageUnlocks(
         courseKey: cat.courseKey || normalizeCourseKey(cat.title),
         driveFileId: cat.driveFileId,
       });
+      existingKeys.add(`course:${cid}`);
     }
   });
   includedQbIds.forEach((qid) => {
@@ -4344,6 +4507,36 @@ function buildResolvedPackageUnlocks(
         courseKey: cat.courseKey || normalizeCourseKey(cat.title),
         driveFileId: cat.driveFileId,
       });
+      existingKeys.add(`qb:${qid}`);
+    }
+  });
+  const examCourseById = new Map(examCourses.map((ec) => [ec.courseId, ec]));
+  includedExamCourseIds.forEach((ecId) => {
+    if (existingKeys.has(`exam_course:${ecId}`)) return;
+    const ec = examCourseById.get(ecId);
+    enrichedBundleItems.push({
+      id: ecId,
+      type: 'exam_course',
+      title: ec?.title || ecId,
+      subtitle: ec?.subtitle,
+      driveFileId: ec?.driveFileId,
+      examCount: ec?.examCount,
+    });
+    existingKeys.add(`exam_course:${ecId}`);
+  });
+  const examById = new Map(examControls.map((ex) => [ex.examId, ex]));
+  includedExamIds.forEach((exId) => {
+    if (existingKeys.has(`exam:${exId}`)) return;
+    const ex = examById.get(exId);
+    if (ex) {
+      enrichedBundleItems.push({
+        id: exId,
+        type: 'exam',
+        title: ex.title || exId,
+        subtitle: ex.subject,
+        parentCourseId: ex.courseId,
+      });
+      existingKeys.add(`exam:${exId}`);
     }
   });
 
@@ -4742,7 +4935,15 @@ export async function approveOrGrantPackageEnrollment(
     throw new Error('Valid Gmail address is required.');
   }
 
-  const unlocks = buildResolvedPackageUnlocks(input.pkg, input.contentCatalog ?? []);
+  const resolvedExamControls =
+    input.examControls ??
+    (input.pkg.includedExamCourseIds.length > 0 ? await fetchExamControls().catch(() => []) : []);
+  const unlocks = buildResolvedPackageUnlocks(
+    input.pkg,
+    input.contentCatalog ?? [],
+    resolvedExamControls,
+    input.examCourses ?? []
+  );
   const nowMs = Date.now();
   const trxRaw = (input.transactionId || '').trim() || `MANUAL_${nowMs.toString(36).toUpperCase()}`;
   const normalizedTrx = trxRaw.toUpperCase();
@@ -4990,7 +5191,9 @@ async function persistPackageEntitlements(params: {
   } = params;
 
   const userEmailLower = userEmail.trim().toLowerCase();
-  const unlocks = buildResolvedPackageUnlocks(pkg);
+  const resolvedExamControls =
+    pkg.includedExamCourseIds.length > 0 ? await fetchExamControls().catch(() => []) : [];
+  const unlocks = buildResolvedPackageUnlocks(pkg, [], resolvedExamControls);
 
   const enrollmentRecord: PackageEnrollmentRecord = {
     id: `${uid}_${pkg.id}`,
