@@ -346,6 +346,20 @@ export async function getDriveWorkbookSheetNames(
   return Array.isArray(workbook.SheetNames) ? workbook.SheetNames : [];
 }
 
+export function computeWorkbookHash(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i];
+    h1 ^= b;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= (b + i) & 0xff;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}_${bytes.length}`;
+}
+
 export interface ParsedExamWorkbookResult {
   courses: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'>[];
   exams: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'>[];

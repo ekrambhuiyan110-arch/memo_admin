@@ -33,6 +33,7 @@ import {
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import {
+  computeWorkbookHash,
   downloadDriveWorkbookBuffer,
   DriveAuthError,
   extractDriveFileId,
@@ -66,6 +67,7 @@ import type {
   DriveFileItem,
   ExamControlItem,
   ExamCourseCatalogItem,
+  ExamCourseSourceFile,
   ExamStatus,
   FirestoreDateValue,
   PackageItem,
@@ -170,6 +172,87 @@ function toExamUpdatedEpochMs(val: FirestoreDateValue): number {
     if ('seconds' in val && typeof val.seconds === 'number') return val.seconds * 1000;
   }
   return 0;
+}
+
+function mergeCourseSourceFiles(
+  existing: ExamCourseSourceFile[] | undefined,
+  incoming: ExamCourseSourceFile | undefined
+): ExamCourseSourceFile[] {
+  const byKey = new Map<string, ExamCourseSourceFile>();
+  (existing ?? []).forEach((f) => {
+    const k = f.driveFileId || f.sourceUrl;
+    if (k) byKey.set(k, { ...f });
+  });
+  if (incoming) {
+    const k = incoming.driveFileId || incoming.sourceUrl;
+    if (k) {
+      const prev = byKey.get(k);
+      byKey.set(k, {
+        ...(prev ?? {}),
+        ...incoming,
+      });
+    }
+  }
+  return Array.from(byKey.values());
+}
+
+function serializeSourceFilesSignature(files: ExamCourseSourceFile[] | undefined): string {
+  return (files ?? [])
+    .map((f) => `${f.driveFileId}|${f.sourceUrl}|${f.fileName ?? ''}|${f.modifiedTime ?? ''}|${f.contentHash ?? ''}`)
+    .sort()
+    .join(';');
+}
+
+function hasCourseDocChanged(
+  prev: ExamCourseCatalogItem | undefined,
+  next: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'>
+): boolean {
+  if (!prev) return true;
+  if (prev.title.trim() !== next.title.trim()) return true;
+  if (prev.subtitle.trim() !== next.subtitle.trim()) return true;
+  if (prev.description.trim() !== next.description.trim()) return true;
+  if (prev.sourceUrl.trim() !== next.sourceUrl.trim()) return true;
+  if ((prev.driveFileId ?? '') !== (next.driveFileId ?? '')) return true;
+  if ((prev.fileName ?? '') !== (next.fileName ?? '')) return true;
+  if (Boolean(prev.isPublished) !== Boolean(next.isPublished)) return true;
+  if ((prev.sortOrder ?? 0) !== (next.sortOrder ?? 0)) return true;
+  if (typeof next.examCount === 'number' && (prev.examCount ?? 0) !== next.examCount) return true;
+  if (serializeSourceFilesSignature(prev.sourceFiles) !== serializeSourceFilesSignature(next.sourceFiles))
+    return true;
+  const prevTheme = resolveCourseTheme(prev.theme);
+  const nextTheme = resolveCourseTheme(next.theme);
+  if (prevTheme.accent !== nextTheme.accent || prevTheme.tint !== nextTheme.tint) return true;
+  return false;
+}
+
+function hasExamDocChanged(
+  prev: ExamControlItem | undefined,
+  next: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'>
+): boolean {
+  if (!prev) return true;
+  if (prev.courseId !== next.courseId) return true;
+  if ((prev.courseIds ?? [prev.courseId]).join(',') !== (next.courseIds ?? [next.courseId]).join(','))
+    return true;
+  if (prev.title.trim() !== next.title.trim()) return true;
+  if ((prev.subject.trim() || 'General') !== (next.subject.trim() || 'General')) return true;
+  if ((prev.serialNumber ?? 1) !== (next.serialNumber ?? 1)) return true;
+  if (prev.status !== next.status) return true;
+  if ((prev.runningDate || prev.examDate || '') !== (next.runningDate || next.examDate || ''))
+    return true;
+  if (prev.startTime.trim() !== next.startTime.trim()) return true;
+  if (prev.endTime.trim() !== next.endTime.trim()) return true;
+  if ((prev.durationMinutes ?? 30) !== (next.durationMinutes ?? 30)) return true;
+  if ((prev.marksPerQuestion ?? 1) !== (next.marksPerQuestion ?? 1)) return true;
+  if ((prev.negativeMark ?? 0) !== (next.negativeMark ?? 0)) return true;
+  if ((prev.sheetName?.trim() ?? '') !== (next.sheetName?.trim() ?? '')) return true;
+  if ((prev.questionCount ?? null) !== (next.questionCount ?? null)) return true;
+  if ((prev.sourceUrl?.trim() ?? '') !== (next.sourceUrl?.trim() ?? '')) return true;
+  if ((prev.driveFileId?.trim() ?? '') !== (next.driveFileId?.trim() ?? '')) return true;
+  if ((prev.fileName?.trim() ?? '') !== (next.fileName?.trim() ?? '')) return true;
+  if (prev.syllabus.trim() !== next.syllabus.trim()) return true;
+  if ((prev.instruction ?? '').trim() !== (next.instruction ?? '').trim()) return true;
+  if (Boolean(prev.isPublished) !== Boolean(next.isPublished)) return true;
+  return false;
 }
 
 export function ExamsHierarchyView({
@@ -527,6 +610,7 @@ export function ExamsHierarchyView({
       sourceUrl: c.sourceUrl,
       driveFileId: c.driveFileId,
       fileName: c.fileName,
+      sourceFiles: c.sourceFiles ? c.sourceFiles.map((f) => ({ ...f })) : undefined,
       isPublished: c.isPublished,
       defaultEnrolled: false,
       linkedBookIds: c.linkedBookIds ? [...c.linkedBookIds] : [],
@@ -1152,6 +1236,7 @@ export function ExamsHierarchyView({
           fileId?: string;
           fileName?: string;
           mimeType?: string;
+          modifiedTime?: string;
         }
       >();
       let hasSuccessfulFolderScan = false;
@@ -1174,6 +1259,7 @@ export function ExamsHierarchyView({
                 fileId: f.id,
                 fileName: f.name,
                 mimeType: f.mimeType,
+                modifiedTime: f.modifiedTime,
               });
             }
           });
@@ -1197,9 +1283,25 @@ export function ExamsHierarchyView({
         const missingTitles: string[] = [];
 
         targetCourses.forEach((c) => {
-          const fid = c.driveFileId?.trim() || extractDriveFileId(c.sourceUrl || '') || '';
-          if (!fid) return;
-          if (!scannedDriveFileIds.has(fid) && !scannedUrls.has((c.sourceUrl || '').trim())) {
+          const candidateFiles =
+            c.sourceFiles && c.sourceFiles.length > 0
+              ? c.sourceFiles
+              : c.driveFileId?.trim() || extractDriveFileId(c.sourceUrl || '')
+                ? [
+                    {
+                      driveFileId:
+                        c.driveFileId?.trim() || extractDriveFileId(c.sourceUrl || '') || '',
+                      sourceUrl: c.sourceUrl.trim(),
+                    },
+                  ]
+                : [];
+          if (candidateFiles.length === 0) return;
+          const anyFileSurvives = candidateFiles.some(
+            (sf) =>
+              (sf.driveFileId && scannedDriveFileIds.has(sf.driveFileId)) ||
+              (sf.sourceUrl && scannedUrls.has(sf.sourceUrl.trim()))
+          );
+          if (!anyFileSurvives) {
             missingCourseSet.add(c.courseId);
             missingTitles.push(c.title || c.courseId);
           }
@@ -1215,10 +1317,14 @@ export function ExamsHierarchyView({
             !scannedDriveFileIds.has(fid) &&
             !scannedUrls.has((ex.sourceUrl || '').trim());
           const belongsOnlyToMissingCourse =
-            getExamCourseIdsList(ex).some((cid) => missingCourseSet.has(resolveCourseIdMatch(cid, targetCourses) || cid)) &&
+            getExamCourseIdsList(ex).some((cid) =>
+              missingCourseSet.has(resolveCourseIdMatch(cid, targetCourses) || cid)
+            ) &&
             !survivingCourses.some((sc) =>
               getExamCourseIdsList(ex).some(
-                (cid) => cid === sc.courseId || resolveCourseIdMatch(cid, targetCourses) === sc.courseId
+                (cid) =>
+                  cid === sc.courseId ||
+                  resolveCourseIdMatch(cid, targetCourses) === sc.courseId
               )
             );
           if (missingFile || belongsOnlyToMissingCourse) {
@@ -1252,7 +1358,12 @@ export function ExamsHierarchyView({
           const linkedCourses = courses.filter(
             (c) =>
               (wb.fileId && c.driveFileId === wb.fileId) ||
-              c.sourceUrl === wb.url
+              c.sourceUrl === wb.url ||
+              (c.sourceFiles ?? []).some(
+                (sf) =>
+                  (wb.fileId && sf.driveFileId === wb.fileId) ||
+                  (wb.url && sf.sourceUrl === wb.url)
+              )
           );
           if (linkedCourses.length === 0) return true;
           const hasAnyLinkedExam = linkedCourses.some((lc) =>
@@ -1274,10 +1385,12 @@ export function ExamsHierarchyView({
         return;
       }
 
+      const originalCoursesById = new Map(courses.map((c) => [c.courseId, c]));
+      const originalExamsById = new Map(examControls.map((ex) => [ex.examId, ex]));
       const mergedCoursesMap = new Map(courses.map((c) => [c.courseId, c]));
       const mergedExamsMap = new Map(examControls.map((ex) => [ex.examId, ex]));
-      const parsedCoursesBatch: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'>[] = [];
-      const parsedExamsBatch: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'>[] = [];
+      const parsedCourseIdsTouched = new Set<string>();
+      const parsedExamIdsTouched = new Set<string>();
       const parsedWorkbooksMeta: Array<{
         fileId?: string;
         url: string;
@@ -1291,6 +1404,18 @@ export function ExamsHierarchyView({
           wb.mimeType,
           driveAccessToken
         );
+        const contentHash = computeWorkbookHash(buffer);
+        const wbSourceEntry: ExamCourseSourceFile | undefined =
+          wb.fileId || wb.url
+            ? {
+                driveFileId: wb.fileId || extractDriveFileId(wb.url) || '',
+                sourceUrl: wb.url,
+                ...(wb.fileName ? { fileName: wb.fileName } : {}),
+                ...(wb.modifiedTime ? { modifiedTime: wb.modifiedTime } : {}),
+                contentHash,
+              }
+            : undefined;
+
         const parsed = parseExamWorkbookBuffer(
           buffer,
           wb.url,
@@ -1316,28 +1441,50 @@ export function ExamsHierarchyView({
                   (existingCourse.driveFileId || existingCourse.sourceUrl)))
           );
 
+          const targetCid = existingCourse ? existingCourse.courseId : c.courseId;
+          const mergedFiles = mergeCourseSourceFiles(
+            existingCourse?.sourceFiles ??
+              (existingCourse && (existingCourse.driveFileId || existingCourse.sourceUrl)
+                ? [
+                    {
+                      driveFileId: existingCourse.driveFileId || '',
+                      sourceUrl: existingCourse.sourceUrl,
+                      ...(existingCourse.fileName ? { fileName: existingCourse.fileName } : {}),
+                    },
+                  ]
+                : []),
+            wbSourceEntry
+          );
+
           if (isDifferentSourceFile && existingCourse) {
-            // Matched an existing course from another file: merge exams into it without overwriting its metadata
+            // Preserve primary course metadata & append/update this workbook in sourceFiles
+            mergedCoursesMap.set(targetCid, {
+              ...existingCourse,
+              sourceFiles: mergedFiles,
+              updatedBy: user.email!,
+            });
+            parsedCourseIdsTouched.add(targetCid);
             return;
           }
 
-          const targetCid = existingCourse ? existingCourse.courseId : c.courseId;
-          const coursePayload: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'> = {
+          const coursePayload: ExamCourseCatalogItem = {
             ...c,
             courseId: targetCid,
+            sourceFiles: mergedFiles,
             linkedBookIds: existingCourse?.linkedBookIds,
             linkedBookTitles: existingCourse?.linkedBookTitles,
             theme: existingCourse?.theme ?? { ...DEFAULT_COURSE_THEME },
-          };
-          parsedCoursesBatch.push(coursePayload);
-          mergedCoursesMap.set(targetCid, {
-            ...coursePayload,
             updatedBy: user.email!,
-          });
+            updatedAt: existingCourse?.updatedAt,
+          };
+          mergedCoursesMap.set(targetCid, coursePayload);
+          parsedCourseIdsTouched.add(targetCid);
         });
 
         const allKnownCourses = Array.from(mergedCoursesMap.values());
         const claimedExamIds = new Set<string>();
+        const wbReferencedCourseIds = new Set<string>();
+
         parsed.exams.forEach((rawEx) => {
           const rawCourseIds = getExamCourseIdsList(rawEx);
           const resolvedCourseIds = Array.from(
@@ -1346,6 +1493,7 @@ export function ExamsHierarchyView({
             )
           );
           const resolvedCid = resolvedCourseIds[0] || rawEx.courseId;
+          resolvedCourseIds.forEach((cid) => wbReferencedCourseIds.add(cid));
           let resolvedEid = rawEx.examId;
           const existingCollision = mergedExamsMap.get(resolvedEid);
           const exactSameCourseCollision =
@@ -1383,15 +1531,47 @@ export function ExamsHierarchyView({
           }
 
           claimedExamIds.add(resolvedEid);
-          const finalExam: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
+          const prevExam = mergedExamsMap.get(resolvedEid);
+          const finalExam: ExamControlItem = {
             ...rawEx,
             examId: resolvedEid,
             courseId: resolvedCid,
             courseIds: resolvedCourseIds,
+            updatedBy: user.email!,
+            updatedAt: prevExam?.updatedAt,
           };
-          parsedExamsBatch.push(finalExam);
-          mergedExamsMap.set(resolvedEid, { ...finalExam, updatedBy: user.email! });
+          mergedExamsMap.set(resolvedEid, finalExam);
+          parsedExamIdsTouched.add(resolvedEid);
         });
+
+        // Ensure courses without a dedicated Courses sheet still record every contributing file in sourceFiles
+        if (wbSourceEntry) {
+          wbReferencedCourseIds.forEach((cid) => {
+            const targetCourse = mergedCoursesMap.get(cid);
+            if (!targetCourse) return;
+            const mergedFiles = mergeCourseSourceFiles(
+              targetCourse.sourceFiles ??
+                (targetCourse.driveFileId || targetCourse.sourceUrl
+                  ? [
+                      {
+                        driveFileId: targetCourse.driveFileId || '',
+                        sourceUrl: targetCourse.sourceUrl,
+                        ...(targetCourse.fileName ? { fileName: targetCourse.fileName } : {}),
+                      },
+                    ]
+                  : []),
+              wbSourceEntry
+            );
+            mergedCoursesMap.set(cid, {
+              ...targetCourse,
+              sourceUrl: targetCourse.sourceUrl || wb.url,
+              driveFileId: targetCourse.driveFileId || wbSourceEntry.driveFileId || undefined,
+              fileName: targetCourse.fileName || wb.fileName,
+              sourceFiles: mergedFiles,
+            });
+            parsedCourseIdsTouched.add(cid);
+          });
+        }
 
         parsedWorkbooksMeta.push({
           fileId: wb.fileId,
@@ -1400,10 +1580,9 @@ export function ExamsHierarchyView({
         });
       }
 
-      if (parsedCoursesBatch.length > 0 || parsedExamsBatch.length > 0) {
+      if (parsedCourseIdsTouched.size > 0 || parsedExamIdsTouched.size > 0) {
         // Detect any stale/renamed exams that still point to a freshly parsed workbook but were not in this parse
         const staleWorkbookExamIds: string[] = [];
-        const staleWorkbookTitles: string[] = [];
         parsedWorkbooksMeta.forEach((meta) => {
           Array.from(mergedExamsMap.values()).forEach((ex) => {
             if (meta.claimedExamIds.has(ex.examId)) return;
@@ -1412,7 +1591,6 @@ export function ExamsHierarchyView({
               (meta.url && ex.sourceUrl === meta.url);
             if (belongsToParsedWb) {
               staleWorkbookExamIds.push(ex.examId);
-              staleWorkbookTitles.push(ex.title || ex.examId);
             }
           });
         });
@@ -1421,7 +1599,10 @@ export function ExamsHierarchyView({
         // On manual Sync Drive Exams, automatically remove old/renamed stale rows from the re-parsed workbook
         const autoPruneStale = !silentIfEmpty && uniqueStaleIds.length > 0;
         if (autoPruneStale) {
-          uniqueStaleIds.forEach((eid) => mergedExamsMap.delete(eid));
+          uniqueStaleIds.forEach((eid) => {
+            mergedExamsMap.delete(eid);
+            parsedExamIdsTouched.delete(eid);
+          });
         }
 
         const allMergedCourses = Array.from(mergedCoursesMap.values());
@@ -1442,13 +1623,48 @@ export function ExamsHierarchyView({
           });
         });
 
-        lastNextVersion = await importParsedExamWorkbook(
-          parsedCoursesBatch,
-          parsedExamsBatch,
-          user.email,
-          user.uid,
-          countsByCourse
-        );
+        // Diff-before-write: only write courses & exams that are new or changed
+        const changedCoursesToWrite = allMergedCourses
+          .map((c) => ({
+            ...c,
+            examCount: countsByCourse.get(c.courseId) ?? c.examCount ?? 0,
+          }))
+          .filter(
+            (c) =>
+              parsedCourseIdsTouched.has(c.courseId) &&
+              hasCourseDocChanged(originalCoursesById.get(c.courseId), c)
+          );
+        const changedExamsToWrite = Array.from(parsedExamIdsTouched)
+          .map((eid) => mergedExamsMap.get(eid))
+          .filter((ex): ex is ExamControlItem =>
+            Boolean(ex && hasExamDocChanged(originalExamsById.get(ex.examId), ex))
+          );
+
+        if (
+          changedCoursesToWrite.length === 0 &&
+          changedExamsToWrite.length === 0 &&
+          !autoPruneStale
+        ) {
+          detectMissingDriveItems(courses, examControls);
+          if (!silentIfEmpty) {
+            showToast(
+              'Already up to date',
+              'info',
+              `${workbooksToParse.length} workbook(s) checked · 0 Firestore writes`
+            );
+          }
+          return;
+        }
+
+        if (changedCoursesToWrite.length > 0 || changedExamsToWrite.length > 0) {
+          lastNextVersion = await importParsedExamWorkbook(
+            changedCoursesToWrite,
+            changedExamsToWrite,
+            user.email,
+            user.uid,
+            countsByCourse
+          );
+        }
 
         if (autoPruneStale) {
           const pruneVersion = await pruneMissingDriveExamData([], uniqueStaleIds, user.uid);
@@ -1473,8 +1689,8 @@ export function ExamsHierarchyView({
         void syncCourseExamCountsSafe(nextCoursesSorted, nextExamsSorted, user.email);
         const syncedCourseIds = Array.from(
           new Set([
-            ...parsedCoursesBatch.map((c) => c.courseId),
-            ...parsedExamsBatch.flatMap((ex) => getExamCourseIdsList(ex)),
+            ...changedCoursesToWrite.map((c) => c.courseId),
+            ...changedExamsToWrite.flatMap((ex) => getExamCourseIdsList(ex)),
           ])
         );
         void syncLinkedPackagesSafe(syncedCourseIds, nextCoursesSorted, nextExamsSorted, user.email);
@@ -1482,7 +1698,7 @@ export function ExamsHierarchyView({
         showToast(
           `Synced ${workbooksToParse.length} Exam workbook(s)`,
           'success',
-          `${parsedCoursesBatch.length} course(s) · ${parsedExamsBatch.length} exam(s)${
+          `${changedCoursesToWrite.length} course(s) · ${changedExamsToWrite.length} exam(s) updated${
             autoPruneStale ? ` · removed ${uniqueStaleIds.length} old duplicate(s)` : ''
           }`
         );
@@ -1649,6 +1865,17 @@ export function ExamsHierarchyView({
         const fileId = extractDriveFileId(url) ?? undefined;
         const buffer = await downloadDriveWorkbookBuffer(url, undefined, token);
         const parsed = parseExamWorkbookBuffer(buffer, url, fileId);
+        const contentHash = computeWorkbookHash(buffer);
+        const entry: ExamCourseSourceFile | undefined =
+          fileId || url
+            ? { driveFileId: fileId ?? '', sourceUrl: url, contentHash }
+            : undefined;
+        if (entry) {
+          parsed.courses = parsed.courses.map((c) => ({
+            ...c,
+            sourceFiles: mergeCourseSourceFiles(c.sourceFiles, entry),
+          }));
+        }
         setParsedResult(parsed);
       }
     } catch (err) {
@@ -1677,6 +1904,17 @@ export function ExamsHierarchyView({
         file.id,
         file.name
       );
+      const entry: ExamCourseSourceFile = {
+        driveFileId: file.id,
+        sourceUrl: shareUrl,
+        fileName: file.name,
+        ...(file.modifiedTime ? { modifiedTime: file.modifiedTime } : {}),
+        contentHash: computeWorkbookHash(buffer),
+      };
+      parsed.courses = parsed.courses.map((c) => ({
+        ...c,
+        sourceFiles: mergeCourseSourceFiles(c.sourceFiles, entry),
+      }));
       setParsedResult(parsed);
     } catch (err) {
       if (err instanceof DriveAuthError) {
@@ -1699,12 +1937,25 @@ export function ExamsHierarchyView({
         trimmedInput && !extractDriveFolderId(trimmedInput)
           ? trimmedInput
           : '';
+      const fallbackFileId = fallbackUrl ? (extractDriveFileId(fallbackUrl) ?? undefined) : undefined;
       const parsed = parseExamWorkbookBuffer(
         buffer,
         fallbackUrl,
-        fallbackUrl ? (extractDriveFileId(fallbackUrl) ?? undefined) : undefined,
+        fallbackFileId,
         file.name
       );
+      if (fallbackFileId || fallbackUrl) {
+        const entry: ExamCourseSourceFile = {
+          driveFileId: fallbackFileId ?? '',
+          sourceUrl: fallbackUrl,
+          fileName: file.name,
+          contentHash: computeWorkbookHash(buffer),
+        };
+        parsed.courses = parsed.courses.map((c) => ({
+          ...c,
+          sourceFiles: mergeCourseSourceFiles(c.sourceFiles, entry),
+        }));
+      }
       setParsedResult(parsed);
     } catch (err) {
       setImportError(err instanceof Error ? err.message : 'Could not parse Excel/CSV file.');
@@ -1715,9 +1966,24 @@ export function ExamsHierarchyView({
     if (!parsedResult || !user?.email || !user?.uid) return;
     setImportingToFirestore(true);
     try {
+      const originalCoursesById = new Map(courses.map((c) => [c.courseId, c]));
+      const originalExamsById = new Map(examControls.map((ex) => [ex.examId, ex]));
       // Merge locally first so matched CourseIDs attach exams to existing courses without overwriting other files
       const courseMap = new Map(courses.map((c) => [c.courseId, c]));
-      const coursesToWrite: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'>[] = [];
+      const touchedCourseIds = new Set<string>();
+      const touchedExamIds = new Set<string>();
+
+      const importedSampleCourse = parsedResult.courses[0];
+      const importedSourceEntry: ExamCourseSourceFile | undefined =
+        importedSampleCourse?.sourceFiles?.[0] ||
+        (parsedResult.exams[0]?.driveFileId || parsedResult.exams[0]?.sourceUrl
+          ? {
+              driveFileId: parsedResult.exams[0].driveFileId ?? '',
+              sourceUrl: parsedResult.exams[0].sourceUrl ?? '',
+              ...(parsedResult.exams[0].fileName ? { fileName: parsedResult.exams[0].fileName } : {}),
+            }
+          : undefined);
+
       parsedResult.courses.forEach((c) => {
         const currentCourses = Array.from(courseMap.values());
         const matchedId =
@@ -1737,31 +2003,62 @@ export function ExamsHierarchyView({
                 (existingCourse.driveFileId || existingCourse.sourceUrl)))
         );
 
+        const targetCid = existingCourse ? existingCourse.courseId : c.courseId;
+        const incomingEntry =
+          c.sourceFiles?.[0] ||
+          (c.driveFileId || c.sourceUrl
+            ? {
+                driveFileId: c.driveFileId ?? '',
+                sourceUrl: c.sourceUrl,
+                ...(c.fileName ? { fileName: c.fileName } : {}),
+              }
+            : undefined);
+        const mergedFiles = mergeCourseSourceFiles(
+          existingCourse?.sourceFiles ??
+            (existingCourse && (existingCourse.driveFileId || existingCourse.sourceUrl)
+              ? [
+                  {
+                    driveFileId: existingCourse.driveFileId || '',
+                    sourceUrl: existingCourse.sourceUrl,
+                    ...(existingCourse.fileName ? { fileName: existingCourse.fileName } : {}),
+                  },
+                ]
+              : []),
+          incomingEntry
+        );
+
         if (isDifferentSourceFile && existingCourse) {
+          courseMap.set(targetCid, {
+            ...existingCourse,
+            sourceFiles: mergedFiles,
+            updatedBy: user.email!,
+          });
+          touchedCourseIds.add(targetCid);
           return;
         }
 
-        const targetCid = existingCourse ? existingCourse.courseId : c.courseId;
-        const coursePayload: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'> = {
+        const coursePayload: ExamCourseCatalogItem = {
           ...c,
           courseId: targetCid,
+          sourceFiles: mergedFiles,
           linkedBookIds: existingCourse?.linkedBookIds,
           linkedBookTitles: existingCourse?.linkedBookTitles,
           theme: existingCourse?.theme ?? { ...DEFAULT_COURSE_THEME },
-        };
-        coursesToWrite.push(coursePayload);
-        courseMap.set(targetCid, {
-          ...coursePayload,
           updatedBy: user.email!,
-        });
+          updatedAt: existingCourse?.updatedAt,
+        };
+        courseMap.set(targetCid, coursePayload);
+        touchedCourseIds.add(targetCid);
       });
 
       const allCoursesSnapshot = Array.from(courseMap.values());
       const examMap = new Map(examControls.map((ex) => [ex.examId, ex]));
-      const examsToWrite: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'>[] = [];
       const claimedImportIds = new Set<string>();
-      const importedDriveFileId = parsedResult.exams.find((e) => e.driveFileId)?.driveFileId;
-      const importedSourceUrl = parsedResult.exams.find((e) => e.sourceUrl)?.sourceUrl;
+      const importedDriveFileId =
+        importedSourceEntry?.driveFileId || parsedResult.exams.find((e) => e.driveFileId)?.driveFileId;
+      const importedSourceUrl =
+        importedSourceEntry?.sourceUrl || parsedResult.exams.find((e) => e.sourceUrl)?.sourceUrl;
+      const importedReferencedCourseIds = new Set<string>();
 
       parsedResult.exams.forEach((rawEx) => {
         const rawCourseIds = getExamCourseIdsList(rawEx);
@@ -1771,6 +2068,7 @@ export function ExamsHierarchyView({
           )
         );
         const resolvedCid = resolvedCourseIds[0] || rawEx.courseId;
+        resolvedCourseIds.forEach((cid) => importedReferencedCourseIds.add(cid));
         let resolvedEid = rawEx.examId;
         const existingCollision = examMap.get(resolvedEid);
         const exactSameCourseCollision =
@@ -1808,15 +2106,46 @@ export function ExamsHierarchyView({
         }
 
         claimedImportIds.add(resolvedEid);
-        const finalExam: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
+        const prevExam = examMap.get(resolvedEid);
+        const finalExam: ExamControlItem = {
           ...rawEx,
           examId: resolvedEid,
           courseId: resolvedCid,
           courseIds: resolvedCourseIds,
+          updatedBy: user.email!,
+          updatedAt: prevExam?.updatedAt,
         };
-        examsToWrite.push(finalExam);
-        examMap.set(resolvedEid, { ...finalExam, updatedBy: user.email! });
+        examMap.set(resolvedEid, finalExam);
+        touchedExamIds.add(resolvedEid);
       });
+
+      if (importedSourceEntry) {
+        importedReferencedCourseIds.forEach((cid) => {
+          const targetCourse = courseMap.get(cid);
+          if (!targetCourse) return;
+          const mergedFiles = mergeCourseSourceFiles(
+            targetCourse.sourceFiles ??
+              (targetCourse.driveFileId || targetCourse.sourceUrl
+                ? [
+                    {
+                      driveFileId: targetCourse.driveFileId || '',
+                      sourceUrl: targetCourse.sourceUrl,
+                      ...(targetCourse.fileName ? { fileName: targetCourse.fileName } : {}),
+                    },
+                  ]
+                : []),
+            importedSourceEntry
+          );
+          courseMap.set(cid, {
+            ...targetCourse,
+            sourceUrl: targetCourse.sourceUrl || importedSourceEntry.sourceUrl,
+            driveFileId: targetCourse.driveFileId || importedSourceEntry.driveFileId || undefined,
+            fileName: targetCourse.fileName || importedSourceEntry.fileName,
+            sourceFiles: mergedFiles,
+          });
+          touchedCourseIds.add(cid);
+        });
+      }
 
       const staleImportedExamIds: string[] = [];
       if (importedDriveFileId || importedSourceUrl) {
@@ -1828,6 +2157,7 @@ export function ExamsHierarchyView({
           if (belongsToImportedWb) {
             staleImportedExamIds.push(ex.examId);
             examMap.delete(ex.examId);
+            touchedExamIds.delete(ex.examId);
           }
         });
       }
@@ -1848,13 +2178,32 @@ export function ExamsHierarchyView({
         });
       });
 
-      let nextVersion = await importParsedExamWorkbook(
-        coursesToWrite,
-        examsToWrite,
-        user.email,
-        user.uid,
-        countsByCourse
-      );
+      const coursesToWrite = allCourses
+        .map((c) => ({
+          ...c,
+          examCount: countsByCourse.get(c.courseId) ?? c.examCount ?? 0,
+        }))
+        .filter(
+          (c) =>
+            touchedCourseIds.has(c.courseId) &&
+            hasCourseDocChanged(originalCoursesById.get(c.courseId), c)
+        );
+      const examsToWrite = Array.from(touchedExamIds)
+        .map((eid) => examMap.get(eid))
+        .filter((ex): ex is ExamControlItem =>
+          Boolean(ex && hasExamDocChanged(originalExamsById.get(ex.examId), ex))
+        );
+
+      let nextVersion: number | null = null;
+      if (coursesToWrite.length > 0 || examsToWrite.length > 0) {
+        nextVersion = await importParsedExamWorkbook(
+          coursesToWrite,
+          examsToWrite,
+          user.email,
+          user.uid,
+          countsByCourse
+        );
+      }
       if (staleImportedExamIds.length > 0) {
         const pruneVersion = await pruneMissingDriveExamData([], staleImportedExamIds, user.uid);
         if (pruneVersion !== null) {

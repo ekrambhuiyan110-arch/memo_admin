@@ -169,6 +169,14 @@ export interface CourseTheme {
   tint: string;
 }
 
+export interface ExamCourseSourceFile {
+  driveFileId: string;
+  sourceUrl: string;
+  fileName?: string;
+  modifiedTime?: string;
+  contentHash?: string;
+}
+
 export interface ExamCourseCatalogItem {
   courseId: string;
   title: string;
@@ -177,6 +185,7 @@ export interface ExamCourseCatalogItem {
   sourceUrl: string;
   driveFileId?: string;
   fileName?: string;
+  sourceFiles?: ExamCourseSourceFile[];
   isPublished: boolean;
   defaultEnrolled: boolean;
   examCount?: number;

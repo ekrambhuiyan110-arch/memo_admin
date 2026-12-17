@@ -34,6 +34,7 @@ import {
   type ExamAttempt,
   type ExamControlItem,
   type ExamCourseCatalogItem,
+  type ExamCourseSourceFile,
   type ExamEnrolledUserStat,
   type ExamEnrollment,
   type ExamLeaderboardEntry,
@@ -1653,6 +1654,46 @@ export async function seedFallbackCatalogItems(
 /* ============================================================
  * Exam Course Catalog (examCourseCatalog/{courseId})
  * ============================================================ */
+function sanitizeExamSourceFiles(raw: unknown): ExamCourseSourceFile[] {
+  if (!Array.isArray(raw)) return [];
+  const byKey = new Map<string, ExamCourseSourceFile>();
+  raw.forEach((entry) => {
+    if (!entry || typeof entry !== 'object') return;
+    const rec = entry as Record<string, unknown>;
+    const sourceUrl = String(rec.sourceUrl ?? '').trim();
+    const driveFileId =
+      String(rec.driveFileId ?? '').trim() ||
+      (sourceUrl && !sourceUrl.includes('/drive/folders/')
+        ? (extractDriveFileId(sourceUrl) ?? '')
+        : '');
+    const key = driveFileId || sourceUrl;
+    if (!key) return;
+    const fileName = typeof rec.fileName === 'string' && rec.fileName.trim() ? rec.fileName.trim() : undefined;
+    const modifiedTime =
+      typeof rec.modifiedTime === 'string' && rec.modifiedTime.trim() ? rec.modifiedTime.trim() : undefined;
+    const contentHash =
+      typeof rec.contentHash === 'string' && rec.contentHash.trim() ? rec.contentHash.trim() : undefined;
+    byKey.set(key, {
+      driveFileId,
+      sourceUrl,
+      ...(fileName ? { fileName } : {}),
+      ...(modifiedTime ? { modifiedTime } : {}),
+      ...(contentHash ? { contentHash } : {}),
+    });
+  });
+  return Array.from(byKey.values());
+}
+
+function serializeExamSourceFiles(files: ExamCourseSourceFile[]): Array<Record<string, string>> {
+  return files.map((f) => ({
+    driveFileId: f.driveFileId,
+    sourceUrl: f.sourceUrl,
+    ...(f.fileName ? { fileName: f.fileName } : {}),
+    ...(f.modifiedTime ? { modifiedTime: f.modifiedTime } : {}),
+    ...(f.contentHash ? { contentHash: f.contentHash } : {}),
+  }));
+}
+
 export async function fetchExamCourseCatalog(): Promise<ExamCourseCatalogItem[]> {
   const firestore = requireDb();
   const path = 'examCourseCatalog';
@@ -1661,17 +1702,40 @@ export async function fetchExamCourseCatalog(): Promise<ExamCourseCatalogItem[]>
     const items = snap.docs.map((d) => {
       const data = d.data();
       const sourceUrl = String(data.sourceUrl ?? '');
+      const driveFileId =
+        typeof data.driveFileId === 'string' && data.driveFileId.trim()
+          ? data.driveFileId.trim()
+          : undefined;
+      const fileName =
+        typeof data.fileName === 'string' && data.fileName.trim()
+          ? data.fileName.trim()
+          : undefined;
+      const parsedSourceFiles = sanitizeExamSourceFiles(data.sourceFiles);
+      const sourceFiles =
+        parsedSourceFiles.length > 0
+          ? parsedSourceFiles
+          : driveFileId || sourceUrl.trim()
+            ? [
+                {
+                  driveFileId:
+                    driveFileId ||
+                    (sourceUrl.trim() && !sourceUrl.includes('/drive/folders/')
+                      ? (extractDriveFileId(sourceUrl) ?? '')
+                      : ''),
+                  sourceUrl: sourceUrl.trim(),
+                  ...(fileName ? { fileName } : {}),
+                },
+              ]
+            : undefined;
       return {
         courseId: String(data.courseId ?? d.id),
         title: String(data.title ?? ''),
         subtitle: String(data.subtitle ?? ''),
         description: String(data.description ?? ''),
         sourceUrl,
-        driveFileId:
-          typeof data.driveFileId === 'string' && data.driveFileId.trim()
-            ? data.driveFileId.trim()
-            : undefined,
-        fileName: typeof data.fileName === 'string' && data.fileName.trim() ? data.fileName.trim() : undefined,
+        driveFileId,
+        fileName,
+        sourceFiles,
         isPublished: Boolean(data.isPublished),
         defaultEnrolled: false,
         examCount:
@@ -1722,6 +1786,22 @@ export async function saveExamCourse(
   const driveFileId =
     input.driveFileId?.trim() ||
     (cleanUrl && !cleanUrl.includes('/drive/folders/') ? (extractDriveFileId(cleanUrl) ?? '') : '');
+  const baseSourceFiles = sanitizeExamSourceFiles(input.sourceFiles);
+  if (driveFileId || cleanUrl) {
+    const existingIdx = baseSourceFiles.findIndex(
+      (f) => (driveFileId && f.driveFileId === driveFileId) || (cleanUrl && f.sourceUrl === cleanUrl)
+    );
+    const primaryEntry: ExamCourseSourceFile = {
+      driveFileId,
+      sourceUrl: cleanUrl,
+      ...(input.fileName?.trim() ? { fileName: input.fileName.trim() } : {}),
+    };
+    if (existingIdx >= 0) {
+      baseSourceFiles[existingIdx] = { ...baseSourceFiles[existingIdx], ...primaryEntry };
+    } else {
+      baseSourceFiles.unshift(primaryEntry);
+    }
+  }
   const linkedBookIds = Array.isArray(input.linkedBookIds)
     ? Array.from(new Set(input.linkedBookIds.map((id) => id.trim()).filter(Boolean)))
     : [];
@@ -1738,6 +1818,7 @@ export async function saveExamCourse(
     sourceUrl: cleanUrl,
     driveFileId: driveFileId || null,
     fileName: input.fileName?.trim() || null,
+    sourceFiles: serializeExamSourceFiles(baseSourceFiles),
     isPublished: Boolean(input.isPublished),
     defaultEnrolled: false,
     ...(typeof input.examCount === 'number' && Number.isFinite(input.examCount)
@@ -2454,6 +2535,19 @@ export async function importParsedExamWorkbook(
         (cleanUrl && !cleanUrl.includes('/drive/folders/')
           ? (extractDriveFileId(cleanUrl) ?? '')
           : '');
+      const normalizedSourceFiles = sanitizeExamSourceFiles(course.sourceFiles);
+      if (driveFileId || cleanUrl) {
+        const hasPrimary = normalizedSourceFiles.some(
+          (f) => (driveFileId && f.driveFileId === driveFileId) || (cleanUrl && f.sourceUrl === cleanUrl)
+        );
+        if (!hasPrimary) {
+          normalizedSourceFiles.unshift({
+            driveFileId,
+            sourceUrl: cleanUrl,
+            ...(course.fileName?.trim() ? { fileName: course.fileName.trim() } : {}),
+          });
+        }
+      }
       const computedCount = examCountsByCourse?.get(cid) ?? fallbackCounts.get(cid);
       writes.push({
         col: 'examCourseCatalog',
@@ -2466,6 +2560,7 @@ export async function importParsedExamWorkbook(
           sourceUrl: cleanUrl,
           driveFileId: driveFileId || null,
           fileName: course.fileName?.trim() || null,
+          sourceFiles: serializeExamSourceFiles(normalizedSourceFiles),
           isPublished: Boolean(course.isPublished),
           defaultEnrolled: false,
           ...(typeof computedCount === 'number' ? { examCount: computedCount } : {}),

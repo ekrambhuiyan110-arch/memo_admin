@@ -118,13 +118,13 @@ export const AI_PROMPT_SECTIONS: AiPromptSectionSpec[] = [
       'Sheet 1-এর নাম হবে "Exams" (শুধু পরীক্ষার রুটিন, আলাদা Courses শিট লাগবে না)। Sheet 2, 3... হবে প্রতিটি পরীক্ষার আলাদা প্রশ্নের শিট, যার ট্যাব নাম Sheet 1-এর "SheetName" কলামের সাথে হুবহু মিলবে।',
     fileFormats: '.xlsx (Multi-Sheet)',
     columns: [
-      'Sheet 1 (Exams): CourseID, ExamTitle, Subject, RunningDate, Duration, MarksPerQuestion, NegativeMark, SheetName, Syllabus, instruction',
+      'Sheet 1 (Exams): ExamID, CourseID, ExamTitle, Subject, RunningDate, Duration, MarksPerQuestion, NegativeMark, SheetName, Syllabus, instruction',
       'Sheet 2+ (<SheetName>): Id, Question, Opt1, Opt2, Opt3, Opt4, Opt5, Ans, Explanation, Stem',
     ],
     showCourseInputs: true,
     showDateInput: true,
-    defaultCountHint: '২টি এক্সাম শিট (প্রতিটিতে ২৫টি প্রশ্ন)',
-    topicHint: 'যেমন: Bank Combined & BCS Preliminary Model Test',
+    defaultCountHint: '২টি এক্সাম (প্রতিটিতে ২৫টি প্রশ্ন)',
+    topicHint: 'যেমন: BCS Preliminary English / Bank Combined Model Test',
   },
   {
     id: 'book',
@@ -345,26 +345,27 @@ ${unicodeAndExportRule}`;
     const schemaBlock = `Multi-Sheet Exam (.xlsx) শিট ও কলাম স্ট্রাকচার (অবশ্যই হুবহু অনুসরণ করবে):
 1. শিটের সংখ্যা: একাধিক শিট (Multi-Sheet .xlsx) — ন্যূনতম ২টি শিট (১টি রুটিন শিট + প্রতিটি পরীক্ষার জন্য ১টি করে প্রশ্নের শিট):
    - Sheet 1-এর নাম অবশ্যই "Exams" হবে (আলাদা "Courses" শিট তৈরির দরকার নেই)।
-   - Sheet 2, 3, 4... হবে প্রতিটি পরীক্ষার আলাদা প্রশ্নের শিট। প্রতিটি প্রশ্নের শিটের ট্যাব নাম (যেমন: "Eng_Test_01") অবশ্যই Sheet 1-এর "SheetName" কলামের নামের সাথে অবিকল মিলতে হবে (স্পেস বা স্পেশাল ক্যারেক্টার ছাড়া ছোট পরিষ্কার নাম দেবে)।
-2. Sheet 1 ("Exams") এর কলাম (Row 1-এ হুবহু এই ১০টি কলাম থাকবে; Status কলাম লাগবে না):
-   CourseID | ExamTitle | Subject | RunningDate | Duration | MarksPerQuestion | NegativeMark | SheetName | Syllabus | instruction
-   - CourseID: কোর্স আইডি (যেমন: ${courseId}; একাধিক কোর্সে দেখাতে চাইলে কমা দিয়ে লেখা যায়: id_1, id_2)
-   - ExamTitle: পরীক্ষার নাম
-   - Subject: বিষয়
-   - RunningDate: অবশ্যই YYYY-MM-DD ফরম্যাটে (যেমন: ${runningDate})
-   - Duration: সময় মিনিটে (যেমন: 30)
-   - MarksPerQuestion: প্রশ্নপ্রতি নম্বর (যেমন: 1)
-   - NegativeMark: ভুল উত্তরের কাটা নম্বর (যেমন: 0.25 বা 0.5)
-   - SheetName: সংশ্লিষ্ট প্রশ্নের শিটের হুবহু নাম (যেমন: Exam_01)
-   - Syllabus: পরীক্ষার সিলেবাস
-   - instruction: পরীক্ষার্থীদের জন্য নির্দেশাবলি
+   - Sheet 2, 3, 4... হবে প্রতিটি পরীক্ষার আলাদা প্রশ্নের শিট। প্রতিটি প্রশ্নের শিটের ট্যাব নাম শুধুমাত্র ইংরেজি অক্ষর, সংখ্যা ও "_" (সর্বোচ্চ ৩১ ক্যারেক্টার, যেমন: "Eng_Test_01") হতে হবে এবং Sheet 1-এর "SheetName" কলামের সাথে হুবহু মিলতে হবে।
+2. Sheet 1 ("Exams") এর কলাম (Row 1-এ হুবহু এই ১১টি কলাম থাকবে; কোনো ঘর ফাঁকা রাখা যাবে না, Status কলাম লাগবে না):
+   ExamID | CourseID | ExamTitle | Subject | RunningDate | Duration | MarksPerQuestion | NegativeMark | SheetName | Syllabus | instruction
+   - ExamID: স্থায়ী ইউনিক আইডি (যেমন: bcs47_eng_001) — একাধিক ফাইলে বা কোর্সে আইডি ইউনিক হবে এবং শিরোনাম বদলালেও আইডি বদলাবে না
+   - CourseID: ছোট হাতের ইংরেজি স্লাগ (যেমন: ${courseId}; একাধিক কোর্সে দেখাতে চাইলে কমা দিয়ে: id_1, id_2)
+   - ExamTitle: পরীক্ষার স্পষ্ট নাম
+   - Subject: বিষয় (সব জায়গায় একই বানান রাখবে)
+   - RunningDate: অবশ্যই YYYY-MM-DD Text ফরম্যাটে (যেমন: ${runningDate})
+   - Duration: প্রশ্নসংখ্যা × ১ মিনিট (যেমন: ২৫টি প্রশ্ন হলে 25)
+   - MarksPerQuestion: প্রশ্নপ্রতি নম্বর (ডিফল্ট 1)
+   - NegativeMark: ভুল উত্তরের কাটা নম্বর, শতাংশ নয় (ডিফল্ট 0.25)
+   - SheetName: সংশ্লিষ্ট প্রশ্নের শিটের হুবহু নাম (যেমন: Eng_Test_01)
+   - Syllabus: পরীক্ষার বাস্তবসম্মত সিলেবাস
+   - instruction: প্রশ্নসংখ্যা, সময় ও নেগেটিভ মার্ক উল্লেখসহ নির্দেশাবলি
 3. Sheet 2+ (প্রতিটি "<SheetName>" প্রশ্নের শিট) এর কলাম:
    Id | Question | Opt1 | Opt2 | Opt3 | Opt4 | Opt5 | Ans | Explanation | Stem
-   - Id: প্রতিটি শিটের ভেতর 1, 2, 3... ইউনিক নম্বর
-   - Question, Opt1..Opt4: প্রশ্ন ও ৪টি অপশন (Opt5 শুধুমাত্র ৫-অপশনের প্রশ্নে, নাহলে ফাঁকা রাখো)
-   - Ans: অবশ্যই শুধু "A"-"E" অথবা "1"-"5"
-   - Explanation: প্রতিটি প্রশ্নের ব্যাখ্যা
-   - Stem: প্যাসেজ/পাজল হলে ১ম প্রশ্নে "Passage1: <সম্পূর্ণ টেক্সট>" এবং পরবর্তী প্রশ্নগুলোতে শুধু "Passage1"`;
+   - Id: প্রতিটি শিটের ভেতর 1, 2, 3... (প্রকাশের পর বদলাবে না)
+   - Question, Opt1..Opt4: প্রশ্ন ও ৪টি অপশন (Opt5 শুধু ৫-অপশনের প্রশ্নে, নাহলে ফাঁকা রাখো; একই প্রশ্ন দুবার নয় এবং "A ও B"-এর মতো অবস্থান-নির্ভর অপশন এড়িয়ে চলো)
+   - Ans: অবশ্যই শুধু "A" থেকে "E" (ফাঁকা অপশন উত্তর হতে পারবে না; সঠিক উত্তর বিভিন্ন অপশনে ছড়িয়ে রাখবে)
+   - Explanation: প্রতিটি প্রশ্নের ব্যাখ্যা অবশ্যই থাকবে
+   - Stem: প্যাসেজ/পাজল হলে ১ম প্রশ্নে "Passage1: <সম্পূর্ণ টেক্সট>" এবং পরবর্তী প্রশ্নগুলোতে শুধু "Passage1" (প্রশ্নগুলো পরপর থাকবে)`;
 
     if (mode === 'with_resource') {
       return `আমি নিচে / সংযুক্ত ফাইলে আমার পরীক্ষার প্রশ্নপত্র / রিসোর্স (PDF, ডকুমেন্ট, ছবি বা টেক্সট) শেয়ার করছি।

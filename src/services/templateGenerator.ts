@@ -207,6 +207,7 @@ export const EXAM_COURSES_HEADERS = [
 ];
 
 export const EXAM_ROUTINE_HEADERS = [
+  'ExamID',
   'CourseID',
   'ExamTitle',
   'Subject',
@@ -259,25 +260,27 @@ export function downloadExamMultiSheetTemplate() {
 
   const routineRows = [
     {
+      ExamID: 'bcs47_eng_001',
       CourseID: 'bcs_47_preliminary',
       ExamTitle: 'BCS 47 English Grammar Test 01',
       Subject: 'English',
       RunningDate: today,
       Duration: 30,
       MarksPerQuestion: 1,
-      NegativeMark: 0.5,
+      NegativeMark: 0.25,
       SheetName: 'BCS_Eng_01',
       Syllabus: 'Parts of Speech, Clauses, Voice, Narration, Idioms',
-      instruction: 'All questions are compulsory. 0.50 marks will be deducted for each wrong answer.',
+      instruction: '৩টি প্রশ্ন, ৩০ মিনিট, প্রতিটি সঠিক উত্তরে ১ নম্বর, ভুল উত্তরে ০.২৫ কাটা যাবে।',
     },
     {
+      ExamID: 'bcs47_ban_001',
       CourseID: 'bcs_47_preliminary, bank_combined',
       ExamTitle: 'Common Bangla & Literature Model Test 01',
       Subject: 'Bangla',
       RunningDate: upcomingDate,
       Duration: 30,
       MarksPerQuestion: 1,
-      NegativeMark: 0.5,
+      NegativeMark: 0.25,
       SheetName: 'BCS_Ban_01',
       Syllabus: 'সমাস, কারক, বাংলা বাগধারা ও বানান শুদ্ধি',
       instruction: 'Use comma-separated CourseIDs (e.g. bcs_47_preliminary, bank_combined) to show an exam in multiple courses.',
