@@ -9,7 +9,7 @@ import { DriveCatalogView } from './components/views/DriveCatalogView';
 import { ExamsHierarchyView } from './components/views/ExamsHierarchyView';
 import { LeaderboardsView } from './components/views/LeaderboardsView';
 import { OverviewView } from './components/views/OverviewView';
-import { PackagesView } from './components/views/PackagesView';
+import { PackagesView, type AdminPackagesTab } from './components/views/PackagesView';
 import { SettingsView } from './components/views/SettingsView';
 import { SourcesView } from './components/views/SourcesView';
 import { TemplatesGuideView, type TemplateGuideTab } from './components/views/TemplatesGuideView';
@@ -18,6 +18,7 @@ import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { ToastProvider, useToast } from './contexts/ToastContext';
 import {
+  fetchAllPackageEnrollments,
   fetchAllUsers,
   fetchContentCatalog,
   fetchContentSources,
@@ -40,6 +41,7 @@ import {
   type ExamControlItem,
   type ExamCourseCatalogItem,
   type GlobalAppConfig,
+  type PackageEnrollmentRecord,
   type PackageItem,
   type PaymentConfig,
   type UserProfile,
@@ -99,6 +101,10 @@ function DashboardShell({
   );
   const [globalConfig, setGlobalConfig] = useState<GlobalAppConfig>(DEFAULT_GLOBAL_CONFIG);
   const [packages, setPackages] = useState<PackageItem[]>([]);
+  const [packageEnrollments, setPackageEnrollments] = useState<PackageEnrollmentRecord[]>([]);
+  const [packagesInitialTab, setPackagesInitialTab] = useState<AdminPackagesTab | undefined>(
+    undefined
+  );
   const [paymentConfig, setPaymentConfig] = useState<PaymentConfig>(DEFAULT_PAYMENT_CONFIG);
 
   const handleCatalogVersionBumped = useCallback((nextVersion: number | null) => {
@@ -131,6 +137,7 @@ function DashboardShell({
         fetchGlobalConfig(),
         fetchPackages(),
         fetchPaymentConfig(),
+        fetchAllPackageEnrollments(),
       ]);
 
       const errors: string[] = [];
@@ -163,6 +170,7 @@ function DashboardShell({
       else errors.push(results[6].reason?.message || 'Packages');
 
       if (results[7].status === 'fulfilled') setPaymentConfig(results[7].value);
+      if (results[8].status === 'fulfilled') setPackageEnrollments(results[8].value);
 
       if (errors.length > 0) {
         showToast('Some Firestore collections failed to load', 'error', errors[0]);
@@ -223,9 +231,19 @@ function DashboardShell({
           contentCatalog={contentCatalog}
           courses={courses}
           examControls={examControls}
+          packages={packages}
+          enrollments={packageEnrollments}
           sources={sources}
           globalConfig={globalConfig}
           onNavigate={setActiveSection}
+          onOpenPendingEnrollments={() => {
+            setPackagesInitialTab('enrollments');
+            setActiveSection('packages');
+          }}
+          onOpenExamLeaderboard={handleOpenExamLeaderboard}
+          onEnrollmentsChange={setPackageEnrollments}
+          onExamControlsChange={setExamControls}
+          onCatalogVersionBumped={handleCatalogVersionBumped}
           onGlobalConfigUpdated={setGlobalConfig}
         />
       )}
@@ -339,6 +357,7 @@ function DashboardShell({
       {activeSection === 'packages' && (
         <PackagesView
           loading={loading}
+          initialTab={packagesInitialTab}
           packages={packages}
           contentCatalog={contentCatalog}
           examCourses={courses}

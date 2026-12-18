@@ -104,8 +104,11 @@ import { SECTION_THEME } from '../../utils/sectionTheme';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { StatusBadge } from '../StatusBadge';
 
+export type AdminPackagesTab = 'packages' | 'payment' | 'enrollments' | 'setup';
+
 interface PackagesViewProps {
   loading: boolean;
+  initialTab?: AdminPackagesTab;
   packages: PackageItem[];
   contentCatalog: ContentCatalogItem[];
   examCourses: ExamCourseCatalogItem[];
@@ -119,7 +122,6 @@ interface PackagesViewProps {
   onOpenStorefront: (packageId?: string) => void;
 }
 
-type AdminPackagesTab = 'packages' | 'payment' | 'enrollments' | 'setup';
 type StatusFilter = 'all' | 'active' | 'hidden';
 type ModeFilter = 'all' | PackageBannerMode;
 type ComboPickerTab = 'course' | 'qb' | 'exam';
@@ -345,6 +347,7 @@ function compressQrImageFile(file: File): Promise<string> {
 
 export function PackagesView({
   loading,
+  initialTab,
   packages,
   contentCatalog,
   examCourses,
@@ -360,7 +363,13 @@ export function PackagesView({
   const { user, driveAccessToken } = useAuth();
   const { showToast } = useToast();
 
-  const [activeTab, setActiveTab] = useState<AdminPackagesTab>('packages');
+  const [activeTab, setActiveTab] = useState<AdminPackagesTab>(initialTab ?? 'packages');
+
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab]);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [modeFilter, setModeFilter] = useState<ModeFilter>('all');

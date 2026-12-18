@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Search, Trash2, Trophy } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { Download, RefreshCw, Search, Trash2, Trophy } from 'lucide-react';
 import { useToast } from '../../contexts/ToastContext';
 import {
   deleteCourseLeaderboardEntry,
@@ -57,6 +57,9 @@ export function LeaderboardsView({
     participantName: string;
   } | null>(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
+  const [autoRefresh, setAutoRefresh] = useState(false);
+  const [refreshingQuietly, setRefreshingQuietly] = useState(false);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
 
   useEffect(() => {
     if (initialExamId) {
@@ -76,38 +79,62 @@ export function LeaderboardsView({
     }
   }, [mode, selectedId, examControls, courses]);
 
-  const loadLeaderboard = async (targetRawId: string, currentMode: LeaderboardMode) => {
-    const docId = sanitizeDocId(targetRawId);
-    if (!docId) {
-      setExamEntries([]);
-      setCourseEntries([]);
-      return;
-    }
-    setLoadingEntries(true);
-    try {
-      if (currentMode === 'exam') {
-        const rows = await fetchExamLeaderboard(docId);
-        setExamEntries(rows);
-      } else {
-        const rows = await fetchCourseLeaderboard(docId);
-        setCourseEntries(rows);
+  const loadLeaderboard = useCallback(
+    async (targetRawId: string, currentMode: LeaderboardMode, silent = false) => {
+      const docId = sanitizeDocId(targetRawId);
+      if (!docId) {
+        setExamEntries([]);
+        setCourseEntries([]);
+        return;
       }
-    } catch (err) {
-      showToast(
-        'Failed to load leaderboard',
-        'error',
-        err instanceof Error ? err.message : undefined
-      );
-    } finally {
-      setLoadingEntries(false);
-    }
-  };
+      if (silent) {
+        setRefreshingQuietly(true);
+      } else {
+        setLoadingEntries(true);
+      }
+      try {
+        if (currentMode === 'exam') {
+          const rows = await fetchExamLeaderboard(docId);
+          setExamEntries(rows);
+        } else {
+          const rows = await fetchCourseLeaderboard(docId);
+          setCourseEntries(rows);
+        }
+        setLastUpdatedAt(new Date());
+      } catch (err) {
+        if (!silent) {
+          showToast(
+            'Failed to load leaderboard',
+            'error',
+            err instanceof Error ? err.message : undefined
+          );
+        }
+      } finally {
+        if (silent) {
+          setRefreshingQuietly(false);
+        } else {
+          setLoadingEntries(false);
+        }
+      }
+    },
+    [showToast]
+  );
 
   useEffect(() => {
     if (selectedId) {
-      loadLeaderboard(selectedId, mode);
+      void loadLeaderboard(selectedId, mode);
     }
-  }, [selectedId, mode]);
+  }, [selectedId, mode, loadLeaderboard]);
+
+  // Auto-refresh active leaderboard every 30 seconds when enabled and tab is visible
+  useEffect(() => {
+    if (!autoRefresh || !selectedId) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      void loadLeaderboard(selectedId, mode, true);
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [autoRefresh, selectedId, mode, loadLeaderboard]);
 
   const handleModeSwitch = (nextMode: LeaderboardMode) => {
     setMode(nextMode);
@@ -117,6 +144,7 @@ export function LeaderboardsView({
     setManualId(defaultId);
     setExamEntries([]);
     setCourseEntries([]);
+    setLastUpdatedAt(null);
   };
 
   const handleManualSubmit = (e: React.FormEvent) => {
@@ -124,7 +152,98 @@ export function LeaderboardsView({
     const docId = sanitizeDocId(manualId);
     if (!docId) return;
     setSelectedId(docId);
-    loadLeaderboard(docId, mode);
+    void loadLeaderboard(docId, mode);
+  };
+
+  const escapeCsvCell = (value: string | number | boolean): string => {
+    const str = String(value ?? '');
+    const neutralized = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+    return `"${neutralized.replace(/"/g, '""')}"`;
+  };
+
+  const handleExportCsv = () => {
+    const docId = sanitizeDocId(selectedId);
+    if (!docId) return;
+
+    let headers: string[] = [];
+    let rows: Array<Array<string | number | boolean>> = [];
+
+    if (mode === 'exam') {
+      if (examEntries.length === 0) {
+        showToast('No leaderboard entries to export', 'info');
+        return;
+      }
+      headers = [
+        'Rank',
+        'Participant',
+        'User ID',
+        'Obtained Marks',
+        'Total Marks',
+        'Correct',
+        'Wrong',
+        'Skipped',
+        'Duration',
+        'Result',
+        'Attempted At',
+      ];
+      rows = examEntries.map((entry, idx) => [
+        idx + 1,
+        entry.participantName,
+        entry.userId,
+        entry.obtainedMarks,
+        entry.totalMarks,
+        entry.correctCount,
+        entry.wrongCount,
+        entry.skippedCount,
+        formatDuration(entry.durationSecondsUsed),
+        entry.passed ? 'Passed' : 'Failed',
+        formatDateTime(entry.attemptedAt),
+      ]);
+    } else {
+      if (courseEntries.length === 0) {
+        showToast('No leaderboard entries to export', 'info');
+        return;
+      }
+      headers = [
+        'Rank',
+        'Participant',
+        'User ID',
+        'Total Obtained Marks',
+        'Total Possible Marks',
+        'Exams Participated',
+        'Avg Accuracy (%)',
+        'Total Duration',
+        'Updated At',
+      ];
+      rows = courseEntries.map((entry, idx) => [
+        idx + 1,
+        entry.participantName,
+        entry.userId,
+        entry.totalObtainedMarks,
+        entry.totalPossibleMarks,
+        entry.examsParticipated,
+        entry.avgAccuracyPercent.toFixed(1),
+        formatDuration(entry.totalDurationSeconds),
+        formatDateTime(entry.updatedAt),
+      ]);
+    }
+
+    const csvContent =
+      '\uFEFF' +
+      [headers, ...rows]
+        .map((row) => row.map(escapeCsvCell).join(','))
+        .join('\r\n');
+
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `leaderboard_${mode}_${docId}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    showToast('Leaderboard CSV exported', 'success', `${rows.length} row(s) downloaded`);
   };
 
   const handleDeleteConfirm = async () => {
@@ -185,6 +304,53 @@ export function LeaderboardsView({
                 Course Leaderboard
               </button>
             </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {lastUpdatedAt && (
+              <span className="mr-1 text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                Updated {lastUpdatedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => setAutoRefresh((v) => !v)}
+              aria-pressed={autoRefresh}
+              data-tip="Toggle auto-refresh every 30s"
+              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                autoRefresh
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${autoRefresh && refreshingQuietly ? 'animate-spin' : ''}`}
+              />
+              {autoRefresh ? 'Auto: On (30s)' : 'Auto: Off'}
+            </button>
+            <button
+              type="button"
+              disabled={!selectedId || loadingEntries || refreshingQuietly}
+              onClick={() => void loadLeaderboard(selectedId, mode, true)}
+              aria-label="Refresh Leaderboard"
+              data-tip="Refresh Leaderboard"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshingQuietly ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              type="button"
+              disabled={
+                !selectedId ||
+                loadingEntries ||
+                (mode === 'exam' ? examEntries.length === 0 : courseEntries.length === 0)
+              }
+              onClick={handleExportCsv}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-orange-600 px-3 text-xs font-medium text-white shadow-xs transition-colors hover:bg-orange-700 disabled:opacity-50 whitespace-nowrap"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export CSV
+            </button>
           </div>
         </div>
 
