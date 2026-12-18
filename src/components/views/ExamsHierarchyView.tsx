@@ -46,6 +46,7 @@ import {
   type ParsedExamWorkbookResult,
 } from '../../services/driveService';
 import {
+  bulkUpdateExamControls,
   deleteExamControl,
   deleteExamCourse,
   importParsedExamWorkbook,
@@ -58,6 +59,7 @@ import {
   toggleCoursePublished,
   toggleExamControlPublished,
   updateExamStatus,
+  type BulkExamControlUpdates,
 } from '../../services/memorizerService';
 import {
   downloadExamMultiSheetTemplate,
@@ -70,6 +72,7 @@ import type {
   ExamCourseCatalogItem,
   ExamCourseSourceFile,
   ExamStatus,
+  ExamWorkbookValidationWarning,
   FirestoreDateValue,
   PackageItem,
   UserProfile,
@@ -341,6 +344,32 @@ export function ExamsHierarchyView({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [syncingDaily, setSyncingDaily] = useState(false);
   const [syncingFolderAll, setSyncingFolderAll] = useState(false);
+  const syncingFolderRef = useRef(false);
+  const [syncValidationWarnings, setSyncValidationWarnings] = useState<
+    ExamWorkbookValidationWarning[]
+  >([]);
+  const [showSyncWarningsDetails, setShowSyncWarningsDetails] = useState(false);
+
+  // Bulk select & edit
+  const [selectedExamIds, setSelectedExamIds] = useState<Set<string>>(new Set());
+  const [bulkModalOpen, setBulkModalOpen] = useState(false);
+  const [bulkSaving, setBulkSaving] = useState(false);
+  const [bulkDraft, setBulkDraft] = useState({
+    applyRunningDate: false,
+    runningDate: getTodayDateString(),
+    applyStatus: false,
+    status: 'Running' as ExamStatus,
+    applyDuration: false,
+    durationMinutes: 30,
+    applyMarksPerQuestion: false,
+    marksPerQuestion: 1,
+    applyNegativeMark: false,
+    negativeMark: 0,
+    applyPublished: false,
+    isPublished: true,
+    adminScheduleOverride: true,
+  });
+
   const [missingFromDrive, setMissingFromDrive] = useState<{
     courseIds: string[];
     examIds: string[];
@@ -356,6 +385,15 @@ export function ExamsHierarchyView({
   const [previewCourse, setPreviewCourse] = useState<ExamCourseCatalogItem | null>(null);
   const autoScannedFolderRef = useRef<string>('');
   const syncedCountsSignatureRef = useRef<string>('');
+
+  useEffect(() => {
+    setSelectedExamIds((prev) => {
+      if (prev.size === 0) return prev;
+      const validIds = new Set(examControls.map((e) => e.examId));
+      const next = new Set(Array.from(prev).filter((id) => validIds.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [examControls]);
 
   const boundExamUrls = useMemo(
     () =>
@@ -1258,11 +1296,130 @@ export function ExamsHierarchyView({
     }
   };
 
+  const toggleSelectExamId = (examId: string) => {
+    setSelectedExamIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(examId)) next.delete(examId);
+      else next.add(examId);
+      return next;
+    });
+  };
+
+  const toggleSelectExamList = (list: ExamControlItem[]) => {
+    if (list.length === 0) return;
+    setSelectedExamIds((prev) => {
+      const next = new Set(prev);
+      const allSelected = list.every((ex) => next.has(ex.examId));
+      if (allSelected) {
+        list.forEach((ex) => next.delete(ex.examId));
+      } else {
+        list.forEach((ex) => next.add(ex.examId));
+      }
+      return next;
+    });
+  };
+
+  const openBulkEditModal = () => {
+    if (selectedExamIds.size === 0) return;
+    setBulkDraft({
+      applyRunningDate: false,
+      runningDate: getTodayDateString(),
+      applyStatus: false,
+      status: 'Running',
+      applyDuration: false,
+      durationMinutes: 30,
+      applyMarksPerQuestion: false,
+      marksPerQuestion: 1,
+      applyNegativeMark: false,
+      negativeMark: 0,
+      applyPublished: false,
+      isPublished: true,
+      adminScheduleOverride: true,
+    });
+    setBulkModalOpen(true);
+  };
+
+  const handleBulkApplyUpdates = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user?.email || !user?.uid || selectedExamIds.size === 0) return;
+
+    const updates: BulkExamControlUpdates = {};
+    if (bulkDraft.applyRunningDate) {
+      updates.runningDate = normalizeIsoDate(bulkDraft.runningDate);
+    }
+    if (bulkDraft.applyStatus) {
+      updates.status = bulkDraft.status;
+    }
+    if (bulkDraft.applyDuration) {
+      updates.durationMinutes = Math.max(1, Number(bulkDraft.durationMinutes) || 30);
+    }
+    if (bulkDraft.applyMarksPerQuestion) {
+      updates.marksPerQuestion = Math.max(0, Number(bulkDraft.marksPerQuestion) || 0);
+    }
+    if (bulkDraft.applyNegativeMark) {
+      updates.negativeMark = Math.max(0, Number(bulkDraft.negativeMark) || 0);
+    }
+    if (bulkDraft.applyPublished) {
+      updates.isPublished = bulkDraft.isPublished;
+    }
+    if (bulkDraft.applyRunningDate || bulkDraft.applyStatus) {
+      updates.adminScheduleOverride = bulkDraft.adminScheduleOverride;
+    }
+
+    if (Object.keys(updates).length === 0) {
+      showToast('Select at least one field to update', 'info');
+      return;
+    }
+
+    const targetExams = examControls.filter((ex) => selectedExamIds.has(ex.examId));
+    if (targetExams.length === 0) return;
+
+    setBulkSaving(true);
+    try {
+      const { updatedExams, nextVersion } = await bulkUpdateExamControls({
+        exams: targetExams,
+        updates,
+        adminEmail: user.email,
+        adminUid: user.uid,
+      });
+
+      const updatedById = new Map(updatedExams.map((ex) => [ex.examId, ex]));
+      const nextExams = examControls.map((ex) => updatedById.get(ex.examId) ?? ex);
+      onExamControlsChange(nextExams);
+
+      const affectedCourseIds = Array.from(
+        new Set(
+          updatedExams
+            .flatMap((ex) => getExamCourseIdsList(ex))
+            .map((cid) => resolveExamCourseId(cid))
+        )
+      );
+      if (bulkDraft.applyPublished) {
+        void syncCourseExamCountsSafe(courses, nextExams, user.email);
+      }
+      void syncLinkedPackagesSafe(affectedCourseIds, courses, nextExams, user.email);
+
+      onCatalogVersionBumped(nextVersion);
+      setBulkModalOpen(false);
+      setSelectedExamIds(new Set());
+      showToast(
+        `Updated ${updatedExams.length} exam(s)`,
+        'success',
+        'Catalog version bumped for mobile app.'
+      );
+    } catch (err) {
+      showToast('Bulk update failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBulkSaving(false);
+    }
+  };
+
   /* ---- Import / Sync Exams from Drive or Excel ---- */
   const handleSyncAllFromExamFolder = async (
     silentIfEmpty = false,
-    onlyNewWorkbooks = false
+    onlyNewOrModified = false
   ) => {
+    if (syncingFolderRef.current) return;
     if (boundExamUrls.length === 0 || !user?.email || !user?.uid) {
       if (!silentIfEmpty) {
         showToast('Exam source URL not set', 'info', 'Set examsSourceUrl under Drive Sources.');
@@ -1270,6 +1427,7 @@ export function ExamsHierarchyView({
       return;
     }
 
+    syncingFolderRef.current = true;
     setSyncingFolderAll(true);
     try {
       const workbooksMap = new Map<
@@ -1390,14 +1548,8 @@ export function ExamsHierarchyView({
       };
 
       let workbooksToParse = Array.from(workbooksMap.values());
-      if (onlyNewWorkbooks) {
+      if (onlyNewOrModified) {
         workbooksToParse = workbooksToParse.filter((wb) => {
-          const hasLinkedExamDirectly = examControls.some(
-            (ex) =>
-              (wb.fileId && ex.driveFileId === wb.fileId) ||
-              ex.sourceUrl === wb.url
-          );
-          if (hasLinkedExamDirectly) return false;
           const linkedCourses = courses.filter(
             (c) =>
               (wb.fileId && c.driveFileId === wb.fileId) ||
@@ -1408,11 +1560,38 @@ export function ExamsHierarchyView({
                   (wb.url && sf.sourceUrl === wb.url)
               )
           );
-          if (linkedCourses.length === 0) return true;
-          const hasAnyLinkedExam = linkedCourses.some((lc) =>
-            examControls.some((ex) => examBelongsToCourse(ex, lc.courseId))
+          const hasLinkedExamDirectly = examControls.some(
+            (ex) =>
+              (wb.fileId && ex.driveFileId === wb.fileId) ||
+              ex.sourceUrl === wb.url
           );
-          return !hasAnyLinkedExam;
+          const hasAnyLinkedExam =
+            hasLinkedExamDirectly ||
+            linkedCourses.some((lc) =>
+              examControls.some((ex) => examBelongsToCourse(ex, lc.courseId))
+            );
+
+          if (!hasAnyLinkedExam) return true;
+
+          // If Drive returned modifiedTime (OAuth connected), skip downloading only when stored modifiedTime + contentHash match
+          const matchingSourceFiles = linkedCourses.flatMap((c) =>
+            (c.sourceFiles ?? []).filter(
+              (sf) =>
+                (wb.fileId && sf.driveFileId === wb.fileId) ||
+                (wb.url && sf.sourceUrl === wb.url)
+            )
+          );
+
+          if (wb.modifiedTime) {
+            const upToDateByTimestamp = matchingSourceFiles.some(
+              (sf) =>
+                sf.modifiedTime === wb.modifiedTime && Boolean(sf.contentHash)
+            );
+            return !upToDateByTimestamp;
+          }
+
+          // When modifiedTime is absent (public folder proxy), download & verify contentHash inside loop
+          return true;
         });
         if (workbooksToParse.length === 0) {
           detectMissingDriveItems(courses, examControls);
@@ -1434,6 +1613,7 @@ export function ExamsHierarchyView({
       const mergedExamsMap = new Map(examControls.map((ex) => [ex.examId, ex]));
       const parsedCourseIdsTouched = new Set<string>();
       const parsedExamIdsTouched = new Set<string>();
+      const collectedValidationWarnings: ExamWorkbookValidationWarning[] = [];
       const parsedWorkbooksMeta: Array<{
         fileId?: string;
         url: string;
@@ -1448,6 +1628,41 @@ export function ExamsHierarchyView({
           driveAccessToken
         );
         const contentHash = computeWorkbookHash(buffer);
+
+        if (onlyNewOrModified) {
+          const existingMatchingSourceFiles = courses.flatMap((c) =>
+            (c.sourceFiles ?? []).filter(
+              (sf) =>
+                (wb.fileId && sf.driveFileId === wb.fileId) ||
+                (wb.url && sf.sourceUrl === wb.url)
+            )
+          );
+          const sameContentHash =
+            existingMatchingSourceFiles.length > 0 &&
+            existingMatchingSourceFiles.some((sf) => sf.contentHash === contentHash);
+          const hasAnyLinkedExam =
+            examControls.some(
+              (ex) =>
+                (wb.fileId && ex.driveFileId === wb.fileId) ||
+                ex.sourceUrl === wb.url
+            ) ||
+            courses.some(
+              (c) =>
+                ((wb.fileId && c.driveFileId === wb.fileId) ||
+                  c.sourceUrl === wb.url ||
+                  (c.sourceFiles ?? []).some(
+                    (sf) =>
+                      (wb.fileId && sf.driveFileId === wb.fileId) ||
+                      (wb.url && sf.sourceUrl === wb.url)
+                  )) &&
+                examControls.some((ex) => examBelongsToCourse(ex, c.courseId))
+            );
+
+          if (sameContentHash && hasAnyLinkedExam && !wb.modifiedTime) {
+            continue;
+          }
+        }
+
         const wbSourceEntry: ExamCourseSourceFile | undefined =
           wb.fileId || wb.url
             ? {
@@ -1465,6 +1680,9 @@ export function ExamsHierarchyView({
           wb.fileId,
           wb.fileName
         );
+        if (parsed.warnings.length > 0) {
+          collectedValidationWarnings.push(...parsed.warnings);
+        }
         parsed.courses.forEach((c) => {
           const currentCourses = Array.from(mergedCoursesMap.values());
           const matchedId =
@@ -1700,6 +1918,12 @@ export function ExamsHierarchyView({
             Boolean(ex && hasExamDocChanged(originalExamsById.get(ex.examId), ex))
           );
 
+        if (!silentIfEmpty) {
+          setSyncValidationWarnings(collectedValidationWarnings);
+        } else if (collectedValidationWarnings.length > 0) {
+          setSyncValidationWarnings(collectedValidationWarnings);
+        }
+
         if (
           changedCoursesToWrite.length === 0 &&
           changedExamsToWrite.length === 0 &&
@@ -1756,13 +1980,18 @@ export function ExamsHierarchyView({
         void syncLinkedPackagesSafe(syncedCourseIds, nextCoursesSorted, nextExamsSorted, user.email);
         onCatalogVersionBumped(lastNextVersion);
         showToast(
-          `Synced ${workbooksToParse.length} Exam workbook(s)`,
+          silentIfEmpty
+            ? 'Auto-synced updated Drive workbook(s)'
+            : `Synced ${workbooksToParse.length} Exam workbook(s)`,
           'success',
           `${changedCoursesToWrite.length} course(s) · ${changedExamsToWrite.length} exam(s) updated${
             autoPruneStale ? ` · removed ${uniqueStaleIds.length} old duplicate(s)` : ''
           }`
         );
       } else {
+        if (!silentIfEmpty) {
+          setSyncValidationWarnings([]);
+        }
         detectMissingDriveItems(courses, examControls);
       }
     } catch (err) {
@@ -1773,6 +2002,7 @@ export function ExamsHierarchyView({
         showToast('Exam sync failed', 'error', err instanceof Error ? err.message : undefined);
       }
     } finally {
+      syncingFolderRef.current = false;
       setSyncingFolderAll(false);
     }
   };
@@ -2325,12 +2555,22 @@ export function ExamsHierarchyView({
 
   const renderExamTable = (list: ExamControlItem[]) => {
     if (list.length === 0) return null;
+    const allInListSelected = list.every((item) => selectedExamIds.has(item.examId));
 
     return (
       <div className="overflow-x-auto">
         <table className={EXCEL_TABLE}>
           <thead>
             <tr className={EXCEL_THEAD_ROW}>
+              <th className="w-8 border-b border-r border-slate-200/80 px-2 py-2 text-center dark:border-slate-800">
+                <input
+                  type="checkbox"
+                  checked={allInListSelected}
+                  onChange={() => toggleSelectExamList(list)}
+                  aria-label="Select all exams in section"
+                  className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 focus:ring-indigo-500 dark:border-zinc-700 dark:bg-zinc-950"
+                />
+              </th>
               <th className={EXCEL_TH_INDEX}>#</th>
               <th className={EXCEL_TH}>Exam</th>
               <th className={`${EXCEL_TH} text-center`}>Syllabus</th>
@@ -2347,12 +2587,27 @@ export function ExamsHierarchyView({
             {list.map((item) => {
               const isBusy = busyId === item.examId;
               const isEditingInline = inlineEditId === item.examId;
+              const isChecked = selectedExamIds.has(item.examId);
               const hasSyllabusOrInstruction = Boolean(
                 item.syllabus.trim() || item.instruction?.trim()
               );
 
               return [
-                <tr key={item.examId} className={EXCEL_TR}>
+                <tr
+                  key={item.examId}
+                  className={`${EXCEL_TR} ${
+                    isChecked ? 'bg-indigo-50/50 dark:bg-indigo-950/25' : ''
+                  }`}
+                >
+                  <td className="w-8 border-b border-r border-slate-200/70 px-2 py-2 text-center dark:border-slate-800/80">
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={() => toggleSelectExamId(item.examId)}
+                      aria-label={`Select ${item.title}`}
+                      className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 focus:ring-indigo-500 dark:border-zinc-700 dark:bg-zinc-950"
+                    />
+                  </td>
                   <td className={EXCEL_TD_INDEX}>{item.serialNumber}</td>
                   <td className={EXCEL_TD}>
                     <button
@@ -2531,7 +2786,7 @@ export function ExamsHierarchyView({
                     key={`${item.examId}-inline`}
                     className="bg-zinc-50/90 dark:bg-zinc-950/60"
                   >
-                    <td colSpan={10} className="px-3.5 py-2.5">
+                    <td colSpan={11} className="px-3.5 py-2.5">
                       <div className="space-y-2.5 rounded-md border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900">
                         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8">
                           <div>
@@ -3045,6 +3300,71 @@ export function ExamsHierarchyView({
         </div>
       )}
 
+      {syncValidationWarnings.length > 0 && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50/90 px-3.5 py-2 text-xs text-amber-950 dark:border-amber-900/50 dark:bg-amber-950/35 dark:text-amber-200">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-400" />
+              <span className="truncate font-medium">
+                Workbook check found {syncValidationWarnings.length} issue group(s) (
+                {syncValidationWarnings
+                  .filter((w) => w.kind === 'invalid_answer')
+                  .reduce((a, w) => a + w.count, 0)}{' '}
+                invalid ans ·{' '}
+                {syncValidationWarnings
+                  .filter((w) => w.kind === 'missing_explanation')
+                  .reduce((a, w) => a + w.count, 0)}{' '}
+                missing explanation ·{' '}
+                {syncValidationWarnings
+                  .filter((w) => w.kind === 'duplicate_id')
+                  .reduce((a, w) => a + w.count, 0)}{' '}
+                duplicate ID)
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowSyncWarningsDetails((v) => !v)}
+                className="h-7 rounded border border-amber-300 bg-white px-2 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-zinc-900 dark:text-amber-200 dark:hover:bg-amber-950"
+              >
+                {showSyncWarningsDetails ? 'Hide Details' : 'View Details'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSyncValidationWarnings([]);
+                  setShowSyncWarningsDetails(false);
+                }}
+                data-tip="Dismiss"
+                aria-label="Dismiss workbook validation warnings"
+                className="inline-flex h-7 w-7 items-center justify-center rounded border border-amber-300 bg-white text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-zinc-900 dark:text-amber-200 dark:hover:bg-amber-950"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+          {showSyncWarningsDetails && (
+            <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto border-t border-amber-200/80 pt-2 text-[11px] dark:border-amber-900/50">
+              {syncValidationWarnings.map((w, idx) => (
+                <li key={`${w.examId}-${w.kind}-${idx}`} className="flex items-start gap-1.5">
+                  <span className="mt-0.5 rounded bg-amber-200/80 px-1 py-0.5 text-[9px] font-semibold uppercase text-amber-950 dark:bg-amber-900/70 dark:text-amber-100">
+                    {w.kind === 'invalid_answer'
+                      ? 'Ans'
+                      : w.kind === 'missing_explanation'
+                        ? 'Expl'
+                        : 'Dup ID'}
+                  </span>
+                  <span>
+                    {w.message}
+                    {w.fileName ? ` [${w.fileName}]` : ''}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
       {/* Master-Detail Split Layout: Left Course List -> Right Selected Course Exams */}
       {loading ? (
         <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-[270px_minmax(0,1fr)]">
@@ -3185,7 +3505,34 @@ export function ExamsHierarchyView({
           </aside>
 
           {/* Right Panel: Selected Course Exams */}
-          <div className="min-w-0 flex-1 w-full">
+          <div className="min-w-0 flex-1 w-full space-y-3">
+            {selectedExamIds.size > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/90 px-3.5 py-2 text-xs text-indigo-950 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-100">
+                <div className="flex items-center gap-2">
+                  <span className="rounded bg-indigo-600 px-2 py-0.5 text-[11px] font-semibold text-white tabular-nums">
+                    {selectedExamIds.size} selected
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedExamIds(new Set())}
+                    className="text-[11px] font-medium text-indigo-700 hover:underline dark:text-indigo-300"
+                  >
+                    Clear selection
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={openBulkEditModal}
+                    className="inline-flex h-7 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-[11px] font-semibold text-white hover:bg-indigo-700"
+                  >
+                    <Pencil className="h-3 w-3" />
+                    Bulk Edit Dates, Status &amp; Marks
+                  </button>
+                </div>
+              </div>
+            )}
+
             {selectedCourseId === '__unlinked__' && orphanExams.length > 0 ? (
               <section className={EXCEL_TABLE_WRAPPER}>
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-zinc-100/80 px-3.5 py-2.5 dark:border-zinc-800 dark:bg-zinc-950/70">
@@ -3639,6 +3986,30 @@ export function ExamsHierarchyView({
                   <p className="mt-1.5 rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-200">
                     Warning: Local files have no Drive URL. Paste the Google Drive URL in step 1 (or edit the course later) so app users can download the exam questions.
                   </p>
+                )}
+                {parsedResult.warnings.length > 0 && (
+                  <div className="mt-2 rounded-md border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/45 dark:text-amber-100">
+                    <div className="flex items-center gap-1.5 font-semibold">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-400" />
+                      <span>
+                        Safety Check: {parsedResult.warnings.length} warning group(s) detected
+                      </span>
+                    </div>
+                    <ul className="mt-1.5 max-h-32 space-y-1 overflow-y-auto pl-1">
+                      {parsedResult.warnings.map((w, idx) => (
+                        <li key={`${w.examId}-${w.kind}-${idx}`} className="flex items-start gap-1.5">
+                          <span className="mt-0.5 shrink-0 rounded bg-amber-200/80 px-1 py-0.5 text-[9px] font-semibold uppercase text-amber-950 dark:bg-amber-900 dark:text-amber-100">
+                            {w.kind === 'invalid_answer'
+                              ? 'Ans'
+                              : w.kind === 'missing_explanation'
+                                ? 'Expl'
+                                : 'Dup ID'}
+                          </span>
+                          <span>{w.message}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
                 )}
               </div>
             )}
@@ -4374,6 +4745,239 @@ export function ExamsHierarchyView({
         </div>
       )}
 
+      {/* Bulk Edit Exams Modal */}
+      {bulkModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleBulkApplyUpdates}
+            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-lg border border-zinc-200 bg-white p-5 shadow-xl dark:border-zinc-800 dark:bg-zinc-900"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  Bulk Edit Exams ({selectedExamIds.size} selected)
+                </h3>
+                <p className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                  Tick only the fields you want to update across the selected exams.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBulkModalOpen(false)}
+                data-tip="Close"
+                aria-label="Close bulk edit modal"
+                className="rounded p-1 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3">
+              {/* RunningDate */}
+              <div className="rounded-md border border-zinc-200 p-2.5 dark:border-zinc-800">
+                <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                  <span className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={bulkDraft.applyRunningDate}
+                      onChange={(e) =>
+                        setBulkDraft((d) => ({ ...d, applyRunningDate: e.target.checked }))
+                      }
+                      className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 dark:border-zinc-700"
+                    />
+                    Update RunningDate
+                  </span>
+                  <input
+                    type="date"
+                    disabled={!bulkDraft.applyRunningDate}
+                    value={bulkDraft.runningDate}
+                    onChange={(e) =>
+                      setBulkDraft((d) => ({ ...d, runningDate: e.target.value }))
+                    }
+                    className="h-7 rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 tabular-nums disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                </label>
+              </div>
+
+              {/* Status */}
+              <div className="rounded-md border border-zinc-200 p-2.5 dark:border-zinc-800">
+                <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                  <span className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={bulkDraft.applyStatus}
+                      onChange={(e) =>
+                        setBulkDraft((d) => ({ ...d, applyStatus: e.target.checked }))
+                      }
+                      className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 dark:border-zinc-700"
+                    />
+                    Update Status
+                  </span>
+                  <select
+                    disabled={!bulkDraft.applyStatus}
+                    value={bulkDraft.status}
+                    onChange={(e) =>
+                      setBulkDraft((d) => ({ ...d, status: e.target.value as ExamStatus }))
+                    }
+                    className="h-7 rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  >
+                    <option value="Running">Running</option>
+                    <option value="Upcoming">Upcoming</option>
+                    <option value="Archive">Archive</option>
+                  </select>
+                </label>
+              </div>
+
+              {/* Duration & Marks */}
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                <div className="rounded-md border border-zinc-200 p-2.5 dark:border-zinc-800">
+                  <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                    <input
+                      type="checkbox"
+                      checked={bulkDraft.applyDuration}
+                      onChange={(e) =>
+                        setBulkDraft((d) => ({ ...d, applyDuration: e.target.checked }))
+                      }
+                      className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 dark:border-zinc-700"
+                    />
+                    Duration (min)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    disabled={!bulkDraft.applyDuration}
+                    value={bulkDraft.durationMinutes}
+                    onChange={(e) =>
+                      setBulkDraft((d) => ({ ...d, durationMinutes: Number(e.target.value) }))
+                    }
+                    className="mt-1.5 h-7 w-full rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 tabular-nums disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                </div>
+
+                <div className="rounded-md border border-zinc-200 p-2.5 dark:border-zinc-800">
+                  <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                    <input
+                      type="checkbox"
+                      checked={bulkDraft.applyMarksPerQuestion}
+                      onChange={(e) =>
+                        setBulkDraft((d) => ({
+                          ...d,
+                          applyMarksPerQuestion: e.target.checked,
+                        }))
+                      }
+                      className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 dark:border-zinc-700"
+                    />
+                    Marks / Q
+                  </label>
+                  <input
+                    type="number"
+                    step="0.25"
+                    min={0}
+                    disabled={!bulkDraft.applyMarksPerQuestion}
+                    value={bulkDraft.marksPerQuestion}
+                    onChange={(e) =>
+                      setBulkDraft((d) => ({ ...d, marksPerQuestion: Number(e.target.value) }))
+                    }
+                    className="mt-1.5 h-7 w-full rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 tabular-nums disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                </div>
+
+                <div className="rounded-md border border-zinc-200 p-2.5 dark:border-zinc-800">
+                  <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                    <input
+                      type="checkbox"
+                      checked={bulkDraft.applyNegativeMark}
+                      onChange={(e) =>
+                        setBulkDraft((d) => ({ ...d, applyNegativeMark: e.target.checked }))
+                      }
+                      className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 dark:border-zinc-700"
+                    />
+                    Negative Mark
+                  </label>
+                  <input
+                    type="number"
+                    step="0.25"
+                    min={0}
+                    disabled={!bulkDraft.applyNegativeMark}
+                    value={bulkDraft.negativeMark}
+                    onChange={(e) =>
+                      setBulkDraft((d) => ({ ...d, negativeMark: Number(e.target.value) }))
+                    }
+                    className="mt-1.5 h-7 w-full rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 tabular-nums disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                </div>
+              </div>
+
+              {/* App Visibility */}
+              <div className="rounded-md border border-zinc-200 p-2.5 dark:border-zinc-800">
+                <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                  <span className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={bulkDraft.applyPublished}
+                      onChange={(e) =>
+                        setBulkDraft((d) => ({ ...d, applyPublished: e.target.checked }))
+                      }
+                      className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 dark:border-zinc-700"
+                    />
+                    Update App Visibility
+                  </span>
+                  <select
+                    disabled={!bulkDraft.applyPublished}
+                    value={bulkDraft.isPublished ? 'active' : 'inactive'}
+                    onChange={(e) =>
+                      setBulkDraft((d) => ({ ...d, isPublished: e.target.value === 'active' }))
+                    }
+                    className="h-7 rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  >
+                    <option value="active">Active in App</option>
+                    <option value="inactive">Hidden / Inactive</option>
+                  </select>
+                </label>
+              </div>
+
+              {(bulkDraft.applyRunningDate || bulkDraft.applyStatus) && (
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={bulkDraft.adminScheduleOverride}
+                    onChange={(e) =>
+                      setBulkDraft((d) => ({
+                        ...d,
+                        adminScheduleOverride: e.target.checked,
+                      }))
+                    }
+                    className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 dark:border-zinc-700"
+                  />
+                  Keep Admin RunningDate &amp; Status on Excel Sync
+                </label>
+              )}
+            </div>
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setBulkModalOpen(false)}
+                className="h-8 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={bulkSaving}
+                className="h-8 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
+              >
+                {bulkSaving ? 'Updating...' : `Apply to ${selectedExamIds.size} Exam(s)`}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Delete Confirmations */}
       <ConfirmDialog
         open={Boolean(deletingCourse)}
@@ -4429,6 +5033,13 @@ export function ExamsHierarchyView({
 
       <ExamAnalyticsDrawer
         target={analyticsTarget}
+        courseExams={
+          analyticsTarget?.kind === 'course'
+            ? examControls.filter((e) =>
+                examBelongsToCourse(e, analyticsTarget.course.courseId)
+              )
+            : undefined
+        }
         users={users}
         onClose={() => setAnalyticsTarget(null)}
       />

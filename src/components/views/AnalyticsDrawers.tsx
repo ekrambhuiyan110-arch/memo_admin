@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
+  BookOpen,
   CheckCircle2,
   Trash2,
   Trophy,
@@ -480,13 +481,21 @@ interface ExamAnalyticsDrawerProps {
     | { kind: 'course'; course: ExamCourseCatalogItem }
     | { kind: 'exam'; exam: ExamControlItem }
     | null;
+  courseExams?: ExamControlItem[];
   users: UserProfile[];
   onClose: () => void;
 }
 
-export function ExamAnalyticsDrawer({ target, users, onClose }: ExamAnalyticsDrawerProps) {
+export function ExamAnalyticsDrawer({
+  target,
+  courseExams,
+  users,
+  onClose,
+}: ExamAnalyticsDrawerProps) {
   const { showToast } = useToast();
-  const [tab, setTab] = useState<'participants' | 'enrolled' | 'leaderboard'>('participants');
+  const [tab, setTab] = useState<'participants' | 'subjects' | 'enrolled' | 'leaderboard'>(
+    'participants'
+  );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [analytics, setAnalytics] = useState<ExamAnalyticsResult | null>(null);
@@ -513,6 +522,7 @@ export function ExamAnalyticsDrawer({ target, users, onClose }: ExamAnalyticsDra
           fetchExamAnalytics({
             course: target.kind === 'course' ? target.course : undefined,
             exam: target.kind === 'exam' ? target.exam : undefined,
+            courseExams,
             users,
           }),
           target.kind === 'exam'
@@ -540,7 +550,7 @@ export function ExamAnalyticsDrawer({ target, users, onClose }: ExamAnalyticsDra
     return () => {
       cancelled = true;
     };
-  }, [target, users]);
+  }, [target, courseExams, users]);
 
   if (!target) return null;
 
@@ -682,6 +692,18 @@ export function ExamAnalyticsDrawer({ target, users, onClose }: ExamAnalyticsDra
                   </button>
                   <button
                     type="button"
+                    onClick={() => setTab('subjects')}
+                    className={`inline-flex h-7 items-center gap-1.5 rounded px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                      tab === 'subjects'
+                        ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
+                        : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
+                    }`}
+                  >
+                    <BookOpen className="h-3.5 w-3.5" />
+                    Subjects ({analytics.subjectBreakdown.length})
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setTab('enrolled')}
                     className={`inline-flex h-7 items-center gap-1.5 rounded px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
                       tab === 'enrolled'
@@ -735,6 +757,7 @@ export function ExamAnalyticsDrawer({ target, users, onClose }: ExamAnalyticsDra
                                   </p>
                                   <p className="truncate text-[10px] text-zinc-500 dark:text-zinc-400">
                                     {p.email} · {p.examTitle}
+                                    {p.subject ? ` · ${p.subject}` : ''}
                                   </p>
                                 </td>
                                 <td
@@ -757,6 +780,101 @@ export function ExamAnalyticsDrawer({ target, users, onClose }: ExamAnalyticsDra
                             ))}
                           </tbody>
                         </table>
+                      </div>
+                    </div>
+                  ))}
+
+                {tab === 'subjects' &&
+                  (analytics.subjectBreakdown.length === 0 ? (
+                    <div className="rounded-lg border border-zinc-200 p-6 text-center text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+                      No subject-wise exam data available yet.
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                        {analytics.hasAttemptLevelSubjects
+                          ? 'Aggregated from per-subject attempt results submitted by students.'
+                          : target.kind === 'course'
+                            ? 'Grouped by exam subject across this course. Multi-subject attempts with per-subject scores also split automatically.'
+                            : 'Grouped by exam subject. Multi-subject attempts with subjectStats will split automatically when submitted.'}
+                      </p>
+                      <div className={EXCEL_TABLE_WRAPPER}>
+                        <div className="overflow-x-auto">
+                          <table className={EXCEL_TABLE}>
+                            <thead>
+                              <tr className={EXCEL_THEAD_ROW}>
+                                <th className={EXCEL_TH_INDEX}>#</th>
+                                <th className={EXCEL_TH}>Subject</th>
+                                {target.kind === 'course' && (
+                                  <th className={`${EXCEL_TH} text-right`}>Exams</th>
+                                )}
+                                <th className={`${EXCEL_TH} text-right`}>Attempts</th>
+                                <th className={`${EXCEL_TH} text-right`}>Avg Score</th>
+                                <th className={`${EXCEL_TH} text-right`}>Pass Rate</th>
+                                <th className={`${EXCEL_TH} text-right`}>C / W / S</th>
+                              </tr>
+                            </thead>
+                            <tbody className={EXCEL_TBODY}>
+                              {analytics.subjectBreakdown.map((sb, idx) => {
+                                const hasCounts = sb.correctCount !== undefined;
+                                return (
+                                  <tr key={sb.subject} className={EXCEL_TR}>
+                                    <td className={EXCEL_TD_INDEX}>{idx + 1}</td>
+                                    <td className={EXCEL_TD}>
+                                      <p className="font-medium text-zinc-900 dark:text-zinc-100">
+                                        {sb.subject}
+                                      </p>
+                                      {sb.attemptCount > 0 && (
+                                        <div className="mt-1 flex items-center gap-2">
+                                          <div className="h-1.5 w-24 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+                                            <div
+                                              className="h-full rounded-full bg-indigo-500"
+                                              style={{
+                                                width: `${Math.max(0, Math.min(100, sb.avgScorePercent))}%`,
+                                              }}
+                                            />
+                                          </div>
+                                          <span className="text-[10px] text-zinc-500 tabular-nums dark:text-zinc-400">
+                                            {sb.totalObtainedMarks}/{sb.totalPossibleMarks}
+                                          </span>
+                                        </div>
+                                      )}
+                                    </td>
+                                    {target.kind === 'course' && (
+                                      <td
+                                        className={`${EXCEL_TD} text-right text-zinc-700 tabular-nums whitespace-nowrap dark:text-zinc-300`}
+                                      >
+                                        {sb.examCount}
+                                      </td>
+                                    )}
+                                    <td
+                                      className={`${EXCEL_TD} text-right text-zinc-800 tabular-nums whitespace-nowrap dark:text-zinc-200`}
+                                    >
+                                      {sb.attemptCount}
+                                    </td>
+                                    <td
+                                      className={`${EXCEL_TD} text-right font-semibold text-indigo-600 tabular-nums whitespace-nowrap dark:text-indigo-400`}
+                                    >
+                                      {sb.attemptCount > 0 ? `${sb.avgScorePercent}%` : '—'}
+                                    </td>
+                                    <td
+                                      className={`${EXCEL_TD} text-right text-emerald-600 tabular-nums whitespace-nowrap dark:text-emerald-400`}
+                                    >
+                                      {sb.attemptCount > 0 ? `${sb.passRatePercent}%` : '—'}
+                                    </td>
+                                    <td
+                                      className={`${EXCEL_TD} text-right text-[11px] text-zinc-600 tabular-nums whitespace-nowrap dark:text-zinc-400`}
+                                    >
+                                      {hasCounts
+                                        ? `${sb.correctCount ?? 0} / ${sb.wrongCount ?? 0} / ${sb.skippedCount ?? 0}`
+                                        : '—'}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
                       </div>
                     </div>
                   ))}

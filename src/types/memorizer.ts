@@ -147,12 +147,28 @@ export interface ExamParticipantStat {
   uid: string;
   displayName: string;
   email: string;
+  examId?: string;
   examTitle: string;
+  subject?: string;
   obtainedMarks: number;
   totalMarks: number;
   scorePercent: number;
   passed: boolean;
   attemptedAt: FirestoreDateValue;
+}
+
+export interface ExamSubjectBreakdownStat {
+  subject: string;
+  examCount: number;
+  attemptCount: number;
+  totalObtainedMarks: number;
+  totalPossibleMarks: number;
+  avgScorePercent: number;
+  passRatePercent: number;
+  passedCount: number;
+  correctCount?: number;
+  wrongCount?: number;
+  skippedCount?: number;
 }
 
 export interface ExamAnalyticsResult {
@@ -162,6 +178,8 @@ export interface ExamAnalyticsResult {
   passRatePercent: number;
   enrolledUsers: ExamEnrolledUserStat[];
   participants: ExamParticipantStat[];
+  subjectBreakdown: ExamSubjectBreakdownStat[];
+  hasAttemptLevelSubjects: boolean;
 }
 
 export interface CourseTheme {
@@ -195,6 +213,22 @@ export interface ExamCourseCatalogItem {
   sortOrder: number;
   updatedBy?: string;
   updatedAt?: FirestoreDateValue;
+}
+
+export type ExamWorkbookWarningKind =
+  | 'invalid_answer'
+  | 'missing_explanation'
+  | 'duplicate_id';
+
+export interface ExamWorkbookValidationWarning {
+  kind: ExamWorkbookWarningKind;
+  examId: string;
+  examTitle: string;
+  sheetName?: string;
+  fileName?: string;
+  count: number;
+  sampleQuestionIds: string[];
+  message: string;
 }
 
 export interface ParsedExamQuestion {

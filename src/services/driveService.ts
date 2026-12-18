@@ -4,6 +4,7 @@ import type {
   ExamControlItem,
   ExamCourseCatalogItem,
   ExamStatus,
+  ExamWorkbookValidationWarning,
   ParsedExamQuestion,
 } from '../types/memorizer';
 import { normalizeIsoDate, resolveExamStatusByDate } from '../utils/examDate';
@@ -366,6 +367,7 @@ export interface ParsedExamWorkbookResult {
   questionCountsByExamId: Record<string, number>;
   questionsByExamId: Record<string, ParsedExamQuestion[]>;
   sheetNames: string[];
+  warnings: ExamWorkbookValidationWarning[];
 }
 
 function androidSlugId(raw: string): string {
@@ -607,12 +609,48 @@ export function resolveCourseIdMatch(
   return undefined;
 }
 
-export function parseExamQuestionsFromRows(
+export interface ExamQuestionsValidationResult {
+  questions: ParsedExamQuestion[];
+  duplicateIds: string[];
+  invalidAnswerIds: string[];
+  missingExplanationIds: string[];
+}
+
+function isValidExamAnswer(ansRaw: string, options: string[]): boolean {
+  const trimmed = ansRaw.trim();
+  if (!trimmed) return false;
+
+  const letterMatch = trimmed.match(/^[a-e]$/i);
+  if (letterMatch) {
+    const idx = trimmed.toUpperCase().charCodeAt(0) - 65;
+    return idx >= 0 && idx < options.length && options[idx].trim() !== '';
+  }
+
+  const numMatch = trimmed.match(/^[1-5]$/);
+  if (numMatch) {
+    const idx = Number(trimmed) - 1;
+    return idx >= 0 && idx < options.length && options[idx].trim() !== '';
+  }
+
+  const optLabelMatch = trimmed.match(/^opt(?:ion)?\s*([1-5])$/i);
+  if (optLabelMatch) {
+    const idx = Number(optLabelMatch[1]) - 1;
+    return idx >= 0 && idx < options.length && options[idx].trim() !== '';
+  }
+
+  const lower = trimmed.toLowerCase();
+  return options.some((opt) => opt.trim() !== '' && opt.trim().toLowerCase() === lower);
+}
+
+export function parseAndValidateExamQuestionsFromRows(
   rawRows: Record<string, unknown>[]
-): ParsedExamQuestion[] {
+): ExamQuestionsValidationResult {
   const stemDefinitions = new Map<string, string>();
   const seenIds = new Set<string>();
   const parsed: ParsedExamQuestion[] = [];
+  const duplicateIds: string[] = [];
+  const invalidAnswerIds: string[] = [];
+  const missingExplanationIds: string[] = [];
 
   // Pass 1: collect named Stem definitions (e.g. "Passage1: full text...")
   rawRows.forEach((raw) => {
@@ -636,7 +674,10 @@ export function parseExamQuestionsFromRows(
     const question = pickStr(n, 'question', 'ques', 'prompt', 'questiontext');
     if (!question) return;
     if (explicitId) {
-      if (seenIds.has(explicitId)) return;
+      if (seenIds.has(explicitId)) {
+        duplicateIds.push(explicitId);
+        return;
+      }
       seenIds.add(explicitId);
     }
     const id = explicitId || String(parsed.length + 1);
@@ -650,6 +691,16 @@ export function parseExamQuestionsFromRows(
     const options = [opt1, opt2, opt3, opt4];
     if (opt5 !== '') {
       options.push(opt5);
+    }
+
+    const ans = pickStr(n, 'ans', 'answer', 'correct', 'correctans');
+    const explanation = pickStr(n, 'explanation', 'explain', 'solution', 'note');
+
+    if (!isValidExamAnswer(ans, options)) {
+      invalidAnswerIds.push(id);
+    }
+    if (!explanation.trim()) {
+      missingExplanationIds.push(id);
     }
 
     const stemRaw = pickStr(n, 'stem', 'passage', 'context');
@@ -678,14 +729,25 @@ export function parseExamQuestionsFromRows(
       id,
       question,
       options,
-      ans: pickStr(n, 'ans', 'answer', 'correct', 'correctans'),
-      explanation: pickStr(n, 'explanation', 'explain', 'solution', 'note'),
+      ans,
+      explanation,
       stem: resolvedStem,
       ...(qSubject ? { subject: qSubject } : {}),
     });
   });
 
-  return parsed;
+  return {
+    questions: parsed,
+    duplicateIds,
+    invalidAnswerIds,
+    missingExplanationIds,
+  };
+}
+
+export function parseExamQuestionsFromRows(
+  rawRows: Record<string, unknown>[]
+): ParsedExamQuestion[] {
+  return parseAndValidateExamQuestionsFromRows(rawRows).questions;
 }
 
 export function parseExamWorkbookBuffer(
@@ -704,6 +766,40 @@ export function parseExamWorkbookBuffer(
   const exams: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'>[] = [];
   const questionCountsByExamId: Record<string, number> = {};
   const questionsByExamId: Record<string, ParsedExamQuestion[]> = {};
+  const warningsByKey = new Map<string, ExamWorkbookValidationWarning>();
+
+  const recordValidationWarnings = (
+    examId: string,
+    examTitle: string,
+    sheetName: string | undefined,
+    validation: ExamQuestionsValidationResult
+  ) => {
+    const addWarning = (
+      kind: ExamWorkbookValidationWarning['kind'],
+      ids: string[],
+      label: string
+    ) => {
+      if (ids.length === 0) return;
+      const key = `${examId}::${kind}`;
+      const sample = ids.slice(0, 6);
+      warningsByKey.set(key, {
+        kind,
+        examId,
+        examTitle: examTitle || examId,
+        ...(sheetName ? { sheetName } : {}),
+        ...(fileName ? { fileName } : {}),
+        count: ids.length,
+        sampleQuestionIds: sample,
+        message: `${examTitle || examId}: ${ids.length} ${label} (ID: ${sample.join(', ')}${
+          ids.length > sample.length ? ` +${ids.length - sample.length}` : ''
+        })`,
+      });
+    };
+
+    addWarning('duplicate_id', validation.duplicateIds, 'duplicate question ID(s)');
+    addWarning('invalid_answer', validation.invalidAnswerIds, 'invalid/empty answer(s)');
+    addWarning('missing_explanation', validation.missingExplanationIds, 'missing explanation(s)');
+  };
 
   const parsedSheets = new Map<
     string,
@@ -1173,9 +1269,11 @@ export function parseExamWorkbookBuffer(
         const instruction = pickGroupStr('instruction', 'instructions', 'inst');
         const syllabus = pickGroupStr('syllabus', 'topics', 'description');
 
-        const parsedQs = parseExamQuestionsFromRows(group.rows);
+        const parsedValidation = parseAndValidateExamQuestionsFromRows(group.rows);
+        const parsedQs = parsedValidation.questions;
         questionsByExamId[examId] = parsedQs;
         questionCountsByExamId[examId] = parsedQs.length;
+        recordValidationWarnings(examId, title, sheetTabName || targetExamSheet, parsedValidation);
 
         exams.push({
           examId,
@@ -1347,23 +1445,41 @@ export function parseExamWorkbookBuffer(
         });
       });
 
+      const examMetaById = new Map(exams.map((e) => [e.examId, e]));
       singleSheetQuestionsByExam.forEach((rows, eid) => {
-        const parsedQs = parseExamQuestionsFromRows(rows);
+        const parsedValidation = parseAndValidateExamQuestionsFromRows(rows);
+        const parsedQs = parsedValidation.questions;
         questionsByExamId[eid] = parsedQs;
         questionCountsByExamId[eid] = parsedQs.length;
+        const meta = examMetaById.get(eid);
+        recordValidationWarnings(
+          eid,
+          meta?.title || eid,
+          meta?.sheetName || targetExamSheet,
+          parsedValidation
+        );
       });
     }
   }
 
   // Parse questions from SheetName-matched question tabs (Sheet 3+)
+  const examMetaById = new Map(exams.map((e) => [e.examId, e]));
   sheetNames.forEach((tabName) => {
     const mappedExamId = sheetToExamId.get(tabName.trim().toLowerCase());
     if (!mappedExamId) return;
     const rawRows = parsedSheets.get(tabName)?.rows ?? [];
-    const parsedQs = parseExamQuestionsFromRows(rawRows);
+    const parsedValidation = parseAndValidateExamQuestionsFromRows(rawRows);
+    const parsedQs = parsedValidation.questions;
     if (parsedQs.length > 0) {
       questionsByExamId[mappedExamId] = parsedQs;
       questionCountsByExamId[mappedExamId] = parsedQs.length;
+      const meta = examMetaById.get(mappedExamId);
+      recordValidationWarnings(
+        mappedExamId,
+        meta?.title || mappedExamId,
+        tabName,
+        parsedValidation
+      );
     }
   });
 
@@ -1382,10 +1498,18 @@ export function parseExamWorkbookBuffer(
       }
     });
     grouped.forEach((rows, eid) => {
-      const parsedQs = parseExamQuestionsFromRows(rows);
+      const parsedValidation = parseAndValidateExamQuestionsFromRows(rows);
+      const parsedQs = parsedValidation.questions;
       if (parsedQs.length > 0) {
         questionsByExamId[eid] = parsedQs;
         questionCountsByExamId[eid] = parsedQs.length;
+        const meta = examMetaById.get(eid);
+        recordValidationWarnings(
+          eid,
+          meta?.title || eid,
+          questionsSheetName,
+          parsedValidation
+        );
       }
     });
   }
@@ -1435,5 +1559,12 @@ export function parseExamWorkbookBuffer(
     });
   }
 
-  return { courses, exams, questionCountsByExamId, questionsByExamId, sheetNames };
+  return {
+    courses,
+    exams,
+    questionCountsByExamId,
+    questionsByExamId,
+    sheetNames,
+    warnings: Array.from(warningsByKey.values()),
+  };
 }

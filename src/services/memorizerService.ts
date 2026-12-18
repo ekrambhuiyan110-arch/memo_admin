@@ -40,6 +40,7 @@ import {
   type ExamLeaderboardEntry,
   type ExamParticipantStat,
   type ExamStatus,
+  type ExamSubjectBreakdownStat,
   type ExtraSourceCategory,
   type ExtraSourceItem,
   type FirestoreDateValue,
@@ -2320,6 +2321,140 @@ export async function updateExamStatus(
   }
 }
 
+export interface BulkExamControlUpdates {
+  runningDate?: string;
+  status?: ExamStatus;
+  durationMinutes?: number;
+  marksPerQuestion?: number;
+  negativeMark?: number;
+  isPublished?: boolean;
+  adminScheduleOverride?: boolean;
+}
+
+export async function bulkUpdateExamControls(params: {
+  exams: ExamControlItem[];
+  updates: BulkExamControlUpdates;
+  adminEmail: string;
+  adminUid: string;
+}): Promise<{ updatedExams: ExamControlItem[]; nextVersion: number | null }> {
+  if (params.exams.length === 0) {
+    return { updatedExams: [], nextVersion: null };
+  }
+  const firestore = requireDb();
+  const path = 'examControls';
+
+  const updatedExams: ExamControlItem[] = params.exams.map((ex) => {
+    const cleanRunningDate =
+      params.updates.runningDate !== undefined
+        ? normalizeIsoDate(params.updates.runningDate)
+        : normalizeIsoDate(ex.runningDate || ex.examDate);
+
+    let nextStatus: ExamStatus = ex.status;
+    if (params.updates.status !== undefined) {
+      if (params.updates.status === 'Archive') {
+        nextStatus = 'Archive';
+      } else if (params.updates.runningDate !== undefined) {
+        nextStatus = resolveExamStatusByDate(params.updates.status, cleanRunningDate);
+      } else {
+        nextStatus = params.updates.status;
+      }
+    } else if (params.updates.runningDate !== undefined) {
+      nextStatus =
+        ex.status === 'Archive'
+          ? 'Archive'
+          : resolveExamStatusByDate(ex.status, cleanRunningDate);
+    }
+
+    const durationMinutes =
+      params.updates.durationMinutes !== undefined &&
+      Number.isFinite(params.updates.durationMinutes)
+        ? Math.max(1, params.updates.durationMinutes)
+        : (ex.durationMinutes ?? 30);
+
+    const marksPerQuestion =
+      params.updates.marksPerQuestion !== undefined &&
+      Number.isFinite(params.updates.marksPerQuestion)
+        ? Math.max(0, params.updates.marksPerQuestion)
+        : (ex.marksPerQuestion ?? 1);
+
+    const negativeMark =
+      params.updates.negativeMark !== undefined && Number.isFinite(params.updates.negativeMark)
+        ? Math.max(0, params.updates.negativeMark)
+        : (ex.negativeMark ?? 0);
+
+    const isPublished =
+      params.updates.isPublished !== undefined ? params.updates.isPublished : ex.isPublished;
+
+    const adminScheduleOverride =
+      params.updates.adminScheduleOverride !== undefined
+        ? params.updates.adminScheduleOverride
+        : params.updates.runningDate !== undefined || params.updates.status !== undefined
+          ? true
+          : Boolean(ex.adminScheduleOverride);
+
+    return {
+      ...ex,
+      runningDate: cleanRunningDate,
+      examDate: cleanRunningDate,
+      status: nextStatus,
+      durationMinutes,
+      marksPerQuestion,
+      negativeMark,
+      isPublished,
+      adminScheduleOverride,
+      updatedBy: params.adminEmail,
+    };
+  });
+
+  const writes = updatedExams.map((ex) => {
+    const docId = sanitizeDocId(ex.examId);
+    const fields: Record<string, unknown> = {
+      runningDate: ex.runningDate,
+      examDate: ex.examDate,
+      status: ex.status,
+      durationMinutes: ex.durationMinutes ?? 30,
+      duration: ex.durationMinutes ?? 30,
+      marksPerQuestion: ex.marksPerQuestion ?? 1,
+      negativeMark: ex.negativeMark ?? 0,
+      isPublished: Boolean(ex.isPublished),
+      adminScheduleOverride: Boolean(ex.adminScheduleOverride),
+      updatedBy: params.adminEmail,
+    };
+    return { docId, fields };
+  });
+
+  try {
+    const BATCH_LIMIT = 400;
+    for (let i = 0; i < writes.length; i += BATCH_LIMIT) {
+      const chunk = writes.slice(i, i + BATCH_LIMIT);
+      await runResilientWrite(
+        'Bulk update exam controls',
+        async () => {
+          const batch = writeBatch(firestore);
+          chunk.forEach(({ docId, fields }) => {
+            batch.set(
+              doc(firestore, 'examControls', docId),
+              { ...fields, updatedAt: serverTimestamp() },
+              { merge: true }
+            );
+          });
+          await batch.commit();
+        },
+        chunk.map(({ docId, fields }) => ({
+          docPath: `examControls/${docId}`,
+          fields,
+          merge: true,
+          serverTimestampFields: ['updatedAt'],
+        }))
+      );
+    }
+    const nextVersion = await bumpCatalogVersion(params.adminUid);
+    return { updatedExams, nextVersion };
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.UPDATE, path, getCurrentUser());
+  }
+}
+
 export async function syncDailyExamStatuses(
   exams: ExamControlItem[],
   adminEmail: string,
@@ -3547,6 +3682,7 @@ export async function fetchQbAnalytics(
 export async function fetchExamAnalytics(params: {
   course?: ExamCourseCatalogItem;
   exam?: ExamControlItem;
+  courseExams?: ExamControlItem[];
   users: UserProfile[];
 }): Promise<ExamAnalyticsResult> {
   const firestore = requireDb();
@@ -3556,6 +3692,26 @@ export async function fetchExamAnalytics(params: {
 
   const courseTokens = buildMatchTokens([targetCourseId, params.course?.title]);
   const examTokens = buildMatchTokens([targetExamId, params.exam?.title]);
+
+  const referenceExams = params.courseExams ?? (params.exam ? [params.exam] : []);
+  const examLookup = new Map<string, ExamControlItem>();
+  const examCountBySubject = new Map<string, number>();
+
+  referenceExams.forEach((ex) => {
+    const subj = ex.subject.trim() || 'General';
+    examCountBySubject.set(subj, (examCountBySubject.get(subj) ?? 0) + 1);
+    const tokens = [
+      ex.examId.trim().toLowerCase(),
+      normalizeCourseKey(ex.examId),
+      ex.title.trim().toLowerCase(),
+      normalizeCourseKey(ex.title),
+    ];
+    tokens.forEach((t) => {
+      if (t && !examLookup.has(t)) {
+        examLookup.set(t, ex);
+      }
+    });
+  });
 
   let enrollSnap;
   let attemptSnap;
@@ -3601,6 +3757,49 @@ export async function fetchExamAnalytics(params: {
     }
   });
 
+  interface SubjectMutableAgg {
+    subject: string;
+    attemptCount: number;
+    scorePercentSum: number;
+    passedCount: number;
+    totalObtainedMarks: number;
+    totalPossibleMarks: number;
+    correctCount: number;
+    wrongCount: number;
+    skippedCount: number;
+    hasQuestionCounts: boolean;
+  }
+
+  const subjectAggMap = new Map<string, SubjectMutableAgg>();
+  let hasAttemptLevelSubjects = false;
+
+  const ensureSubjectAgg = (subjectName: string): SubjectMutableAgg => {
+    const clean = subjectName.trim() || 'General';
+    let entry = subjectAggMap.get(clean);
+    if (!entry) {
+      entry = {
+        subject: clean,
+        attemptCount: 0,
+        scorePercentSum: 0,
+        passedCount: 0,
+        totalObtainedMarks: 0,
+        totalPossibleMarks: 0,
+        correctCount: 0,
+        wrongCount: 0,
+        skippedCount: 0,
+        hasQuestionCounts: false,
+      };
+      subjectAggMap.set(clean, entry);
+    }
+    return entry;
+  };
+
+  if (params.course) {
+    examCountBySubject.forEach((_, subj) => {
+      ensureSubjectAgg(subj);
+    });
+  }
+
   const participants: ExamParticipantStat[] = [];
   attemptSnap.docs.forEach((d) => {
     const data = d.data();
@@ -3628,26 +3827,189 @@ export async function fetchExamAnalytics(params: {
 
     if (!matches) return;
 
+    const matchedExam =
+      examLookup.get(attExamId.trim().toLowerCase()) ||
+      examLookup.get(normalizeCourseKey(attExamId)) ||
+      examLookup.get(attExamTitle.trim().toLowerCase()) ||
+      examLookup.get(normalizeCourseKey(attExamTitle)) ||
+      params.exam;
+
+    const examSubject =
+      String(data.subject ?? '').trim() ||
+      matchedExam?.subject?.trim() ||
+      'General';
+
     const obtainedMarks = Number(data.obtainedMarks ?? 0);
     const totalMarks = Number(data.totalMarks ?? 0);
     const scorePercent =
       totalMarks > 0 ? Math.round((obtainedMarks / totalMarks) * 1000) / 10 : 0;
+    const passed = Boolean(data.passed);
     const profile = userMap.get(uid);
 
     participants.push({
       uid,
       displayName: profile?.displayName || 'Unknown User',
       email: profile?.email || profile?.phoneNumber || uid,
-      examTitle: attExamTitle || targetExamId || 'Exam',
+      examId: attExamId,
+      examTitle: attExamTitle || matchedExam?.title || targetExamId || 'Exam',
+      subject: examSubject,
       obtainedMarks,
       totalMarks,
       scorePercent,
-      passed: Boolean(data.passed),
+      passed,
       attemptedAt: (data.attemptedAt ?? null) as ExamParticipantStat['attemptedAt'],
     });
+
+    // Extract attempt-level subject breakdown when present (multi-subject exams)
+    const rawSubjectContainer =
+      data.subjectStats ?? data.subjectBreakdown ?? data.subjectResults ?? data.subjects;
+    const extractedSlices: Array<{
+      subject: string;
+      obtainedMarks: number;
+      totalMarks: number;
+      correctCount?: number;
+      wrongCount?: number;
+      skippedCount?: number;
+    }> = [];
+
+    if (Array.isArray(rawSubjectContainer)) {
+      rawSubjectContainer.forEach((entry) => {
+        if (!entry || typeof entry !== 'object') return;
+        const obj = entry as Record<string, unknown>;
+        const subj = String(obj.subject ?? obj.name ?? obj.title ?? '').trim();
+        if (!subj) return;
+        const obt = Number(obj.obtainedMarks ?? obj.marks ?? obj.score ?? 0);
+        const tot = Number(obj.totalMarks ?? obj.maxMarks ?? obj.fullMarks ?? 0);
+        const cor =
+          obj.correctCount !== undefined || obj.correct !== undefined
+            ? Number(obj.correctCount ?? obj.correct ?? 0)
+            : undefined;
+        const wrg =
+          obj.wrongCount !== undefined || obj.wrong !== undefined
+            ? Number(obj.wrongCount ?? obj.wrong ?? 0)
+            : undefined;
+        const skp =
+          obj.skippedCount !== undefined || obj.skipped !== undefined
+            ? Number(obj.skippedCount ?? obj.skipped ?? 0)
+            : undefined;
+        extractedSlices.push({
+          subject: subj,
+          obtainedMarks: Number.isFinite(obt) ? obt : 0,
+          totalMarks: Number.isFinite(tot) ? tot : 0,
+          ...(cor !== undefined && Number.isFinite(cor) ? { correctCount: cor } : {}),
+          ...(wrg !== undefined && Number.isFinite(wrg) ? { wrongCount: wrg } : {}),
+          ...(skp !== undefined && Number.isFinite(skp) ? { skippedCount: skp } : {}),
+        });
+      });
+    } else if (rawSubjectContainer && typeof rawSubjectContainer === 'object') {
+      Object.entries(rawSubjectContainer as Record<string, unknown>).forEach(([subjKey, val]) => {
+        if (!val || typeof val !== 'object') return;
+        const obj = val as Record<string, unknown>;
+        const subj = String(obj.subject ?? subjKey).trim();
+        if (!subj) return;
+        const obt = Number(obj.obtainedMarks ?? obj.marks ?? obj.score ?? 0);
+        const tot = Number(obj.totalMarks ?? obj.maxMarks ?? obj.fullMarks ?? 0);
+        const cor =
+          obj.correctCount !== undefined || obj.correct !== undefined
+            ? Number(obj.correctCount ?? obj.correct ?? 0)
+            : undefined;
+        const wrg =
+          obj.wrongCount !== undefined || obj.wrong !== undefined
+            ? Number(obj.wrongCount ?? obj.wrong ?? 0)
+            : undefined;
+        const skp =
+          obj.skippedCount !== undefined || obj.skipped !== undefined
+            ? Number(obj.skippedCount ?? obj.skipped ?? 0)
+            : undefined;
+        extractedSlices.push({
+          subject: subj,
+          obtainedMarks: Number.isFinite(obt) ? obt : 0,
+          totalMarks: Number.isFinite(tot) ? tot : 0,
+          ...(cor !== undefined && Number.isFinite(cor) ? { correctCount: cor } : {}),
+          ...(wrg !== undefined && Number.isFinite(wrg) ? { wrongCount: wrg } : {}),
+          ...(skp !== undefined && Number.isFinite(skp) ? { skippedCount: skp } : {}),
+        });
+      });
+    }
+
+    if (extractedSlices.length > 0) {
+      hasAttemptLevelSubjects = true;
+      extractedSlices.forEach((slice) => {
+        const agg = ensureSubjectAgg(slice.subject);
+        const pct = slice.totalMarks > 0 ? (slice.obtainedMarks / slice.totalMarks) * 100 : 0;
+        agg.attemptCount += 1;
+        agg.scorePercentSum += pct;
+        agg.totalObtainedMarks += slice.obtainedMarks;
+        agg.totalPossibleMarks += slice.totalMarks;
+        if (slice.totalMarks > 0 ? slice.obtainedMarks / slice.totalMarks >= 0.4 : passed) {
+          agg.passedCount += 1;
+        }
+        if (slice.correctCount !== undefined) {
+          agg.correctCount += slice.correctCount;
+          agg.hasQuestionCounts = true;
+        }
+        if (slice.wrongCount !== undefined) {
+          agg.wrongCount += slice.wrongCount;
+          agg.hasQuestionCounts = true;
+        }
+        if (slice.skippedCount !== undefined) {
+          agg.skippedCount += slice.skippedCount;
+          agg.hasQuestionCounts = true;
+        }
+      });
+    } else {
+      const agg = ensureSubjectAgg(examSubject);
+      agg.attemptCount += 1;
+      agg.scorePercentSum += scorePercent;
+      agg.totalObtainedMarks += obtainedMarks;
+      agg.totalPossibleMarks += totalMarks;
+      if (passed) agg.passedCount += 1;
+      if (data.correctCount !== undefined) {
+        agg.correctCount += Number(data.correctCount ?? 0);
+        agg.hasQuestionCounts = true;
+      }
+      if (data.wrongCount !== undefined) {
+        agg.wrongCount += Number(data.wrongCount ?? 0);
+        agg.hasQuestionCounts = true;
+      }
+      if (data.skippedCount !== undefined) {
+        agg.skippedCount += Number(data.skippedCount ?? 0);
+        agg.hasQuestionCounts = true;
+      }
+    }
   });
 
   participants.sort((a, b) => b.scorePercent - a.scorePercent);
+
+  const subjectBreakdown: ExamSubjectBreakdownStat[] = Array.from(subjectAggMap.values())
+    .map((agg) => ({
+      subject: agg.subject,
+      examCount: examCountBySubject.get(agg.subject) ?? (agg.attemptCount > 0 ? 1 : 0),
+      attemptCount: agg.attemptCount,
+      totalObtainedMarks: Math.round(agg.totalObtainedMarks * 100) / 100,
+      totalPossibleMarks: Math.round(agg.totalPossibleMarks * 100) / 100,
+      avgScorePercent:
+        agg.attemptCount > 0
+          ? Math.round((agg.scorePercentSum / agg.attemptCount) * 10) / 10
+          : 0,
+      passRatePercent:
+        agg.attemptCount > 0
+          ? Math.round((agg.passedCount / agg.attemptCount) * 1000) / 10
+          : 0,
+      passedCount: agg.passedCount,
+      ...(agg.hasQuestionCounts
+        ? {
+            correctCount: agg.correctCount,
+            wrongCount: agg.wrongCount,
+            skippedCount: agg.skippedCount,
+          }
+        : {}),
+    }))
+    .sort((a, b) => {
+      if (b.attemptCount !== a.attemptCount) return b.attemptCount - a.attemptCount;
+      if (b.avgScorePercent !== a.avgScorePercent) return b.avgScorePercent - a.avgScorePercent;
+      return a.subject.localeCompare(b.subject);
+    });
 
   const participatedCount = participants.length;
   const avgScorePercent =
@@ -3670,6 +4032,8 @@ export async function fetchExamAnalytics(params: {
     passRatePercent,
     enrolledUsers,
     participants,
+    subjectBreakdown,
+    hasAttemptLevelSubjects,
   };
 }
 
