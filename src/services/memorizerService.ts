@@ -2144,6 +2144,10 @@ export async function fetchExamControls(): Promise<ExamControlItem[]> {
         storedStatus,
         runningDate,
         examDate,
+        ...(typeof data.excelRunningDate === 'string' && data.excelRunningDate.trim()
+          ? { excelRunningDate: normalizeIsoDate(data.excelRunningDate) }
+          : {}),
+        adminScheduleOverride: Boolean(data.adminScheduleOverride),
         startTime: String(data.startTime ?? ''),
         endTime: String(data.endTime ?? ''),
         durationMinutes:
@@ -2218,6 +2222,11 @@ export async function saveExamControl(
     status: computedStatus,
     runningDate: cleanRunningDate,
     examDate: cleanRunningDate,
+    adminScheduleOverride:
+      input.adminScheduleOverride !== undefined ? Boolean(input.adminScheduleOverride) : true,
+    ...(input.excelRunningDate?.trim()
+      ? { excelRunningDate: normalizeIsoDate(input.excelRunningDate) }
+      : {}),
     startTime: input.startTime.trim(),
     endTime: input.endTime.trim(),
     durationMinutes:
@@ -2292,13 +2301,14 @@ export async function updateExamStatus(
       () =>
         updateDoc(doc(firestore, 'examControls', docId), {
           status,
+          adminScheduleOverride: true,
           updatedBy: adminEmail,
           updatedAt: serverTimestamp(),
         }),
       [
         {
           docPath: path,
-          fields: { status, updatedBy: adminEmail },
+          fields: { status, adminScheduleOverride: true, updatedBy: adminEmail },
           merge: true,
           serverTimestampFields: ['updatedAt'],
         },
@@ -2607,6 +2617,10 @@ export async function importParsedExamWorkbook(
           status: computedStatus,
           runningDate: cleanRunningDate,
           examDate: cleanRunningDate,
+          adminScheduleOverride: Boolean(exam.adminScheduleOverride),
+          ...(exam.excelRunningDate?.trim()
+            ? { excelRunningDate: normalizeIsoDate(exam.excelRunningDate) }
+            : {}),
           startTime: exam.startTime.trim(),
           endTime: exam.endTime.trim(),
           durationMinutes:

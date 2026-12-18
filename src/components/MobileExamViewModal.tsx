@@ -231,6 +231,80 @@ export function MobileExamViewModal({
   if (!course) return null;
 
   const courseTheme = resolveCourseTheme(course.theme);
+  const defaultExamSubject = selectedExam?.subject?.trim() || 'General';
+
+  const marksheetStats = (() => {
+    if (!selectedExam || questions.length === 0) return null;
+    const pos = selectedExam.marksPerQuestion ?? 1;
+    const neg = selectedExam.negativeMark ?? 0;
+
+    let totalAnswered = 0;
+    let totalCorrect = 0;
+    let totalWrong = 0;
+    let totalSkipped = 0;
+
+    const bySubjectMap = new Map<
+      string,
+      {
+        subject: string;
+        totalQuestions: number;
+        correct: number;
+        wrong: number;
+        skipped: number;
+        obtainedMarks: number;
+        totalMarks: number;
+      }
+    >();
+
+    questions.forEach((q) => {
+      const subj = q.subject?.trim() || defaultExamSubject;
+      const bucket = bySubjectMap.get(subj) ?? {
+        subject: subj,
+        totalQuestions: 0,
+        correct: 0,
+        wrong: 0,
+        skipped: 0,
+        obtainedMarks: 0,
+        totalMarks: 0,
+      };
+      bucket.totalQuestions += 1;
+      bucket.totalMarks += pos;
+
+      const chosen = answersByQid[q.id];
+      const correctIdx = resolveCorrectIndex(q.ans, q.options.length);
+      if (typeof chosen === 'number') {
+        totalAnswered += 1;
+        if (chosen === correctIdx) {
+          totalCorrect += 1;
+          bucket.correct += 1;
+          bucket.obtainedMarks += pos;
+        } else {
+          totalWrong += 1;
+          bucket.wrong += 1;
+          bucket.obtainedMarks -= neg;
+        }
+      } else {
+        totalSkipped += 1;
+        bucket.skipped += 1;
+      }
+
+      bySubjectMap.set(subj, bucket);
+    });
+
+    const obtainedMarks = totalCorrect * pos - totalWrong * neg;
+    const totalMarks = questions.length * pos;
+    const subjectBreakdown = Array.from(bySubjectMap.values());
+
+    return {
+      totalAnswered,
+      totalCorrect,
+      totalWrong,
+      totalSkipped,
+      obtainedMarks,
+      totalMarks,
+      subjectBreakdown,
+    };
+  })();
 
   const renderExamCardList = (list: ExamControlItem[], emptyLabel: string) => {
     if (list.length === 0) {
@@ -401,6 +475,61 @@ export function MobileExamViewModal({
                 </div>
               )}
 
+              {marksheetStats && marksheetStats.totalAnswered > 0 && (
+                <div className="rounded-lg border border-emerald-200/80 bg-white p-3 space-y-2 dark:border-emerald-900/50 dark:bg-zinc-900">
+                  <div className="flex items-center justify-between gap-2 border-b border-zinc-100 pb-2 dark:border-zinc-800">
+                    <div>
+                      <p className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                        Overall Marksheet
+                      </p>
+                      <p className="text-xs font-bold text-zinc-900 tabular-nums dark:text-zinc-100">
+                        {Number(marksheetStats.obtainedMarks.toFixed(2))} /{' '}
+                        {Number(marksheetStats.totalMarks.toFixed(2))} Marks
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 text-[10px] font-medium tabular-nums">
+                      <span className="text-emerald-700 dark:text-emerald-400">
+                        ✓ {marksheetStats.totalCorrect}
+                      </span>
+                      <span className="text-red-600 dark:text-red-400">
+                        ✕ {marksheetStats.totalWrong}
+                      </span>
+                      <span className="text-zinc-500 dark:text-zinc-400">
+                        – {marksheetStats.totalSkipped}
+                      </span>
+                    </div>
+                  </div>
+
+                  {marksheetStats.subjectBreakdown.length > 1 && (
+                    <div className="space-y-1.5">
+                      <p className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                        Subject-wise Result
+                      </p>
+                      <div className="grid grid-cols-1 gap-1.5">
+                        {marksheetStats.subjectBreakdown.map((sb) => (
+                          <div
+                            key={sb.subject}
+                            className="flex items-center justify-between rounded-md border border-zinc-100 bg-zinc-50 px-2.5 py-1.5 text-[11px] dark:border-zinc-800 dark:bg-zinc-950"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate font-semibold text-zinc-800 dark:text-zinc-200">
+                                {sb.subject}
+                              </p>
+                              <p className="text-[10px] text-zinc-500 tabular-nums dark:text-zinc-400">
+                                ✓{sb.correct} · ✕{sb.wrong} · –{sb.skipped} ({sb.totalQuestions}Q)
+                              </p>
+                            </div>
+                            <span className="shrink-0 font-semibold text-zinc-900 tabular-nums dark:text-zinc-100">
+                              {Number(sb.obtainedMarks.toFixed(2))}/{Number(sb.totalMarks.toFixed(2))}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {!questionsLoading &&
                 questions.map((q, qIdx) => {
                   const chosen = answersByQid[q.id];
@@ -412,8 +541,15 @@ export function MobileExamViewModal({
                       key={q.id}
                       className="rounded-lg border border-zinc-200 bg-white p-3.5 space-y-2.5 dark:border-zinc-800 dark:bg-zinc-900"
                     >
-                      <div className="flex items-center justify-between text-[10px] text-zinc-400 tabular-nums dark:text-zinc-500">
-                        <span>Q{qIdx + 1}</span>
+                      <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-400 tabular-nums dark:text-zinc-500">
+                        <span className="flex items-center gap-1.5">
+                          <span>Q{qIdx + 1}</span>
+                          {q.subject && (
+                            <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                              {q.subject}
+                            </span>
+                          )}
+                        </span>
                         <span>ID: {q.id}</span>
                       </div>
 

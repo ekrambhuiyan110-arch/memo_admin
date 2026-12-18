@@ -495,6 +495,11 @@ const KNOWN_EXAM_HEADER_KEYS = new Set([
   'negativemark',
   'negativemarks',
   'subject',
+  'questionsubject',
+  'qsubject',
+  'section',
+  'topic',
+  'part',
   'syllabus',
   'instruction',
   'instructions',
@@ -659,6 +664,16 @@ export function parseExamQuestionsFromRows(
       }
     }
 
+    const qSubject = pickStr(
+      n,
+      'questionsubject',
+      'qsubject',
+      'subject',
+      'section',
+      'topic',
+      'part'
+    );
+
     parsed.push({
       id,
       question,
@@ -666,6 +681,7 @@ export function parseExamQuestionsFromRows(
       ans: pickStr(n, 'ans', 'answer', 'correct', 'correctans'),
       explanation: pickStr(n, 'explanation', 'explain', 'solution', 'note'),
       stem: resolvedStem,
+      ...(qSubject ? { subject: qSubject } : {}),
     });
   });
 

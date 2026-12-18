@@ -15,6 +15,7 @@ import {
   Eraser,
   ExternalLink,
   FileSpreadsheet,
+  FileText,
   FolderPlus,
   HardDrive,
   Palette,
@@ -146,6 +147,8 @@ const EMPTY_CONTROL_FORM: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
   status: 'Running',
   runningDate: getTodayDateString(),
   examDate: getTodayDateString(),
+  excelRunningDate: '',
+  adminScheduleOverride: true,
   startTime: '10:00',
   endTime: '11:00',
   durationMinutes: 30,
@@ -239,6 +242,8 @@ function hasExamDocChanged(
   if (prev.status !== next.status) return true;
   if ((prev.runningDate || prev.examDate || '') !== (next.runningDate || next.examDate || ''))
     return true;
+  if ((prev.excelRunningDate ?? '') !== (next.excelRunningDate ?? '')) return true;
+  if (Boolean(prev.adminScheduleOverride) !== Boolean(next.adminScheduleOverride)) return true;
   if (prev.startTime.trim() !== next.startTime.trim()) return true;
   if (prev.endTime.trim() !== next.endTime.trim()) return true;
   if ((prev.durationMinutes ?? 30) !== (next.durationMinutes ?? 30)) return true;
@@ -285,7 +290,8 @@ export function ExamsHierarchyView({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<ExamStatus | 'all'>('all');
-  const [collapsedCourses, setCollapsedCourses] = useState<Set<string>>(new Set());
+  const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
+  const [syllabusModalExam, setSyllabusModalExam] = useState<ExamControlItem | null>(null);
   const [collapsedSubgroups, setCollapsedSubgroups] = useState<Set<string>>(new Set());
   const [subgroupFilterByCourse, setSubgroupFilterByCourse] = useState<Record<string, string>>({});
 
@@ -320,6 +326,7 @@ export function ExamsHierarchyView({
     syllabus: '',
     instruction: '',
     markArchive: false,
+    adminScheduleOverride: true,
   });
 
   // Import from Drive / Excel modal
@@ -570,14 +577,25 @@ export function ExamsHierarchyView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [examControls, resolveExamCourseId]);
 
-  const toggleCourseCollapse = (courseId: string) => {
-    setCollapsedCourses((prev) => {
-      const next = new Set(prev);
-      if (next.has(courseId)) next.delete(courseId);
-      else next.add(courseId);
-      return next;
-    });
-  };
+  useEffect(() => {
+    if (courses.length === 0) {
+      if (orphanExams.length > 0) {
+        setSelectedCourseId('__unlinked__');
+      } else {
+        setSelectedCourseId(null);
+      }
+      return;
+    }
+    if (selectedCourseId === '__unlinked__') {
+      if (orphanExams.length === 0) {
+        setSelectedCourseId(courses[0].courseId);
+      }
+      return;
+    }
+    if (!selectedCourseId || !courses.some((c) => c.courseId === selectedCourseId)) {
+      setSelectedCourseId(courses[0].courseId);
+    }
+  }, [courses, orphanExams.length, selectedCourseId]);
 
   const toggleSubgroupCollapse = (key: string) => {
     setCollapsedSubgroups((prev) => {
@@ -719,6 +737,7 @@ export function ExamsHierarchyView({
       onCoursesChange(
         updated.sort((a, b) => a.sortOrder - b.sortOrder || a.title.localeCompare(b.title))
       );
+      setSelectedCourseId(savedId);
       onCatalogVersionBumped(nextVersion);
       showToast(exists ? 'Exam course updated' : 'Exam course created', 'success');
       setCourseModalOpen(false);
@@ -831,6 +850,8 @@ export function ExamsHierarchyView({
       status: item.status,
       runningDate: dateVal,
       examDate: dateVal,
+      excelRunningDate: item.excelRunningDate || '',
+      adminScheduleOverride: item.adminScheduleOverride ?? true,
       startTime: item.startTime,
       endTime: item.endTime,
       durationMinutes: item.durationMinutes ?? 30,
@@ -866,6 +887,7 @@ export function ExamsHierarchyView({
     setSavingControl(true);
     try {
       const cleanDate = normalizeIsoDate(controlForm.runningDate || controlForm.examDate);
+      const keepOverride = controlForm.adminScheduleOverride !== false;
       const { examId: savedId, status: savedStatus, runningDate: savedDate, nextVersion } =
         await saveExamControl(
           {
@@ -875,6 +897,8 @@ export function ExamsHierarchyView({
             instruction: controlForm.instruction?.trim() || undefined,
             runningDate: cleanDate,
             examDate: cleanDate,
+            adminScheduleOverride: keepOverride,
+            excelRunningDate: controlForm.excelRunningDate || undefined,
           },
           user.email,
           user.uid
@@ -890,6 +914,8 @@ export function ExamsHierarchyView({
         storedStatus: savedStatus,
         runningDate: savedDate,
         examDate: savedDate,
+        adminScheduleOverride: keepOverride,
+        excelRunningDate: controlForm.excelRunningDate || undefined,
         syllabus: controlForm.syllabus.trim(),
         instruction: controlForm.instruction?.trim() || undefined,
         updatedBy: user.email,
@@ -932,7 +958,9 @@ export function ExamsHierarchyView({
         const nextVersion = await updateExamStatus(item.examId, 'Archive', user.email, user.uid);
         onExamControlsChange(
           examControls.map((c) =>
-            c.examId === item.examId ? { ...c, status: 'Archive', storedStatus: 'Archive' } : c
+            c.examId === item.examId
+              ? { ...c, status: 'Archive', storedStatus: 'Archive', adminScheduleOverride: true }
+              : c
           )
         );
         onCatalogVersionBumped(nextVersion);
@@ -958,6 +986,8 @@ export function ExamsHierarchyView({
           status: 'Running',
           runningDate: today,
           examDate: today,
+          excelRunningDate: item.excelRunningDate,
+          adminScheduleOverride: true,
           startTime: item.startTime,
           endTime: item.endTime,
           durationMinutes: item.durationMinutes,
@@ -982,6 +1012,7 @@ export function ExamsHierarchyView({
                   storedStatus: 'Running',
                   runningDate: today,
                   examDate: today,
+                  adminScheduleOverride: true,
                 }
               : c
           )
@@ -1020,6 +1051,8 @@ export function ExamsHierarchyView({
         status: 'Upcoming',
         runningDate: currentDate,
         examDate: currentDate,
+        excelRunningDate: item.excelRunningDate,
+        adminScheduleOverride: true,
         startTime: item.startTime,
         endTime: item.endTime,
         durationMinutes: item.durationMinutes,
@@ -1038,7 +1071,12 @@ export function ExamsHierarchyView({
       onExamControlsChange(
         examControls.map((c) =>
           c.examId === item.examId
-            ? { ...c, status: 'Upcoming', storedStatus: 'Upcoming' }
+            ? {
+                ...c,
+                status: 'Upcoming',
+                storedStatus: 'Upcoming',
+                adminScheduleOverride: true,
+              }
             : c
         )
       );
@@ -1124,6 +1162,7 @@ export function ExamsHierarchyView({
       syllabus: item.syllabus,
       instruction: item.instruction ?? '',
       markArchive: item.status === 'Archive' && (!cleanDate || getTodayDateString() <= cleanDate),
+      adminScheduleOverride: item.adminScheduleOverride ?? true,
     });
   };
 
@@ -1136,6 +1175,7 @@ export function ExamsHierarchyView({
         inlineDraft.markArchive ? 'Archive' : 'Upcoming',
         cleanDate
       );
+      const keepOverride = Boolean(inlineDraft.adminScheduleOverride);
       const updatedInput: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
         examId: item.examId,
         courseId: item.courseId,
@@ -1144,6 +1184,8 @@ export function ExamsHierarchyView({
         status: nextStatus,
         runningDate: cleanDate,
         examDate: cleanDate,
+        excelRunningDate: item.excelRunningDate,
+        adminScheduleOverride: keepOverride,
         isPublished: item.isPublished,
         serialNumber: inlineDraft.serialNumber,
         subject: inlineDraft.subject.trim() || 'General',
@@ -1176,6 +1218,7 @@ export function ExamsHierarchyView({
                   storedStatus: savedStatus,
                   runningDate: savedDate,
                   examDate: savedDate,
+                  adminScheduleOverride: keepOverride,
                 }
               : c
           )
@@ -1532,11 +1575,28 @@ export function ExamsHierarchyView({
 
           claimedExamIds.add(resolvedEid);
           const prevExam = mergedExamsMap.get(resolvedEid);
+          const preserveAdminSchedule = Boolean(prevExam?.adminScheduleOverride);
+          const effectiveRunningDate = preserveAdminSchedule
+            ? normalizeIsoDate(prevExam!.runningDate || prevExam!.examDate) || rawEx.runningDate
+            : rawEx.runningDate;
+          const effectiveStatus = preserveAdminSchedule
+            ? prevExam!.status === 'Archive'
+              ? 'Archive'
+              : resolveExamStatusByDate(
+                  prevExam!.storedStatus || prevExam!.status,
+                  effectiveRunningDate
+                )
+            : rawEx.status;
           const finalExam: ExamControlItem = {
             ...rawEx,
             examId: resolvedEid,
             courseId: resolvedCid,
             courseIds: resolvedCourseIds,
+            runningDate: effectiveRunningDate,
+            examDate: effectiveRunningDate,
+            status: effectiveStatus,
+            excelRunningDate: rawEx.runningDate || undefined,
+            adminScheduleOverride: preserveAdminSchedule,
             updatedBy: user.email!,
             updatedAt: prevExam?.updatedAt,
           };
@@ -2107,11 +2167,28 @@ export function ExamsHierarchyView({
 
         claimedImportIds.add(resolvedEid);
         const prevExam = examMap.get(resolvedEid);
+        const preserveAdminSchedule = Boolean(prevExam?.adminScheduleOverride);
+        const effectiveRunningDate = preserveAdminSchedule
+          ? normalizeIsoDate(prevExam!.runningDate || prevExam!.examDate) || rawEx.runningDate
+          : rawEx.runningDate;
+        const effectiveStatus = preserveAdminSchedule
+          ? prevExam!.status === 'Archive'
+            ? 'Archive'
+            : resolveExamStatusByDate(
+                prevExam!.storedStatus || prevExam!.status,
+                effectiveRunningDate
+              )
+          : rawEx.status;
         const finalExam: ExamControlItem = {
           ...rawEx,
           examId: resolvedEid,
           courseId: resolvedCid,
           courseIds: resolvedCourseIds,
+          runningDate: effectiveRunningDate,
+          examDate: effectiveRunningDate,
+          status: effectiveStatus,
+          excelRunningDate: rawEx.runningDate || undefined,
+          adminScheduleOverride: preserveAdminSchedule,
           updatedBy: user.email!,
           updatedAt: prevExam?.updatedAt,
         };
@@ -2256,6 +2333,7 @@ export function ExamsHierarchyView({
             <tr className={EXCEL_THEAD_ROW}>
               <th className={EXCEL_TH_INDEX}>#</th>
               <th className={EXCEL_TH}>Exam</th>
+              <th className={`${EXCEL_TH} text-center`}>Syllabus</th>
               <th className={EXCEL_TH}>RunningDate</th>
               <th className={EXCEL_TH}>Dur</th>
               <th className={EXCEL_TH}>Marks / Neg</th>
@@ -2269,6 +2347,9 @@ export function ExamsHierarchyView({
             {list.map((item) => {
               const isBusy = busyId === item.examId;
               const isEditingInline = inlineEditId === item.examId;
+              const hasSyllabusOrInstruction = Boolean(
+                item.syllabus.trim() || item.instruction?.trim()
+              );
 
               return [
                 <tr key={item.examId} className={EXCEL_TR}>
@@ -2287,27 +2368,40 @@ export function ExamsHierarchyView({
                           </span>
                         )}
                       </span>
-                      {(item.syllabus || item.examId) && (
-                        <span className="block truncate text-[11px] font-normal text-zinc-500 dark:text-zinc-400">
-                          {item.syllabus || item.examId}
-                        </span>
-                      )}
-                      {item.instruction && (
-                        <span className="block truncate text-[10px] font-normal text-indigo-600 dark:text-indigo-400">
-                          {item.instruction}
-                        </span>
-                      )}
+                    </button>
+                  </td>
+                  <td className={`${EXCEL_TD} text-center whitespace-nowrap`}>
+                    <button
+                      type="button"
+                      onClick={() => setSyllabusModalExam(item)}
+                      data-tip={
+                        hasSyllabusOrInstruction
+                          ? 'View Syllabus'
+                          : 'No Syllabus (Click to add/view)'
+                      }
+                      aria-label={`View syllabus for ${item.title}`}
+                      className={`inline-flex h-7 w-7 items-center justify-center rounded border transition-colors ${
+                        hasSyllabusOrInstruction
+                          ? 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950'
+                          : 'border-zinc-200 bg-white text-zinc-400 hover:bg-zinc-50 hover:text-zinc-600 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-zinc-300'
+                      }`}
+                    >
+                      <FileText className="h-3.5 w-3.5" />
                     </button>
                   </td>
                   <td
+                    title={
+                      item.adminScheduleOverride
+                        ? `Admin Panel Date Lock active${
+                            item.excelRunningDate && item.excelRunningDate !== item.runningDate
+                              ? ` (Excel: ${item.excelRunningDate})`
+                              : ''
+                          }`
+                        : undefined
+                    }
                     className={`${EXCEL_TD} text-[11px] text-zinc-700 tabular-nums whitespace-nowrap dark:text-zinc-300`}
                   >
                     {item.runningDate || item.examDate || '—'}
-                    {item.startTime && item.endTime ? (
-                      <span className="ml-1 text-zinc-400 dark:text-zinc-500">
-                        ({item.startTime}–{item.endTime})
-                      </span>
-                    ) : null}
                   </td>
                   <td
                     className={`${EXCEL_TD} text-[11px] text-zinc-700 tabular-nums whitespace-nowrap dark:text-zinc-300`}
@@ -2437,7 +2531,7 @@ export function ExamsHierarchyView({
                     key={`${item.examId}-inline`}
                     className="bg-zinc-50/90 dark:bg-zinc-950/60"
                   >
-                    <td colSpan={9} className="px-3.5 py-2.5">
+                    <td colSpan={10} className="px-3.5 py-2.5">
                       <div className="space-y-2.5 rounded-md border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900">
                         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8">
                           <div>
@@ -2631,11 +2725,26 @@ export function ExamsHierarchyView({
                                   setInlineDraft((d) => ({
                                     ...d,
                                     markArchive: e.target.checked,
+                                    adminScheduleOverride: true,
                                   }))
                                 }
                                 className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 dark:border-zinc-700 dark:bg-zinc-950"
                               />
                               Manual Archive
+                            </label>
+                            <label className="inline-flex cursor-pointer items-center gap-1.5">
+                              <input
+                                type="checkbox"
+                                checked={inlineDraft.adminScheduleOverride}
+                                onChange={(e) =>
+                                  setInlineDraft((d) => ({
+                                    ...d,
+                                    adminScheduleOverride: e.target.checked,
+                                  }))
+                                }
+                                className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 dark:border-zinc-700 dark:bg-zinc-950"
+                              />
+                              Keep date on Excel sync
                             </label>
                           </div>
                           <div className="flex gap-1.5">
@@ -2936,15 +3045,11 @@ export function ExamsHierarchyView({
         </div>
       )}
 
-      {/* Grouped Hierarchy: Course -> Subject -> Excel Exam Table */}
+      {/* Master-Detail Split Layout: Left Course List -> Right Selected Course Exams */}
       {loading ? (
-        <div className="space-y-3">
-          {Array.from({ length: 3 }).map((_, i) => (
-            <div
-              key={i}
-              className="h-28 animate-pulse rounded-lg border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900"
-            />
-          ))}
+        <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-[270px_minmax(0,1fr)]">
+          <div className="h-72 animate-pulse rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-zinc-900" />
+          <div className="h-72 animate-pulse rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-zinc-900" />
         </div>
       ) : courses.length === 0 && filteredExams.length === 0 ? (
         <div className="rounded-lg border border-zinc-200 bg-white p-8 text-center dark:border-zinc-800 dark:bg-zinc-900">
@@ -2973,324 +3078,425 @@ export function ExamsHierarchyView({
           </div>
         </div>
       ) : (
-        <div className="space-y-3.5">
-          {courses.map((course) => {
-            const totalCourseExamsCount = examControls.filter((e) =>
-              examBelongsToCourse(e, course.courseId)
-            ).length;
-            const courseExams = filteredExams.filter((e) =>
-              examBelongsToCourse(e, course.courseId)
-            );
-            const isCollapsed = collapsedCourses.has(course.courseId);
-            const isBusy = busyId === course.courseId;
-            const safeSource = course.sourceUrl.trim() && isSafeHttpUrl(course.sourceUrl);
+        <div className="flex flex-col items-start gap-3.5 lg:flex-row">
+          {/* Left Panel: Exam Courses List */}
+          <aside className="w-full shrink-0 overflow-hidden rounded-xl border border-slate-200/85 bg-white lg:sticky lg:top-4 lg:w-72 xl:w-80 dark:border-slate-800 dark:bg-[#11141B]">
+            <div className="flex items-center justify-between border-b border-slate-200/80 bg-slate-50/80 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-900/60">
+              <span className="font-display text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                Exam Courses
+              </span>
+              <span className="rounded bg-slate-200/70 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 tabular-nums dark:bg-slate-800 dark:text-slate-300">
+                {courses.length}
+              </span>
+            </div>
 
-            const subgroups = Array.from(
-              new Set(courseExams.map((e) => e.subject || 'General'))
-            ).sort();
-            const activeSubgroupFilter = subgroupFilterByCourse[course.courseId] || 'all';
-            const visibleSubgroups =
-              activeSubgroupFilter === 'all'
-                ? subgroups
-                : subgroups.filter((s) => s === activeSubgroupFilter);
+            <div className="max-h-[42vh] divide-y divide-slate-100 overflow-y-auto lg:max-h-[calc(100vh-14rem)] dark:divide-slate-800/80">
+              {courses.map((course) => {
+                const totalCourseExamsCount = examControls.filter((e) =>
+                  examBelongsToCourse(e, course.courseId)
+                ).length;
+                const matchedCourseExamsCount = filteredExams.filter((e) =>
+                  examBelongsToCourse(e, course.courseId)
+                ).length;
+                const isSelected = selectedCourseId === course.courseId;
+                const hasFilterActive = statusFilter !== 'all' || searchQuery.trim() !== '';
+                const courseAccent = resolveCourseTheme(course.theme).accent;
 
-            return (
-              <section key={course.courseId} className={EXCEL_TABLE_WRAPPER}>
-                {/* Course Group Header */}
-                <div className="flex flex-col justify-between gap-2 border-b border-slate-200/80 bg-slate-50/80 px-4 py-2.5 lg:flex-row lg:items-center dark:border-slate-800 dark:bg-slate-900/60">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => toggleCourseCollapse(course.courseId)}
-                      data-tip={isCollapsed ? 'Expand Course' : 'Collapse Course'}
-                      className="rounded p-1 text-zinc-500 hover:bg-zinc-200 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-                      aria-label={isCollapsed ? 'Expand course' : 'Collapse course'}
-                    >
-                      {isCollapsed ? (
-                        <ChevronRight className="h-4 w-4" />
-                      ) : (
-                        <ChevronDown className="h-4 w-4" />
-                      )}
-                    </button>
-
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        {onOpenCourseThemes ? (
-                          <button
-                            type="button"
-                            onClick={() => onOpenCourseThemes(course.courseId)}
-                            data-tip={`Theme: ${resolveCourseTheme(course.theme).accent}`}
-                            aria-label={`Edit theme for ${course.title}`}
-                            className="h-3 w-3 shrink-0 rounded-full ring-1 ring-black/15 transition-transform hover:scale-110"
-                            style={{ backgroundColor: resolveCourseTheme(course.theme).accent }}
-                          />
-                        ) : (
+                return (
+                  <button
+                    key={course.courseId}
+                    type="button"
+                    onClick={() => setSelectedCourseId(course.courseId)}
+                    className={`flex w-full items-center justify-between gap-2.5 px-3.5 py-2.5 text-left transition-colors ${
+                      isSelected
+                        ? 'bg-emerald-50/90 text-emerald-950 dark:bg-emerald-950/40 dark:text-emerald-100'
+                        : 'hover:bg-slate-50 dark:hover:bg-slate-900/60'
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-black/15"
+                        style={{ backgroundColor: courseAccent }}
+                        aria-hidden="true"
+                      />
+                      <div className="min-w-0">
+                        <p
+                          className={`truncate text-xs font-semibold ${
+                            isSelected
+                              ? 'text-emerald-950 dark:text-emerald-100'
+                              : 'text-zinc-900 dark:text-zinc-100'
+                          }`}
+                        >
+                          {course.title}
+                        </p>
+                        <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-zinc-500 dark:text-zinc-400">
                           <span
-                            className="h-3 w-3 shrink-0 rounded-full ring-1 ring-black/15"
-                            style={{ backgroundColor: resolveCourseTheme(course.theme).accent }}
-                            aria-hidden="true"
-                          />
-                        )}
+                            className={
+                              course.isPublished
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-zinc-400 dark:text-zinc-500'
+                            }
+                          >
+                            {course.isPublished ? 'Active' : 'Inactive'}
+                          </span>
+                          <span>·</span>
+                          <span className="tabular-nums">
+                            {hasFilterActive && matchedCourseExamsCount !== totalCourseExamsCount
+                              ? `${matchedCourseExamsCount}/${totalCourseExamsCount}`
+                              : `${totalCourseExamsCount}`}{' '}
+                            exam{totalCourseExamsCount === 1 ? '' : 's'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                    <ChevronRight
+                      className={`h-3.5 w-3.5 shrink-0 transition-transform ${
+                        isSelected
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-zinc-300 dark:text-zinc-600'
+                      }`}
+                    />
+                  </button>
+                );
+              })}
+
+              {orphanExams.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedCourseId('__unlinked__')}
+                  className={`flex w-full items-center justify-between gap-2.5 px-3.5 py-2.5 text-left transition-colors ${
+                    selectedCourseId === '__unlinked__'
+                      ? 'bg-amber-50 text-amber-950 dark:bg-amber-950/40 dark:text-amber-100'
+                      : 'hover:bg-slate-50 dark:hover:bg-slate-900/60'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-semibold text-amber-800 dark:text-amber-300">
+                      Unlinked Exams
+                    </p>
+                    <p className="mt-0.5 text-[10px] text-amber-700/80 tabular-nums dark:text-amber-400/80">
+                      {orphanExams.length} exam{orphanExams.length === 1 ? '' : 's'}
+                    </p>
+                  </div>
+                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                </button>
+              )}
+            </div>
+          </aside>
+
+          {/* Right Panel: Selected Course Exams */}
+          <div className="min-w-0 flex-1 w-full">
+            {selectedCourseId === '__unlinked__' && orphanExams.length > 0 ? (
+              <section className={EXCEL_TABLE_WRAPPER}>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-zinc-100/80 px-3.5 py-2.5 dark:border-zinc-800 dark:bg-zinc-950/70">
+                  <div>
+                    <h3 className="font-display text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                      Unlinked Exams ({orphanExams.length})
+                    </h3>
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      CourseID did not match any active course, or its parent course was deleted earlier.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={deletingAllOrphans}
+                    onClick={() => setConfirmDeleteOrphansOpen(true)}
+                    className="inline-flex h-7 items-center gap-1 rounded border border-red-200 bg-white px-2.5 text-[11px] font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-900/60 dark:bg-zinc-900 dark:text-red-300 dark:hover:bg-red-950/50"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    Delete All Unlinked
+                  </button>
+                </div>
+                {renderExamTable(orphanExams)}
+              </section>
+            ) : (
+              (() => {
+                const course =
+                  courses.find((c) => c.courseId === selectedCourseId) ?? courses[0] ?? null;
+                if (!course) {
+                  return (
+                    <div className="rounded-lg border border-zinc-200 bg-white p-8 text-center text-xs text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400">
+                      Select an exam course from the left list to view its exams.
+                    </div>
+                  );
+                }
+
+                const totalCourseExamsCount = examControls.filter((e) =>
+                  examBelongsToCourse(e, course.courseId)
+                ).length;
+                const courseExams = filteredExams.filter((e) =>
+                  examBelongsToCourse(e, course.courseId)
+                );
+                const isBusy = busyId === course.courseId;
+                const safeSource = course.sourceUrl.trim() && isSafeHttpUrl(course.sourceUrl);
+
+                const subgroups = Array.from(
+                  new Set(courseExams.map((e) => e.subject || 'General'))
+                ).sort();
+                const activeSubgroupFilter = subgroupFilterByCourse[course.courseId] || 'all';
+                const visibleSubgroups =
+                  activeSubgroupFilter === 'all'
+                    ? subgroups
+                    : subgroups.filter((s) => s === activeSubgroupFilter);
+
+                return (
+                  <section key={course.courseId} className={EXCEL_TABLE_WRAPPER}>
+                    {/* Course Group Header */}
+                    <div className="flex flex-col justify-between gap-2 border-b border-slate-200/80 bg-slate-50/80 px-4 py-2.5 lg:flex-row lg:items-center dark:border-slate-800 dark:bg-slate-900/60">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {onOpenCourseThemes ? (
+                              <button
+                                type="button"
+                                onClick={() => onOpenCourseThemes(course.courseId)}
+                                data-tip={`Theme: ${resolveCourseTheme(course.theme).accent}`}
+                                aria-label={`Edit theme for ${course.title}`}
+                                className="h-3 w-3 shrink-0 rounded-full ring-1 ring-black/15 transition-transform hover:scale-110"
+                                style={{ backgroundColor: resolveCourseTheme(course.theme).accent }}
+                              />
+                            ) : (
+                              <span
+                                className="h-3 w-3 shrink-0 rounded-full ring-1 ring-black/15"
+                                style={{ backgroundColor: resolveCourseTheme(course.theme).accent }}
+                                aria-hidden="true"
+                              />
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setAnalyticsTarget({ kind: 'course', course })}
+                              className="truncate text-left font-display text-sm font-semibold text-zinc-900 hover:text-indigo-600 dark:text-zinc-100 dark:hover:text-indigo-400"
+                            >
+                              {course.title}
+                            </button>
+                            <StatusBadge
+                              tone={course.isPublished ? 'published' : 'archive'}
+                              label={course.isPublished ? 'Active' : 'Inactive'}
+                            />
+                            <span className="text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
+                              {courseExams.length === totalCourseExamsCount
+                                ? `${totalCourseExamsCount} exam(s)`
+                                : `${courseExams.length}/${totalCourseExamsCount} exam(s)`}
+                            </span>
+                          </div>
+                          {(course.linkedBookTitles?.length ?? 0) > 0 && (
+                            <p className="mt-0.5 flex items-center gap-1 truncate text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
+                              <BookMarked className="h-3 w-3 shrink-0" />
+                              <span className="truncate">{course.linkedBookTitles?.join(', ')}</span>
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setMobileViewCourse(course)}
+                          data-tip="Mobile Preview"
+                          aria-label={`Mobile preview for ${course.title}`}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded border border-indigo-200 bg-white text-indigo-700 hover:bg-indigo-50 dark:border-indigo-900/60 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/50"
+                        >
+                          <Smartphone className="h-3.5 w-3.5" />
+                        </button>
+
                         <button
                           type="button"
                           onClick={() => setAnalyticsTarget({ kind: 'course', course })}
-                          className="truncate text-left font-display text-sm font-semibold text-zinc-900 hover:text-indigo-600 dark:text-zinc-100 dark:hover:text-indigo-400"
+                          data-tip="Course Analytics"
+                          aria-label={`Analytics for ${course.title}`}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
                         >
-                          {course.title}
+                          <BarChart3 className="h-3.5 w-3.5" />
                         </button>
-                        <StatusBadge
-                          tone={course.isPublished ? 'published' : 'archive'}
-                          label={course.isPublished ? 'Active' : 'Inactive'}
-                        />
-                        <span className="text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
-                          {courseExams.length === totalCourseExamsCount
-                            ? `${totalCourseExamsCount} exam(s)`
-                            : `${courseExams.length}/${totalCourseExamsCount} exam(s)`}
-                        </span>
-                      </div>
-                      {(course.linkedBookTitles?.length ?? 0) > 0 && (
-                        <p className="mt-0.5 flex items-center gap-1 truncate text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
-                          <BookMarked className="h-3 w-3 shrink-0" />
-                          <span className="truncate">{course.linkedBookTitles?.join(', ')}</span>
-                        </p>
-                      )}
-                    </div>
-                  </div>
 
-                  <div className="flex flex-wrap items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => setMobileViewCourse(course)}
-                      data-tip="Mobile Preview"
-                      aria-label={`Mobile preview for ${course.title}`}
-                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-indigo-200 bg-white text-indigo-700 hover:bg-indigo-50 dark:border-indigo-900/60 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/50"
-                    >
-                      <Smartphone className="h-3.5 w-3.5" />
-                    </button>
+                        {safeSource && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewCourse(course)}
+                            data-tip="Preview Workbook"
+                            aria-label={`Preview workbook for ${course.title}`}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
+                          >
+                            <FileSpreadsheet className="h-3.5 w-3.5" />
+                          </button>
+                        )}
 
-                    <button
-                      type="button"
-                      onClick={() => setAnalyticsTarget({ kind: 'course', course })}
-                      data-tip="Course Analytics"
-                      aria-label={`Analytics for ${course.title}`}
-                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
-                    >
-                      <BarChart3 className="h-3.5 w-3.5" />
-                    </button>
+                        {safeSource && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await navigator.clipboard.writeText(course.sourceUrl);
+                                  showToast('Sheet URL copied', 'success');
+                                } catch {
+                                  showToast('Copy failed', 'error');
+                                }
+                              }}
+                              data-tip="Copy Sheet URL"
+                              aria-label={`Copy URL for ${course.title}`}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-500 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                            </button>
+                            <a
+                              href={course.sourceUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              data-tip="Open Sheet in Drive"
+                              aria-label={`Open sheet for ${course.title}`}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" />
+                            </a>
+                          </>
+                        )}
 
-                    {safeSource && (
-                      <button
-                        type="button"
-                        onClick={() => setPreviewCourse(course)}
-                        data-tip="Preview Workbook"
-                        aria-label={`Preview workbook for ${course.title}`}
-                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
-                      >
-                        <FileSpreadsheet className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-
-                    {safeSource && (
-                      <>
                         <button
                           type="button"
-                          onClick={async () => {
-                            try {
-                              await navigator.clipboard.writeText(course.sourceUrl);
-                              showToast('Sheet URL copied', 'success');
-                            } catch {
-                              showToast('Copy failed', 'error');
-                            }
-                          }}
-                          data-tip="Copy Sheet URL"
-                          aria-label={`Copy URL for ${course.title}`}
-                          className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-500 hover:border-indigo-300 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-indigo-700 dark:hover:text-indigo-300"
-                        >
-                          <Copy className="h-3.5 w-3.5" />
-                        </button>
-                        <a
-                          href={course.sourceUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          data-tip="Open Sheet in Drive"
-                          aria-label={`Open sheet for ${course.title}`}
-                          className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800"
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                        </a>
-                      </>
-                    )}
-
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => handleToggleCoursePublished(course)}
-                      data-tip={course.isPublished ? 'Deactivate Course' : 'Activate Course'}
-                      aria-label={course.isPublished ? `Deactivate ${course.title}` : `Activate ${course.title}`}
-                      className={`inline-flex h-7 w-7 items-center justify-center rounded border ${
-                        course.isPublished
-                          ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300'
-                          : 'border-zinc-200 bg-white text-zinc-400 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-500'
-                      }`}
-                    >
-                      <Power className="h-3.5 w-3.5" />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => openAddControl(course.courseId)}
-                      data-tip="Add Exam to Course"
-                      aria-label={`Add exam to ${course.title}`}
-                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-indigo-200 bg-white text-indigo-700 hover:bg-indigo-50 dark:border-indigo-900/60 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/50"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => openEditCourse(course)}
-                      data-tip="Edit Course"
-                      aria-label={`Edit ${course.title}`}
-                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => setDeletingCourse(course)}
-                      data-tip="Delete Course"
-                      aria-label={`Delete ${course.title}`}
-                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-500 dark:hover:border-red-900/60 dark:hover:bg-red-950/40 dark:hover:text-red-400"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Expanded Course Body */}
-                {!isCollapsed && (
-                  <div className="border-t border-zinc-200 dark:border-zinc-800">
-                    {subgroups.length > 1 && (
-                      <div className="flex flex-wrap items-center gap-1 border-b border-zinc-200 bg-white px-3.5 py-1.5 dark:border-zinc-800 dark:bg-zinc-900">
-                        <span className="mr-1 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
-                          Subject:
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setSubgroupFilterByCourse((prev) => ({
-                              ...prev,
-                              [course.courseId]: 'all',
-                            }))
-                          }
-                          className={`rounded px-2 py-0.5 text-xs font-medium ${
-                            activeSubgroupFilter === 'all'
-                              ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-                              : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800'
+                          disabled={isBusy}
+                          onClick={() => handleToggleCoursePublished(course)}
+                          data-tip={course.isPublished ? 'Deactivate Course' : 'Activate Course'}
+                          aria-label={course.isPublished ? `Deactivate ${course.title}` : `Activate ${course.title}`}
+                          className={`inline-flex h-7 w-7 items-center justify-center rounded border ${
+                            course.isPublished
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300'
+                              : 'border-zinc-200 bg-white text-zinc-400 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-500'
                           }`}
                         >
-                          All ({courseExams.length})
+                          <Power className="h-3.5 w-3.5" />
                         </button>
-                        {subgroups.map((sg) => {
-                          const count = courseExams.filter(
-                            (e) => (e.subject || 'General') === sg
-                          ).length;
-                          const active = activeSubgroupFilter === sg;
-                          return (
-                            <button
-                              key={sg}
-                              type="button"
-                              onClick={() =>
-                                setSubgroupFilterByCourse((prev) => ({
-                                  ...prev,
-                                  [course.courseId]: sg,
-                                }))
-                              }
-                              className={`rounded px-2 py-0.5 text-xs font-medium ${
-                                active
-                                  ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-                                  : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800'
-                              }`}
-                            >
-                              {sg} ({count})
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
 
-                    {courseExams.length === 0 ? (
-                      <div className="px-4 py-5 text-center text-xs text-zinc-500 dark:text-zinc-400">
-                        {totalCourseExamsCount === 0
-                          ? 'No exams found in this course yet.'
-                          : 'No exams match current filter.'}
-                      </div>
-                    ) : (
-                      <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
-                        {visibleSubgroups.map((sg) => {
-                          const sgKey = `${course.courseId}::${sg}`;
-                          const sgCollapsed = collapsedSubgroups.has(sgKey);
-                          const sgExams = courseExams
-                            .filter((e) => (e.subject || 'General') === sg)
-                            .sort((a, b) => a.serialNumber - b.serialNumber);
+                        <button
+                          type="button"
+                          onClick={() => openAddControl(course.courseId)}
+                          data-tip="Add Exam to Course"
+                          aria-label={`Add exam to ${course.title}`}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded border border-indigo-200 bg-white text-indigo-700 hover:bg-indigo-50 dark:border-indigo-900/60 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/50"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                        </button>
 
-                          return (
-                            <div key={sgKey}>
+                        <button
+                          type="button"
+                          onClick={() => openEditCourse(course)}
+                          data-tip="Edit Course"
+                          aria-label={`Edit ${course.title}`}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => setDeletingCourse(course)}
+                          data-tip="Delete Course"
+                          aria-label={`Delete ${course.title}`}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-500 dark:hover:border-red-900/60 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Selected Course Body */}
+                    <div className="border-t border-zinc-200 dark:border-zinc-800">
+                      {subgroups.length > 1 && (
+                        <div className="flex flex-wrap items-center gap-1 border-b border-zinc-200 bg-white px-3.5 py-1.5 dark:border-zinc-800 dark:bg-zinc-900">
+                          <span className="mr-1 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                            Subject:
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSubgroupFilterByCourse((prev) => ({
+                                ...prev,
+                                [course.courseId]: 'all',
+                              }))
+                            }
+                            className={`rounded px-2 py-0.5 text-xs font-medium ${
+                              activeSubgroupFilter === 'all'
+                                ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                                : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800'
+                            }`}
+                          >
+                            All ({courseExams.length})
+                          </button>
+                          {subgroups.map((sg) => {
+                            const count = courseExams.filter(
+                              (e) => (e.subject || 'General') === sg
+                            ).length;
+                            const active = activeSubgroupFilter === sg;
+                            return (
                               <button
+                                key={sg}
                                 type="button"
-                                onClick={() => toggleSubgroupCollapse(sgKey)}
-                                className="flex w-full items-center justify-between border-b border-zinc-200 bg-zinc-50 px-3.5 py-1.5 text-left text-xs font-semibold text-zinc-700 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-950/50 dark:text-zinc-300 dark:hover:bg-zinc-800/70"
+                                onClick={() =>
+                                  setSubgroupFilterByCourse((prev) => ({
+                                    ...prev,
+                                    [course.courseId]: sg,
+                                  }))
+                                }
+                                className={`rounded px-2 py-0.5 text-xs font-medium ${
+                                  active
+                                    ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                                    : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800'
+                                }`}
                               >
-                                <span className="flex items-center gap-1.5">
-                                  {sgCollapsed ? (
-                                    <ChevronRight className="h-3.5 w-3.5 text-zinc-400" />
-                                  ) : (
-                                    <ChevronDown className="h-3.5 w-3.5 text-zinc-400" />
-                                  )}
-                                  {sg}
-                                </span>
-                                <span className="text-[11px] font-normal text-zinc-500 tabular-nums dark:text-zinc-400">
-                                  {sgExams.length}
-                                </span>
+                                {sg} ({count})
                               </button>
-                              {!sgCollapsed && renderExamTable(sgExams)}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </section>
-            );
-          })}
+                            );
+                          })}
+                        </div>
+                      )}
 
-          {orphanExams.length > 0 && (
-            <section className={EXCEL_TABLE_WRAPPER}>
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-zinc-100/80 px-3.5 py-2 dark:border-zinc-800 dark:bg-zinc-950/70">
-                <div>
-                  <h3 className="font-display text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-                    Unlinked Exams ({orphanExams.length})
-                  </h3>
-                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                    CourseID did not match any active course, or its parent course was deleted earlier.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  disabled={deletingAllOrphans}
-                  onClick={() => setConfirmDeleteOrphansOpen(true)}
-                  className="inline-flex h-7 items-center gap-1 rounded border border-red-200 bg-white px-2.5 text-[11px] font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-900/60 dark:bg-zinc-900 dark:text-red-300 dark:hover:bg-red-950/50"
-                >
-                  <Trash2 className="h-3 w-3" />
-                  Delete All Unlinked
-                </button>
-              </div>
-              {renderExamTable(orphanExams)}
-            </section>
-          )}
+                      {courseExams.length === 0 ? (
+                        <div className="px-4 py-8 text-center text-xs text-zinc-500 dark:text-zinc-400">
+                          {totalCourseExamsCount === 0
+                            ? 'No exams found in this course yet.'
+                            : 'No exams match current filter.'}
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
+                          {visibleSubgroups.map((sg) => {
+                            const sgKey = `${course.courseId}::${sg}`;
+                            const sgCollapsed = collapsedSubgroups.has(sgKey);
+                            const sgExams = courseExams
+                              .filter((e) => (e.subject || 'General') === sg)
+                              .sort((a, b) => a.serialNumber - b.serialNumber);
+
+                            return (
+                              <div key={sgKey}>
+                                <button
+                                  type="button"
+                                  onClick={() => toggleSubgroupCollapse(sgKey)}
+                                  className="flex w-full items-center justify-between border-b border-zinc-200 bg-zinc-50 px-3.5 py-1.5 text-left text-xs font-semibold text-zinc-700 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-950/50 dark:text-zinc-300 dark:hover:bg-zinc-800/70"
+                                >
+                                  <span className="flex items-center gap-1.5">
+                                    {sgCollapsed ? (
+                                      <ChevronRight className="h-3.5 w-3.5 text-zinc-400" />
+                                    ) : (
+                                      <ChevronDown className="h-3.5 w-3.5 text-zinc-400" />
+                                    )}
+                                    {sg}
+                                  </span>
+                                  <span className="text-[11px] font-normal text-zinc-500 tabular-nums dark:text-zinc-400">
+                                    {sgExams.length}
+                                  </span>
+                                </button>
+                                {!sgCollapsed && renderExamTable(sgExams)}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </section>
+                );
+              })()
+            )}
+          </div>
         </div>
       )}
 
@@ -4038,17 +4244,30 @@ export function ExamsHierarchyView({
                 />
               </div>
 
-              <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
-                <input
-                  type="checkbox"
-                  checked={controlForm.isPublished}
-                  onChange={(e) =>
-                    setControlForm({ ...controlForm, isPublished: e.target.checked })
-                  }
-                  className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 dark:border-zinc-700 dark:bg-zinc-950"
-                />
-                Active in App
-              </label>
+              <div className="flex flex-wrap items-center gap-4">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={controlForm.isPublished}
+                    onChange={(e) =>
+                      setControlForm({ ...controlForm, isPublished: e.target.checked })
+                    }
+                    className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 dark:border-zinc-700 dark:bg-zinc-950"
+                  />
+                  Active in App
+                </label>
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={controlForm.adminScheduleOverride !== false}
+                    onChange={(e) =>
+                      setControlForm({ ...controlForm, adminScheduleOverride: e.target.checked })
+                    }
+                    className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 dark:border-zinc-700 dark:bg-zinc-950"
+                  />
+                  Keep Admin RunningDate &amp; Status on Excel Sync
+                </label>
+              </div>
             </div>
 
             <div className="mt-5 flex items-center justify-end gap-2">
@@ -4068,6 +4287,90 @@ export function ExamsHierarchyView({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Syllabus Popup Modal */}
+      {syllabusModalExam && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setSyllabusModalExam(null)}
+        >
+          <div
+            className="w-full max-w-lg rounded-lg border border-zinc-200 bg-white p-5 shadow-xl dark:border-zinc-800 dark:bg-zinc-900"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-zinc-100 pb-3 dark:border-zinc-800">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <FileText className="h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                  <h3 className="truncate font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                    {syllabusModalExam.title}
+                  </h3>
+                </div>
+                <p className="mt-1 text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
+                  {syllabusModalExam.subject || 'General'} ·{' '}
+                  {syllabusModalExam.runningDate || syllabusModalExam.examDate || 'No date'} ·{' '}
+                  {syllabusModalExam.durationMinutes ?? 30}m · +
+                  {syllabusModalExam.marksPerQuestion ?? 1} / -
+                  {syllabusModalExam.negativeMark ?? 0}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSyllabusModalExam(null)}
+                aria-label="Close syllabus modal"
+                className="rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3">
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                  Syllabus
+                </p>
+                <div className="mt-1 rounded-md border border-zinc-200 bg-zinc-50 p-3 text-xs leading-relaxed whitespace-pre-wrap text-zinc-800 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200">
+                  {syllabusModalExam.syllabus.trim() || 'No syllabus added for this exam yet.'}
+                </div>
+              </div>
+
+              {syllabusModalExam.instruction?.trim() && (
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                    Instruction
+                  </p>
+                  <div className="mt-1 rounded-md border border-indigo-200/70 bg-indigo-50/60 p-3 text-xs leading-relaxed whitespace-pre-wrap text-indigo-950 dark:border-indigo-900/60 dark:bg-indigo-950/35 dark:text-indigo-200">
+                    {syllabusModalExam.instruction}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = syllabusModalExam;
+                  setSyllabusModalExam(null);
+                  openEditControl(target);
+                }}
+                className="h-8 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+              >
+                Edit Exam
+              </button>
+              <button
+                type="button"
+                onClick={() => setSyllabusModalExam(null)}
+                className="h-8 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700"
+              >
+                Close
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

@@ -231,6 +231,7 @@ export const EXAM_QUESTIONS_HEADERS = [
   'Ans',
   'Explanation',
   'Stem',
+  'Subject',
 ];
 
 export const EXAM_CSV_HEADERS = [
@@ -299,6 +300,7 @@ export function downloadExamMultiSheetTemplate() {
       Ans: 'A',
       Explanation: 'Interrogative "Who" changes to "By whom" with plural auxiliary "were" for "you".',
       Stem: '',
+      Subject: 'English',
     },
     {
       Id: 2,
@@ -311,6 +313,7 @@ export function downloadExamMultiSheetTemplate() {
       Ans: 'B',
       Explanation: '"Once in a blue moon" is an idiom meaning something that happens very rarely.',
       Stem: '',
+      Subject: 'English',
     },
     {
       Id: 3,
@@ -323,6 +326,7 @@ export function downloadExamMultiSheetTemplate() {
       Ans: 'C',
       Explanation: 'Accommodation has double "c" and double "m".',
       Stem: '',
+      Subject: 'English',
     },
   ];
 
@@ -338,6 +342,7 @@ export function downloadExamMultiSheetTemplate() {
       Ans: 'A',
       Explanation: 'পাবক, অনল, বহ্নি, হুতাশন হলো অগ্নির সমার্থক শব্দ।',
       Stem: '',
+      Subject: 'Bangla',
     },
   ];
 

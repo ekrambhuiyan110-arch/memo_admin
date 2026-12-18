@@ -204,6 +204,7 @@ export interface ParsedExamQuestion {
   ans: string;
   explanation: string;
   stem: string;
+  subject?: string;
 }
 
 export interface ExamControlItem {
@@ -217,6 +218,8 @@ export interface ExamControlItem {
   storedStatus?: ExamStatus;
   runningDate: string; // YYYY-MM-DD (primary date field synced to Firestore & Android)
   examDate: string; // YYYY-MM-DD (kept in sync with runningDate for compatibility)
+  excelRunningDate?: string; // Last RunningDate parsed from Excel/Drive sheet
+  adminScheduleOverride?: boolean; // When true, Admin Panel date/status wins over Excel RunningDate on Sync
   startTime: string; // HH:mm
   endTime: string; // HH:mm
   durationMinutes?: number;

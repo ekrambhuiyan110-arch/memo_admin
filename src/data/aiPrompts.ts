@@ -119,7 +119,7 @@ export const AI_PROMPT_SECTIONS: AiPromptSectionSpec[] = [
     fileFormats: '.xlsx (Multi-Sheet)',
     columns: [
       'Sheet 1 (Exams): ExamID, CourseID, ExamTitle, Subject, RunningDate, Duration, MarksPerQuestion, NegativeMark, SheetName, Syllabus, instruction',
-      'Sheet 2+ (<SheetName>): Id, Question, Opt1, Opt2, Opt3, Opt4, Opt5, Ans, Explanation, Stem',
+      'Sheet 2+ (<SheetName>): Id, Question, Opt1, Opt2, Opt3, Opt4, Opt5, Ans, Explanation, Stem, Subject',
     ],
     showCourseInputs: true,
     showDateInput: true,
@@ -360,12 +360,13 @@ ${unicodeAndExportRule}`;
    - Syllabus: পরীক্ষার বাস্তবসম্মত সিলেবাস
    - instruction: প্রশ্নসংখ্যা, সময় ও নেগেটিভ মার্ক উল্লেখসহ নির্দেশাবলি
 3. Sheet 2+ (প্রতিটি "<SheetName>" প্রশ্নের শিট) এর কলাম:
-   Id | Question | Opt1 | Opt2 | Opt3 | Opt4 | Opt5 | Ans | Explanation | Stem
+   Id | Question | Opt1 | Opt2 | Opt3 | Opt4 | Opt5 | Ans | Explanation | Stem | Subject
    - Id: প্রতিটি শিটের ভেতর 1, 2, 3... (প্রকাশের পর বদলাবে না)
    - Question, Opt1..Opt4: প্রশ্ন ও ৪টি অপশন (Opt5 শুধু ৫-অপশনের প্রশ্নে, নাহলে ফাঁকা রাখো; একই প্রশ্ন দুবার নয় এবং "A ও B"-এর মতো অবস্থান-নির্ভর অপশন এড়িয়ে চলো)
    - Ans: অবশ্যই শুধু "A" থেকে "E" (ফাঁকা অপশন উত্তর হতে পারবে না; সঠিক উত্তর বিভিন্ন অপশনে ছড়িয়ে রাখবে)
    - Explanation: প্রতিটি প্রশ্নের ব্যাখ্যা অবশ্যই থাকবে
-   - Stem: প্যাসেজ/পাজল হলে ১ম প্রশ্নে "Passage1: <সম্পূর্ণ টেক্সট>" এবং পরবর্তী প্রশ্নগুলোতে শুধু "Passage1" (প্রশ্নগুলো পরপর থাকবে)`;
+   - Stem: প্যাসেজ/পাজল হলে ১ম প্রশ্নে "Passage1: <সম্পূর্ণ টেক্সট>" এবং পরবর্তী প্রশ্নগুলোতে শুধু "Passage1" (প্রশ্নগুলো পরপর থাকবে)
+   - Subject (ঐচ্ছিক, তবে মাল্টি-সাবজেক্ট মডেল টেস্টে বাধ্যতামূলক): একটি পরীক্ষায় একাধিক বিষয় থাকলে প্রতি প্রশ্নের সারিতে ওই প্রশ্নের বিষয় লিখবে (যেমন: "English", "Bangla", "Math", "GK") — অ্যাপ মার্কশিটে এই কলাম অনুযায়ী বিষয়ভিত্তিক আলাদা রেজাল্ট দেখাবে`;
 
     if (mode === 'with_resource') {
       return `আমি নিচে / সংযুক্ত ফাইলে আমার পরীক্ষার প্রশ্নপত্র / রিসোর্স (PDF, ডকুমেন্ট, ছবি বা টেক্সট) শেয়ার করছি।

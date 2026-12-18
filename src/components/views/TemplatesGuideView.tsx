@@ -575,7 +575,8 @@ export function TemplatesGuideView({
               </li>
               <li>
                 • <span className="font-semibold">Sheet 2+ (&lt;SheetName&gt;):</span> মাল্টি-শিট ফাইলে প্রতিটি পরীক্ষার প্রশ্নের শিট — নামের সাথে প্রথম শিটের{' '}
-                <span>SheetName</span> কলাম মিল থাকতে হবে।
+                <span>SheetName</span> কলাম মিল থাকতে হবে। একটি পরীক্ষায় একাধিক বিষয় থাকলে প্রতি প্রশ্নের সারিতে ঐচ্ছিক{' '}
+                <span>Subject</span> কলামে বিষয় লিখুন (যেমন: English, Bangla, Math)।
               </li>
             </ul>
           </div>
