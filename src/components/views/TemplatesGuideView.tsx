@@ -256,12 +256,6 @@ const POSTER_SPECS: ColumnSpecRow[] = [
     example: '১৯৯৭ | প্রতিষ্ঠা   (Fact2: ৭ | সদস্য দেশ)',
   },
   {
-    column: 'Keywords',
-    required: false,
-    rule: 'Comma-separated keywords/tags for search & visual chips.',
-    example: 'BIMSTEC, কানেক্টিভিটি, বাণিজ্য',
-  },
-  {
     column: 'Sec1_Head, Sec1_Text .. Sec8_Head, Sec8_Text',
     required: false,
     rule: 'Up to 8 structured content sections (heading + body). Leave unused pairs empty.',
@@ -867,7 +861,7 @@ export function TemplatesGuideView({
           </div>
 
           <HeaderCopyStrip
-            label="Posters Sheet Headers (Row 1 — 29 Columns)"
+            label="Posters Sheet Headers (Row 1 — 28 Columns)"
             headers={[...POSTER_TEMPLATE_HEADERS]}
             copiedKey={copiedKey}
             onCopy={handleCopyHeaders}

@@ -33,7 +33,6 @@ export const POSTER_TEMPLATE_HEADERS = [
   'Fact2',
   'Fact3',
   'Fact4',
-  'Keywords',
   'Sec1_Head',
   'Sec1_Text',
   'Sec2_Head',
@@ -231,15 +230,6 @@ function parseFact(raw: string): PosterFact | null {
   return { value: clean, label: '' };
 }
 
-function parseKeywords(raw: string): string[] {
-  const clean = raw.trim();
-  if (!clean) return [];
-  return clean
-    .split(/[,،;\n]+/)
-    .map((k) => k.trim())
-    .filter(Boolean);
-}
-
 function parseTableRows(raw: string): PosterTableRow[] {
   const clean = raw.trim();
   if (!clean) return [];
@@ -293,8 +283,6 @@ function buildPosterFromNormalizedRow(
     if (f) facts.push(f);
   }
 
-  const keywords = parseKeywords(pickField(norm, 'keywords', 'keyword', 'tags'));
-
   const sections: PosterSection[] = [];
   for (let i = 1; i <= 8; i += 1) {
     const heading = pickField(norm, `sec${i}head`, `sec${i}heading`, `section${i}head`, `section${i}heading`);
@@ -313,7 +301,6 @@ function buildPosterFromNormalizedRow(
     Boolean(mainIdea) ||
     Boolean(opinion) ||
     facts.length > 0 ||
-    keywords.length > 0 ||
     sections.length > 0 ||
     tableRows.length > 0 ||
     examPoints.length > 0;
@@ -337,7 +324,6 @@ function buildPosterFromNormalizedRow(
       group,
       mainIdea,
       facts,
-      keywords,
       sections,
       tableRows,
       examPoints,
@@ -600,9 +586,6 @@ export async function parsePosterDocxBuffer(
       'fact2',
       'fact3',
       'fact4',
-      'keywords',
-      'keyword',
-      'tags',
       'table',
       'tablerows',
       'exampoints',
@@ -620,6 +603,7 @@ export async function parsePosterDocxBuffer(
         `section${i + 1}text`,
       ]).flat(),
     ]);
+    const IGNORED_KEYS = new Set(['keywords', 'keyword', 'tags']);
 
     paragraphs.forEach((lineRaw) => {
       const lines = lineRaw.split('\n');
@@ -634,6 +618,10 @@ export async function parsePosterDocxBuffer(
         if (colonIdx > 0) {
           const maybeKey = trimmed.slice(0, colonIdx).trim();
           const normKey = normalizeHeaderKey(maybeKey);
+          if (IGNORED_KEYS.has(normKey)) {
+            currentKey = '';
+            return;
+          }
           if (KNOWN_KEYS.has(normKey)) {
             if (normKey === 'id' && currentObj.id) {
               flushBlock();
@@ -707,10 +695,15 @@ export function parsePosterJsonSafe(raw?: string): PosterEntry[] {
   try {
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is PosterEntry =>
-        Boolean(item) && typeof item === 'object' && typeof item.id === 'string'
-    );
+    return parsed
+      .filter(
+        (item): item is Record<string, unknown> =>
+          Boolean(item) && typeof item === 'object' && typeof (item as Record<string, unknown>).id === 'string'
+      )
+      .map((item) => {
+        const { keywords: _ignoredKeywords, ...rest } = item;
+        return rest as unknown as PosterEntry;
+      });
   } catch {
     return [];
   }
@@ -728,7 +721,6 @@ export function downloadPosterExcelTemplate(): void {
     '৭ | সদস্য দেশ',
     '২০১৪ | ঢাকায় সচিবালয়',
     '',
-    'BIMSTEC, কানেক্টিভিটি, বাণিজ্য',
     'পটভূমি',
     '১৯৯৭ সালের ব্যাংকক ঘোষণার মাধ্যমে যাত্রা শুরু।',
     'বাংলাদেশের গুরুত্ব',

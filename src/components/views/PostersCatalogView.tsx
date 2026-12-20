@@ -789,7 +789,7 @@ export function PostersCatalogView({
     const q = previewSearch.trim().toLowerCase();
     if (!q) return list;
     return list.filter((p) => {
-      const hay = `${p.id} ${p.title} ${p.group} ${p.collection} ${p.source} ${p.keywords.join(' ')} ${p.mainIdea}`.toLowerCase();
+      const hay = `${p.id} ${p.title} ${p.group} ${p.collection} ${p.source} ${p.mainIdea}`.toLowerCase();
       return hay.includes(q);
     });
   }, [previewItem, previewSearch]);
@@ -1597,7 +1597,7 @@ export function PostersCatalogView({
                     type="text"
                     value={previewSearch}
                     onChange={(e) => setPreviewSearch(e.target.value)}
-                    placeholder="Filter by Id, title, or keyword..."
+                    placeholder="Filter by Id, title, or group..."
                     className="h-7 w-full rounded-lg border border-slate-200 bg-white pl-8 pr-2.5 text-xs focus:border-fuchsia-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   />
                 </div>
@@ -1736,19 +1736,6 @@ export function PostersCatalogView({
                         <p className="border-l-2 border-fuchsia-400 pl-2.5 text-[11px] italic text-slate-600 dark:text-slate-400">
                           {poster.opinion}
                         </p>
-                      )}
-
-                      {poster.keywords.length > 0 && (
-                        <div className="flex flex-wrap gap-1 pt-0.5">
-                          {poster.keywords.map((kw, i) => (
-                            <span
-                              key={i}
-                              className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-400"
-                            >
-                              #{kw}
-                            </span>
-                          ))}
-                        </div>
                       )}
                     </article>
                   ))}

@@ -87,7 +87,6 @@ export interface PosterEntry {
   group: string;
   mainIdea: string;
   facts: PosterFact[];
-  keywords: string[];
   sections: PosterSection[];
   tableRows: PosterTableRow[];
   examPoints: string[];
