@@ -4260,6 +4260,7 @@ const VALID_PACKAGE_ROUTES = new Set<PackageTargetRoute>([
   'courses',
   'question_bank',
   'exam',
+  'posters',
   'books',
   'article_reader',
   'confusion_set',
@@ -4291,7 +4292,11 @@ function normalizeBundleItems(raw: unknown): PackageBundleItem[] {
     const id = String(obj.id ?? '').trim();
     const rawType = String(obj.type ?? '').trim();
     const type: PackageBundleItem['type'] =
-      rawType === 'course' || rawType === 'qb' || rawType === 'exam_course' || rawType === 'exam'
+      rawType === 'course' ||
+      rawType === 'qb' ||
+      rawType === 'poster' ||
+      rawType === 'exam_course' ||
+      rawType === 'exam'
         ? rawType
         : 'course';
     const title = String(obj.title ?? '').trim() || id;
@@ -4327,6 +4332,7 @@ export async function fetchPackages(): Promise<PackageItem[]> {
         : [];
       const includedCourseIds = normalizeStringIdList(data.includedCourseIds);
       const includedQbIds = normalizeStringIdList(data.includedQbIds);
+      const includedPosterIds = normalizeStringIdList(data.includedPosterIds);
       const includedExamCourseIds = normalizeStringIdList(data.includedExamCourseIds);
       const includedExamIds = normalizeStringIdList(data.includedExamIds);
       const bundleItems = normalizeBundleItems(data.bundleItems);
@@ -4347,6 +4353,11 @@ export async function fetchPackages(): Promise<PackageItem[]> {
           : includedExamCourseIds.length > 0 ||
             includedExamIds.length > 0 ||
             rawFeatures.some((f) => f.toLowerCase().includes('exam'));
+      const includePosters =
+        typeof data.includePosters === 'boolean'
+          ? data.includePosters || includedPosterIds.length > 0
+          : includedPosterIds.length > 0 ||
+            rawFeatures.some((f) => f.toLowerCase().includes('poster'));
       const includeBooks =
         typeof data.includeBooks === 'boolean'
           ? data.includeBooks
@@ -4361,6 +4372,7 @@ export async function fetchPackages(): Promise<PackageItem[]> {
         if (includeCourses) derivedFeatures.push('Courses');
         if (includeQb) derivedFeatures.push('Question Bank');
         if (includeExams) derivedFeatures.push('Exams');
+        if (includePosters) derivedFeatures.push('Posters');
         if (includeBooks) derivedFeatures.push('eBooks');
         if (includeArticles) derivedFeatures.push('Articles');
       }
@@ -4382,10 +4394,12 @@ export async function fetchPackages(): Promise<PackageItem[]> {
         includeCourses,
         includeQb,
         includeExams,
+        includePosters,
         includeBooks,
         includeArticles,
         includedCourseIds,
         includedQbIds,
+        includedPosterIds,
         includedExamCourseIds,
         includedExamIds,
         bundleItems,
@@ -4431,12 +4445,14 @@ export async function savePackageItem(
   );
   const includedCourseIds = normalizeStringIdList(input.includedCourseIds);
   const includedQbIds = normalizeStringIdList(input.includedQbIds);
+  const includedPosterIds = normalizeStringIdList(input.includedPosterIds);
   const includedExamCourseIds = normalizeStringIdList(input.includedExamCourseIds);
   const includedExamIds = normalizeStringIdList(input.includedExamIds);
   const bundleItems = normalizeBundleItems(input.bundleItems);
 
   const includeCourses = Boolean(input.includeCourses) || includedCourseIds.length > 0;
   const includeQb = Boolean(input.includeQb) || includedQbIds.length > 0;
+  const includePosters = Boolean(input.includePosters) || includedPosterIds.length > 0;
   const includeExams =
     Boolean(input.includeExams) || includedExamCourseIds.length > 0 || includedExamIds.length > 0;
 
@@ -4463,10 +4479,12 @@ export async function savePackageItem(
     includeCourses,
     includeQb,
     includeExams,
+    includePosters,
     includeBooks: Boolean(input.includeBooks),
     includeArticles: Boolean(input.includeArticles),
     includedCourseIds,
     includedQbIds,
+    includedPosterIds,
     includedExamCourseIds,
     includedExamIds,
     bundleItems,
@@ -4495,10 +4513,12 @@ export async function savePackageItem(
     includeCourses: saved.includeCourses,
     includeQb: saved.includeQb,
     includeExams: saved.includeExams,
+    includePosters: saved.includePosters,
     includeBooks: saved.includeBooks,
     includeArticles: saved.includeArticles,
     includedCourseIds: saved.includedCourseIds,
     includedQbIds: saved.includedQbIds,
+    includedPosterIds: saved.includedPosterIds,
     includedExamCourseIds: saved.includedExamCourseIds,
     includedExamIds: saved.includedExamIds,
     bundleItems: saved.bundleItems,
@@ -4967,6 +4987,7 @@ function parsePackageEnrollmentDoc(id: string, data: Record<string, unknown>): P
     note: data.note ? String(data.note) : undefined,
     includedCourseIds: normalizeStringIdList(data.includedCourseIds),
     includedQbIds: normalizeStringIdList(data.includedQbIds),
+    includedPosterIds: normalizeStringIdList(data.includedPosterIds),
     includedExamCourseIds: normalizeStringIdList(data.includedExamCourseIds),
     includedExamIds: normalizeStringIdList(data.includedExamIds),
     bundleItems: normalizeBundleItems(data.bundleItems),
@@ -4975,6 +4996,8 @@ function parsePackageEnrollmentDoc(id: string, data: Record<string, unknown>): P
     unlockedCourseDriveFileIds: normalizeStringIdList(data.unlockedCourseDriveFileIds),
     unlockedQbIds: normalizeStringIdList(data.unlockedQbIds),
     unlockedQbDriveFileIds: normalizeStringIdList(data.unlockedQbDriveFileIds),
+    unlockedPosterIds: normalizeStringIdList(data.unlockedPosterIds),
+    unlockedPosterDriveFileIds: normalizeStringIdList(data.unlockedPosterDriveFileIds),
     unlockedExamCourseIds: normalizeStringIdList(data.unlockedExamCourseIds),
     unlockedExamIds: normalizeStringIdList(data.unlockedExamIds),
     status: normalizeEnrollmentStatus(data.status),
@@ -5105,6 +5128,7 @@ export async function fetchUserEnrolledPackages(
                 paymentMethod: 'Admin Approval',
                 includedCourseIds: normalizeStringIdList(data.unlockedCourseIds),
                 includedQbIds: normalizeStringIdList(data.unlockedQbIds),
+                includedPosterIds: normalizeStringIdList(data.unlockedPosterIds),
                 includedExamCourseIds: normalizeStringIdList(data.unlockedExamCourseIds),
                 includedExamIds: normalizeStringIdList(data.unlockedExamIds),
                 bundleItems: [],
@@ -5113,6 +5137,8 @@ export async function fetchUserEnrolledPackages(
                 unlockedCourseDriveFileIds: normalizeStringIdList(data.unlockedCourseDriveFileIds),
                 unlockedQbIds: normalizeStringIdList(data.unlockedQbIds),
                 unlockedQbDriveFileIds: normalizeStringIdList(data.unlockedQbDriveFileIds),
+                unlockedPosterIds: normalizeStringIdList(data.unlockedPosterIds),
+                unlockedPosterDriveFileIds: normalizeStringIdList(data.unlockedPosterDriveFileIds),
                 unlockedExamCourseIds: normalizeStringIdList(data.unlockedExamCourseIds),
                 unlockedExamIds: normalizeStringIdList(data.unlockedExamIds),
                 status: 'approved',
@@ -5179,6 +5205,7 @@ export interface VerifyAndEnrollResult {
   unlockedCounts: {
     courses: number;
     qb: number;
+    posters: number;
     examCourses: number;
     exams: number;
   };
@@ -5205,6 +5232,12 @@ function buildResolvedPackageUnlocks(
     new Set([
       ...pkg.includedQbIds,
       ...pkg.bundleItems.filter((b) => b.type === 'qb').map((b) => b.id),
+    ])
+  );
+  const includedPosterIds = Array.from(
+    new Set([
+      ...(pkg.includedPosterIds ?? []),
+      ...pkg.bundleItems.filter((b) => b.type === 'poster').map((b) => b.id),
     ])
   );
   const includedExamCourseIds = Array.from(
@@ -5267,6 +5300,20 @@ function buildResolvedPackageUnlocks(
         driveFileId: cat.driveFileId,
       });
       existingKeys.add(`qb:${qid}`);
+    }
+  });
+  includedPosterIds.forEach((pid) => {
+    if (existingKeys.has(`poster:${pid}`)) return;
+    const cat = catalogById.get(pid);
+    if (cat) {
+      enrichedBundleItems.push({
+        id: pid,
+        type: 'poster',
+        title: cat.title || pid,
+        subtitle: cat.groupName || cat.category,
+        driveFileId: cat.driveFileId,
+      });
+      existingKeys.add(`poster:${pid}`);
     }
   });
   const examCourseById = new Map(examCourses.map((ec) => [ec.courseId, ec]));
@@ -5339,9 +5386,22 @@ function buildResolvedPackageUnlocks(
     )
   );
 
+  const unlockedPosterDriveFileIds = Array.from(
+    new Set(
+      includedPosterIds
+        .map((pid) => {
+          const b = bundleByKey.get(`poster:${pid}`);
+          const cat = catalogById.get(pid);
+          return String(b?.driveFileId || cat?.driveFileId || '').trim();
+        })
+        .filter(Boolean)
+    )
+  );
+
   return {
     includedCourseIds,
     includedQbIds,
+    includedPosterIds,
     includedExamCourseIds,
     includedExamIds,
     bundleItems: enrichedBundleItems,
@@ -5350,6 +5410,8 @@ function buildResolvedPackageUnlocks(
     unlockedCourseDriveFileIds,
     unlockedQbIds: includedQbIds,
     unlockedQbDriveFileIds,
+    unlockedPosterIds: includedPosterIds,
+    unlockedPosterDriveFileIds,
     unlockedExamCourseIds: includedExamCourseIds,
     unlockedExamIds: includedExamIds,
   };
@@ -5398,6 +5460,7 @@ export async function submitPendingPackageEnrollment(
     ...(input.senderPhone?.trim() ? { senderPhone: input.senderPhone.trim() } : {}),
     includedCourseIds: unlocks.includedCourseIds,
     includedQbIds: unlocks.includedQbIds,
+    includedPosterIds: unlocks.includedPosterIds,
     includedExamCourseIds: unlocks.includedExamCourseIds,
     includedExamIds: unlocks.includedExamIds,
     bundleItems: unlocks.bundleItems,
@@ -5423,6 +5486,7 @@ export async function submitPendingPackageEnrollment(
     ...(input.senderPhone?.trim() ? { senderPhone: input.senderPhone.trim() } : {}),
     includedCourseIds: unlocks.includedCourseIds,
     includedQbIds: unlocks.includedQbIds,
+    includedPosterIds: unlocks.includedPosterIds,
     includedExamCourseIds: unlocks.includedExamCourseIds,
     includedExamIds: unlocks.includedExamIds,
     bundleItems: unlocks.bundleItems,
@@ -5463,6 +5527,7 @@ export async function submitPendingPackageEnrollment(
     senderPhone: input.senderPhone?.trim() || undefined,
     includedCourseIds: unlocks.includedCourseIds,
     includedQbIds: unlocks.includedQbIds,
+    includedPosterIds: unlocks.includedPosterIds,
     includedExamCourseIds: unlocks.includedExamCourseIds,
     includedExamIds: unlocks.includedExamIds,
     bundleItems: unlocks.bundleItems,
@@ -5580,6 +5645,9 @@ async function syncUserSubcollectionsForGrant(params: {
   const unlockedQbIds = Array.from(
     new Set(mergedEnrollments.flatMap((e) => e.unlockedQbIds ?? e.includedQbIds))
   );
+  const unlockedPosterIds = Array.from(
+    new Set(mergedEnrollments.flatMap((e) => e.unlockedPosterIds ?? e.includedPosterIds ?? []))
+  );
   const unlockedExamCourseIds = Array.from(
     new Set(mergedEnrollments.flatMap((e) => e.unlockedExamCourseIds ?? e.includedExamCourseIds))
   );
@@ -5622,6 +5690,18 @@ async function syncUserSubcollectionsForGrant(params: {
       ]),
     ])
   );
+  const unlockedPosterDriveFileIds = Array.from(
+    new Set([
+      ...unlocks.unlockedPosterDriveFileIds,
+      ...mergedEnrollments.flatMap((e) => [
+        ...(e.unlockedPosterDriveFileIds ?? []),
+        ...e.bundleItems
+          .filter((b) => b.type === 'poster' && b.driveFileId)
+          .map((b) => String(b.driveFileId).trim())
+          .filter(Boolean),
+      ]),
+    ])
+  );
 
   const summaryPayload = {
     userId: uid,
@@ -5637,6 +5717,8 @@ async function syncUserSubcollectionsForGrant(params: {
     unlockedCourseDriveFileIds,
     unlockedQbIds,
     unlockedQbDriveFileIds,
+    unlockedPosterIds,
+    unlockedPosterDriveFileIds,
     unlockedExamCourseIds,
     unlockedExamIds,
     enrollments: mergedEnrollments,
@@ -5730,6 +5812,7 @@ export async function approveOrGrantPackageEnrollment(
     note: input.note?.trim() || undefined,
     includedCourseIds: unlocks.includedCourseIds,
     includedQbIds: unlocks.includedQbIds,
+    includedPosterIds: unlocks.includedPosterIds,
     includedExamCourseIds: unlocks.includedExamCourseIds,
     includedExamIds: unlocks.includedExamIds,
     bundleItems: unlocks.bundleItems,
@@ -5738,6 +5821,8 @@ export async function approveOrGrantPackageEnrollment(
     unlockedCourseDriveFileIds: unlocks.unlockedCourseDriveFileIds,
     unlockedQbIds: unlocks.unlockedQbIds,
     unlockedQbDriveFileIds: unlocks.unlockedQbDriveFileIds,
+    unlockedPosterIds: unlocks.unlockedPosterIds,
+    unlockedPosterDriveFileIds: unlocks.unlockedPosterDriveFileIds,
     unlockedExamCourseIds: unlocks.unlockedExamCourseIds,
     unlockedExamIds: unlocks.unlockedExamIds,
     status: 'approved',
@@ -5766,6 +5851,7 @@ export async function approveOrGrantPackageEnrollment(
     ...(enrollmentRecord.note ? { note: enrollmentRecord.note } : {}),
     includedCourseIds: unlocks.includedCourseIds,
     includedQbIds: unlocks.includedQbIds,
+    includedPosterIds: unlocks.includedPosterIds,
     includedExamCourseIds: unlocks.includedExamCourseIds,
     includedExamIds: unlocks.includedExamIds,
     bundleItems: unlocks.bundleItems,
@@ -5774,6 +5860,8 @@ export async function approveOrGrantPackageEnrollment(
     unlockedCourseDriveFileIds: unlocks.unlockedCourseDriveFileIds,
     unlockedQbIds: unlocks.unlockedQbIds,
     unlockedQbDriveFileIds: unlocks.unlockedQbDriveFileIds,
+    unlockedPosterIds: unlocks.unlockedPosterIds,
+    unlockedPosterDriveFileIds: unlocks.unlockedPosterDriveFileIds,
     unlockedExamCourseIds: unlocks.unlockedExamCourseIds,
     unlockedExamIds: unlocks.unlockedExamIds,
     status: 'approved',
@@ -5849,6 +5937,8 @@ export async function approveOrGrantPackageEnrollment(
   applyUnlockUnion('unlockedCourseDriveFileIds', unlocks.unlockedCourseDriveFileIds);
   applyUnlockUnion('unlockedQbIds', unlocks.unlockedQbIds);
   applyUnlockUnion('unlockedQbDriveFileIds', unlocks.unlockedQbDriveFileIds);
+  applyUnlockUnion('unlockedPosterIds', unlocks.unlockedPosterIds);
+  applyUnlockUnion('unlockedPosterDriveFileIds', unlocks.unlockedPosterDriveFileIds);
   applyUnlockUnion('unlockedExamCourseIds', unlocks.unlockedExamCourseIds);
   applyUnlockUnion('unlockedExamIds', unlocks.unlockedExamIds);
 
@@ -5971,6 +6061,7 @@ async function persistPackageEntitlements(params: {
     matchedFileName,
     includedCourseIds: unlocks.includedCourseIds,
     includedQbIds: unlocks.includedQbIds,
+    includedPosterIds: unlocks.includedPosterIds,
     includedExamCourseIds: unlocks.includedExamCourseIds,
     includedExamIds: unlocks.includedExamIds,
     bundleItems: unlocks.bundleItems,
@@ -5979,6 +6070,8 @@ async function persistPackageEntitlements(params: {
     unlockedCourseDriveFileIds: unlocks.unlockedCourseDriveFileIds,
     unlockedQbIds: unlocks.unlockedQbIds,
     unlockedQbDriveFileIds: unlocks.unlockedQbDriveFileIds,
+    unlockedPosterIds: unlocks.unlockedPosterIds,
+    unlockedPosterDriveFileIds: unlocks.unlockedPosterDriveFileIds,
     unlockedExamCourseIds: unlocks.unlockedExamCourseIds,
     unlockedExamIds: unlocks.unlockedExamIds,
     status: 'active',
@@ -6061,6 +6154,7 @@ async function persistPackageEntitlements(params: {
     unlockedCounts: {
       courses: unlocks.includedCourseIds.length,
       qb: unlocks.includedQbIds.length,
+      posters: unlocks.includedPosterIds.length,
       examCourses: unlocks.includedExamCourseIds.length,
       exams: unlocks.includedExamIds.length,
     },
@@ -6284,6 +6378,12 @@ export async function revokePackageEnrollmentAdmin(record: PackageEnrollmentReco
       const unlockedQbDriveFileIds = Array.from(
         new Set(remaining.flatMap((e) => e.unlockedQbDriveFileIds ?? []))
       );
+      const unlockedPosterIds = Array.from(
+        new Set(remaining.flatMap((e) => e.unlockedPosterIds ?? e.includedPosterIds ?? []))
+      );
+      const unlockedPosterDriveFileIds = Array.from(
+        new Set(remaining.flatMap((e) => e.unlockedPosterDriveFileIds ?? []))
+      );
       const unlockedExamCourseIds = Array.from(
         new Set(remaining.flatMap((e) => e.unlockedExamCourseIds ?? e.includedExamCourseIds))
       );
@@ -6301,6 +6401,8 @@ export async function revokePackageEnrollmentAdmin(record: PackageEnrollmentReco
         unlockedCourseDriveFileIds,
         unlockedQbIds,
         unlockedQbDriveFileIds,
+        unlockedPosterIds,
+        unlockedPosterDriveFileIds,
         unlockedExamCourseIds,
         unlockedExamIds,
         updatedBy: currentUser.email || 'admin',
@@ -6337,6 +6439,8 @@ export async function revokePackageEnrollmentAdmin(record: PackageEnrollmentReco
           unlockedCourseDriveFileIds,
           unlockedQbIds,
           unlockedQbDriveFileIds,
+          unlockedPosterIds,
+          unlockedPosterDriveFileIds,
           unlockedExamCourseIds,
           unlockedExamIds,
           enrollments: remaining,

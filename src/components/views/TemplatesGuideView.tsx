@@ -12,6 +12,7 @@ import {
   FileSpreadsheet,
   FolderKanban,
   HelpCircle,
+  LayoutPanelTop,
   ListChecks,
   Package,
   ShieldCheck,
@@ -31,6 +32,10 @@ import {
   EXAM_ROUTINE_HEADERS,
   QB_TEMPLATE_HEADERS,
 } from '../../services/templateGenerator';
+import {
+  downloadPosterExcelTemplate,
+  POSTER_TEMPLATE_HEADERS,
+} from '../../services/posterParser';
 import type { AdminSection, ContentSourcesConfig } from '../../types/memorizer';
 import {
   EXCEL_TABLE,
@@ -51,6 +56,7 @@ export type TemplateGuideTab =
   | 'qb'
   | 'exam'
   | 'book'
+  | 'poster'
   | 'prompts'
   | 'workflow'
   | 'guidelines';
@@ -103,6 +109,13 @@ const TABS: {
     icon: BookMarked,
     activeCls: 'bg-amber-600 text-white shadow-xs',
     chipCls: 'text-amber-600 dark:text-amber-400',
+  },
+  {
+    id: 'poster',
+    label: 'Posters Template',
+    icon: LayoutPanelTop,
+    activeCls: 'bg-fuchsia-600 text-white shadow-xs',
+    chipCls: 'text-fuchsia-600 dark:text-fuchsia-400',
   },
   {
     id: 'prompts',
@@ -202,6 +215,75 @@ const QB_SPECS: ColumnSpecRow[] = [
     required: false,
     rule: 'Optional Active/Inactive row flag.',
     example: 'Active',
+  },
+];
+
+const POSTER_SPECS: ColumnSpecRow[] = [
+  {
+    column: 'Id',
+    required: true,
+    rule: 'Mandatory & unique per poster. Never auto-generated — blank or duplicate Id rows are skipped with a warning. User tags and revision history rely on Id.',
+    example: 'BIMSTEC-2026-12-20',
+  },
+  {
+    column: 'Title',
+    required: false,
+    rule: 'Main poster headline displayed prominently across Mini, Card 4:5, A4, and Exam Focus templates.',
+    example: 'বিমসটেক সম্মেলন ও বাংলাদেশের কৌশলগত অবস্থান',
+  },
+  {
+    column: 'Source',
+    required: false,
+    rule: 'Editorial source & publication date line.',
+    example: 'প্রথম আলো • ২০ ডিসেম্বর ২০২৬',
+  },
+  {
+    column: 'Group',
+    required: false,
+    rule: 'Topic/subject group label. Defaults to the sheet tab name (collection) when blank.',
+    example: 'আন্তর্জাতিক',
+  },
+  {
+    column: 'MainIdea',
+    required: false,
+    rule: '1–2 sentence core takeaway highlighted near the top of the poster.',
+    example: 'আঞ্চলিক সংযোগ ও বাণিজ্যে বিমসটেক বাংলাদেশের জন্য গুরুত্বপূর্ণ প্ল্যাটফর্ম।',
+  },
+  {
+    column: 'Fact1 .. Fact4',
+    required: false,
+    rule: 'Up to 4 quick stat cards using "value | label" format (empty cells are skipped).',
+    example: '১৯৯৭ | প্রতিষ্ঠা   (Fact2: ৭ | সদস্য দেশ)',
+  },
+  {
+    column: 'Keywords',
+    required: false,
+    rule: 'Comma-separated keywords/tags for search & visual chips.',
+    example: 'BIMSTEC, কানেক্টিভিটি, বাণিজ্য',
+  },
+  {
+    column: 'Sec1_Head, Sec1_Text .. Sec8_Head, Sec8_Text',
+    required: false,
+    rule: 'Up to 8 structured content sections (heading + body). Leave unused pairs empty.',
+    example: 'Sec1_Head: পটভূমি  |  Sec1_Text: ১৯৯৭ সালের ব্যাংকক ঘোষণার মাধ্যমে যাত্রা শুরু।',
+  },
+  {
+    column: 'Table',
+    required: false,
+    rule: 'Key-value comparison rows separated by semicolons: "key: value ; key2: value2".',
+    example: 'বাংলাদেশ: বাণিজ্য ও পরিবহন ; ভারত: নিরাপত্তা ও জ্বালানি',
+  },
+  {
+    column: 'ExamPoints',
+    required: false,
+    rule: 'One bullet per line (Alt+Enter in Excel/Sheets). Leading bullets (-, •, *) are stripped automatically.',
+    example: 'সদর দপ্তর: ঢাকা, বাংলাদেশ\nসদস্য সংখ্যা: ৭টি দেশ',
+  },
+  {
+    column: 'Opinion',
+    required: false,
+    rule: 'Short editorial conclusion / analysis box.',
+    example: 'আঞ্চলিক সহযোগিতা বাড়াতে সচিবালয়কে আরও কার্যকর করতে হবে।',
   },
 ];
 
@@ -753,13 +835,62 @@ export function TemplatesGuideView({
         </div>
       )}
 
+      {/* TAB 5: Posters Template */}
+      {activeTab === 'poster' && (
+        <div className="space-y-3">
+          {renderDriveBanner(
+            'Posters Folder (Google Drive)',
+            sources.postersDriveUrl,
+            'posters_catalog',
+            'Posters'
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 dark:border-zinc-800 dark:bg-zinc-900">
+            <div>
+              <h3 className="font-display text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                Posters Excel Template (.xlsx / .csv / .docx)
+              </h3>
+              <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                Sheet tab name becomes <code className="font-mono">collection</code> · 1 row = 1 poster · UTF-8 Unicode Bangla
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={downloadPosterExcelTemplate}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-fuchsia-600 px-3 text-xs font-medium text-white hover:bg-fuchsia-700"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Download Template</span>
+              </button>
+            </div>
+          </div>
+
+          <HeaderCopyStrip
+            label="Posters Sheet Headers (Row 1 — 29 Columns)"
+            headers={[...POSTER_TEMPLATE_HEADERS]}
+            copiedKey={copiedKey}
+            onCopy={handleCopyHeaders}
+          />
+
+          <SpecTable rows={POSTER_SPECS} />
+
+          <AiPromptStudio
+            sectionIds={['poster']}
+            defaultSectionId="poster"
+            title="Posters AI Prompts (.xlsx / .csv / .docx)"
+            subtitle="যেকোনো সম্পাদকীয়/আর্টিকেল থেকে অথবা সরাসরি নতুন বিষয় দিয়ে Memorizer Posters Excel ফাইল তৈরির ২টি কপিযোগ্য প্রম্পট।"
+          />
+        </div>
+      )}
+
       {/* TAB: Dedicated All-in-One AI Prompts Studio */}
       {activeTab === 'prompts' && (
         <AiPromptStudio
-          sectionIds={['course', 'qb', 'exam_single', 'exam_multi', 'book']}
+          sectionIds={['course', 'qb', 'exam_single', 'exam_multi', 'book', 'poster']}
           defaultSectionId="course"
           title="All-in-One AI Prompt Library"
-          subtitle="Course, Question Bank, Exam (Single-Sheet / Multi-Sheet) এবং E-Book—প্রতিটি সেকশনের ২টি করে কপিযোগ্য প্রম্পট।"
+          subtitle="Course, Question Bank, Exam (Single-Sheet / Multi-Sheet), E-Book এবং Posters—প্রতিটি সেকশনের ২টি করে কপিযোগ্য প্রম্পট।"
         />
       )}
 

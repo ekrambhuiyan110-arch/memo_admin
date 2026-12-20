@@ -420,6 +420,7 @@ export type PackageTargetRoute =
   | 'courses'
   | 'question_bank'
   | 'exam'
+  | 'posters'
   | 'books'
   | 'article_reader'
   | 'confusion_set';
@@ -428,6 +429,7 @@ export const PACKAGE_FEATURE_OPTIONS = [
   { key: 'includeCourses', label: 'Courses' },
   { key: 'includeQb', label: 'Question Bank' },
   { key: 'includeExams', label: 'Exams' },
+  { key: 'includePosters', label: 'Posters' },
   { key: 'includeBooks', label: 'eBooks' },
   { key: 'includeArticles', label: 'Articles' },
 ] as const;
@@ -436,6 +438,7 @@ export const PACKAGE_ROUTE_OPTIONS: { value: PackageTargetRoute; label: string }
   { value: 'courses', label: 'Courses (courses)' },
   { value: 'question_bank', label: 'Question Bank (question_bank)' },
   { value: 'exam', label: 'Exams (exam)' },
+  { value: 'posters', label: 'Posters (posters)' },
   { value: 'books', label: 'eBooks (books)' },
   { value: 'article_reader', label: 'Article Reader (article_reader)' },
   { value: 'confusion_set', label: 'Confusion Set (confusion_set)' },
@@ -443,7 +446,7 @@ export const PACKAGE_ROUTE_OPTIONS: { value: PackageTargetRoute; label: string }
 
 export interface PackageBundleItem {
   id: string;
-  type: 'course' | 'qb' | 'exam_course' | 'exam';
+  type: 'course' | 'qb' | 'poster' | 'exam_course' | 'exam';
   title: string;
   subtitle?: string;
   courseKey?: string;
@@ -462,10 +465,12 @@ export interface PackageItem {
   includeCourses: boolean;
   includeQb: boolean;
   includeExams: boolean;
+  includePosters: boolean;
   includeBooks: boolean;
   includeArticles: boolean;
   includedCourseIds: string[];
   includedQbIds: string[];
+  includedPosterIds: string[];
   includedExamCourseIds: string[];
   includedExamIds: string[];
   bundleItems: PackageBundleItem[];
@@ -543,6 +548,7 @@ export interface PackageEnrollmentRecord {
   note?: string;
   includedCourseIds: string[];
   includedQbIds: string[];
+  includedPosterIds: string[];
   includedExamCourseIds: string[];
   includedExamIds: string[];
   bundleItems: PackageBundleItem[];
@@ -551,6 +557,8 @@ export interface PackageEnrollmentRecord {
   unlockedCourseDriveFileIds?: string[];
   unlockedQbIds?: string[];
   unlockedQbDriveFileIds?: string[];
+  unlockedPosterIds?: string[];
+  unlockedPosterDriveFileIds?: string[];
   unlockedExamCourseIds?: string[];
   unlockedExamIds?: string[];
   status: PackageEnrollmentStatus;
