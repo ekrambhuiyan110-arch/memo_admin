@@ -110,6 +110,21 @@ export const SECTION_THEME: Record<AdminSection, SectionColorTokens> = {
     cardHover: 'hover:border-amber-300 dark:hover:border-amber-700/80',
     textAccent: 'text-amber-600 dark:text-amber-400',
   },
+  posters_catalog: {
+    iconChip:
+      'bg-fuchsia-50 text-fuchsia-600 dark:bg-fuchsia-950/60 dark:text-fuchsia-400',
+    iconChipActive:
+      'bg-fuchsia-600 text-white shadow-xs dark:bg-fuchsia-500',
+    navActive:
+      'bg-fuchsia-50/90 text-fuchsia-700 font-medium ring-1 ring-fuchsia-200/70 dark:bg-fuchsia-950/50 dark:text-fuchsia-300 dark:ring-fuchsia-800/50',
+    mobileActive: 'text-fuchsia-600 dark:text-fuchsia-400',
+    solidBtn:
+      'bg-fuchsia-600 text-white hover:bg-fuchsia-700 shadow-xs focus-visible:outline-fuchsia-600',
+    softBtn:
+      'border border-fuchsia-200/80 bg-fuchsia-50 text-fuchsia-700 hover:bg-fuchsia-100/80 dark:border-fuchsia-800/60 dark:bg-fuchsia-950/50 dark:text-fuchsia-300 dark:hover:bg-fuchsia-950/80',
+    cardHover: 'hover:border-fuchsia-300 dark:hover:border-fuchsia-700/80',
+    textAccent: 'text-fuchsia-600 dark:text-fuchsia-400',
+  },
   qb_catalog: {
     iconChip:
       'bg-violet-50 text-violet-600 dark:bg-violet-950/60 dark:text-violet-400',

@@ -10,6 +10,7 @@ import { ExamsHierarchyView } from './components/views/ExamsHierarchyView';
 import { LeaderboardsView } from './components/views/LeaderboardsView';
 import { OverviewView } from './components/views/OverviewView';
 import { PackagesView, type AdminPackagesTab } from './components/views/PackagesView';
+import { PostersCatalogView } from './components/views/PostersCatalogView';
 import { SettingsView } from './components/views/SettingsView';
 import { SourcesView } from './components/views/SourcesView';
 import { TemplatesGuideView, type TemplateGuideTab } from './components/views/TemplatesGuideView';
@@ -202,6 +203,7 @@ function DashboardShell({
 
   const courseSourceUrls = getCategorySourceUrls(sources, 'course');
   const bookSourceUrls = getCategorySourceUrls(sources, 'book');
+  const posterSourceUrls = getCategorySourceUrls(sources, 'poster');
   const qbSourceUrls = getCategorySourceUrls(sources, 'qb');
   const articleSourceUrls = getCategorySourceUrls(sources, 'article');
   const examSourceUrls = getCategorySourceUrls(sources, 'exam');
@@ -210,6 +212,7 @@ function DashboardShell({
     courseSourceUrls[0] || (!sources.existsInFirestore ? DEFAULT_CONTENT_SOURCES.coursesDriveUrl : '');
   const bookPrimaryUrl =
     bookSourceUrls[0] || (!sources.existsInFirestore ? DEFAULT_CONTENT_SOURCES.booksDriveUrl : '');
+  const posterPrimaryUrl = posterSourceUrls[0] || '';
   const qbPrimaryUrl =
     qbSourceUrls[0] || (!sources.existsInFirestore ? DEFAULT_CONTENT_SOURCES.questionBankDriveUrl : '');
   const articlePrimaryUrl = articleSourceUrls[0] || '';
@@ -318,6 +321,20 @@ function DashboardShell({
           onCatalogVersionBumped={handleCatalogVersionBumped}
           onRetryLoad={() => loadAllData(true)}
           onOpenTemplatesGuide={handleOpenTemplatesGuide}
+        />
+      )}
+
+      {activeSection === 'posters_catalog' && (
+        <PostersCatalogView
+          folderUrl={posterPrimaryUrl}
+          extraFolderUrls={posterSourceUrls.filter((u) => u !== posterPrimaryUrl)}
+          loading={loading}
+          items={contentCatalog}
+          catalogError={catalogError}
+          onItemsChange={setContentCatalog}
+          onCatalogVersionBumped={handleCatalogVersionBumped}
+          onRetryLoad={() => loadAllData(true)}
+          onOpenSources={() => setActiveSection('sources')}
         />
       )}
 

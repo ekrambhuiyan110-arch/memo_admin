@@ -925,16 +925,23 @@ async function createServer() {
     }
 
     const isGoogleSheet = mimeType === 'application/vnd.google-apps.spreadsheet';
+    const isGoogleDoc = mimeType === 'application/vnd.google-apps.document';
     const candidateUrls = isGoogleSheet
       ? [
           `https://docs.google.com/spreadsheets/d/${encodeURIComponent(rawFileId)}/export?format=xlsx`,
           `https://drive.usercontent.google.com/download?id=${encodeURIComponent(rawFileId)}&export=download&confirm=t`,
         ]
-      : [
-          `https://drive.usercontent.google.com/download?id=${encodeURIComponent(rawFileId)}&export=download&confirm=t`,
-          `https://drive.google.com/uc?export=download&id=${encodeURIComponent(rawFileId)}&confirm=t`,
-          `https://docs.google.com/spreadsheets/d/${encodeURIComponent(rawFileId)}/export?format=xlsx`,
-        ];
+      : isGoogleDoc
+        ? [
+            `https://docs.google.com/document/d/${encodeURIComponent(rawFileId)}/export?format=docx`,
+            `https://drive.usercontent.google.com/download?id=${encodeURIComponent(rawFileId)}&export=download&confirm=t`,
+          ]
+        : [
+            `https://drive.usercontent.google.com/download?id=${encodeURIComponent(rawFileId)}&export=download&confirm=t`,
+            `https://drive.google.com/uc?export=download&id=${encodeURIComponent(rawFileId)}&confirm=t`,
+            `https://docs.google.com/spreadsheets/d/${encodeURIComponent(rawFileId)}/export?format=xlsx`,
+            `https://docs.google.com/document/d/${encodeURIComponent(rawFileId)}/export?format=docx`,
+          ];
 
     for (const url of candidateUrls) {
       try {

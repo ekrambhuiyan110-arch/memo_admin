@@ -62,7 +62,48 @@ export interface UserBookProgress {
   updatedAt?: FirestoreDateValue;
 }
 
-export type ContentCatalogType = 'course' | 'qb' | 'book' | 'article';
+export type ContentCatalogType = 'course' | 'qb' | 'book' | 'article' | 'poster';
+
+export interface PosterFact {
+  value: string;
+  label: string;
+}
+
+export interface PosterSection {
+  heading: string;
+  text: string;
+}
+
+export interface PosterTableRow {
+  key: string;
+  value: string;
+}
+
+export interface PosterEntry {
+  id: string;
+  collection: string;
+  title: string;
+  source: string;
+  group: string;
+  mainIdea: string;
+  facts: PosterFact[];
+  keywords: string[];
+  sections: PosterSection[];
+  tableRows: PosterTableRow[];
+  examPoints: string[];
+  opinion: string;
+}
+
+export type PosterValidationWarningKind = 'missing_id' | 'duplicate_id' | 'parse_warning';
+
+export interface PosterValidationWarning {
+  kind: PosterValidationWarningKind;
+  sheetName: string;
+  rowNumber?: number;
+  posterId?: string;
+  fileName?: string;
+  message: string;
+}
 
 export interface ContentCatalogItem {
   id: string;
@@ -72,11 +113,18 @@ export interface ContentCatalogItem {
   category: string;
   sourceUrl: string;
   isPublished: boolean;
+  isActive?: boolean;
   isDeleted?: boolean;
   driveFileId?: string;
   fileName?: string;
   sheetName?: string;
   courseKey?: string;
+  groupName?: string;
+  contentHash?: string;
+  driveModifiedTime?: string;
+  revision?: number;
+  parsedJson?: string;
+  posterCount?: number;
   splitBySheet?: boolean;
   sortOrder: number;
   linkedBookIds?: string[];
@@ -301,7 +349,7 @@ export interface CourseLeaderboardEntry {
   updatedAt?: FirestoreDateValue;
 }
 
-export type ExtraSourceCategory = 'course' | 'qb' | 'book' | 'article' | 'exam';
+export type ExtraSourceCategory = 'course' | 'qb' | 'book' | 'article' | 'exam' | 'poster';
 
 export interface ExtraSourceItem {
   id: string;
@@ -318,6 +366,7 @@ export interface ContentSourcesConfig {
   apkUploadDriveUrl: string;
   articlesSourceUrl: string;
   examsSourceUrl: string;
+  postersDriveUrl: string;
   extraSources: ExtraSourceItem[];
   catalogVersion: number;
   existsInFirestore?: boolean;
@@ -332,6 +381,7 @@ export const DEFAULT_CONTENT_SOURCES: ContentSourcesConfig = {
   apkUploadDriveUrl: 'https://drive.google.com/drive/folders/1XqaL7V1Mtnq3XD77nGXuiXRYb9BXza6P',
   articlesSourceUrl: '',
   examsSourceUrl: '',
+  postersDriveUrl: '',
   extraSources: [],
   catalogVersion: 1,
   existsInFirestore: false,
@@ -518,6 +568,7 @@ export type AdminSection =
   | 'course_themes'
   | 'users'
   | 'books_catalog'
+  | 'posters_catalog'
   | 'qb_catalog'
   | 'articles_catalog'
   | 'packages'

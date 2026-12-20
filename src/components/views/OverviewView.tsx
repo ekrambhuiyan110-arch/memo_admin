@@ -12,6 +12,7 @@ import {
   ExternalLink,
   FolderKanban,
   HelpCircle,
+  LayoutPanelTop,
   Megaphone,
   Package,
   Plus,
@@ -336,6 +337,7 @@ export function OverviewView({
     { section: 'exams', label: 'Exams', icon: CalendarCheck2 },
     { section: 'qb_catalog', label: 'Q. Bank', icon: HelpCircle },
     { section: 'books_catalog', label: 'Books', icon: BookMarked },
+    { section: 'posters_catalog', label: 'Posters', icon: LayoutPanelTop },
     { section: 'packages', label: 'Packages', icon: Package },
     { section: 'sources', label: 'Sources', icon: FolderKanban },
   ];

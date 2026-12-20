@@ -53,6 +53,7 @@ import {
   type PackageTargetRoute,
   type PaymentAccountMethod,
   type PaymentConfig,
+  type PosterEntry,
   type QbAnalyticsResult,
   type QbPractitionerStat,
   type UserBookProgress,
@@ -496,7 +497,11 @@ export async function fetchContentCatalog(): Promise<ContentCatalogItem[]> {
       const data = d.data();
       const rawType = String(data.type ?? 'course');
       const type: ContentCatalogType =
-        rawType === 'course' || rawType === 'qb' || rawType === 'book' || rawType === 'article'
+        rawType === 'course' ||
+        rawType === 'qb' ||
+        rawType === 'book' ||
+        rawType === 'article' ||
+        rawType === 'poster'
           ? rawType
           : 'course';
       const sourceUrl = String(data.sourceUrl ?? '');
@@ -506,22 +511,64 @@ export async function fetchContentCatalog(): Promise<ContentCatalogItem[]> {
           : sourceUrl && !sourceUrl.includes('/drive/folders/')
             ? (extractDriveFileId(sourceUrl) ?? undefined)
             : undefined;
+      const isPoster = type === 'poster';
+      const isActive =
+        typeof data.isActive === 'boolean' ? data.isActive : Boolean(data.isPublished);
+      const parsedJson =
+        typeof data.parsedJson === 'string' && data.parsedJson.trim()
+          ? data.parsedJson
+          : undefined;
+      let posterCount: number | undefined =
+        typeof data.posterCount === 'number' && Number.isFinite(data.posterCount)
+          ? data.posterCount
+          : undefined;
+      if (isPoster && posterCount === undefined && parsedJson) {
+        try {
+          const arr = JSON.parse(parsedJson);
+          if (Array.isArray(arr)) posterCount = arr.length;
+        } catch {
+          posterCount = 0;
+        }
+      }
+      const groupName =
+        typeof data.groupName === 'string' && data.groupName.trim()
+          ? data.groupName.trim()
+          : undefined;
       return {
         id: String(data.id ?? d.id),
         type,
         title: String(data.title ?? ''),
-        subtitle: String(data.subtitle ?? ''),
-        category: String(data.category ?? ''),
+        subtitle: String(data.subtitle ?? (isPoster ? data.fileName ?? '' : '')),
+        category: String(data.category ?? groupName ?? ''),
         sourceUrl,
-        isPublished: Boolean(data.isPublished),
+        isPublished: isPoster ? isActive : Boolean(data.isPublished),
+        ...(isPoster || typeof data.isActive === 'boolean' ? { isActive } : {}),
         isDeleted: Boolean(data.isDeleted),
         driveFileId: inferredDriveId,
-        fileName: typeof data.fileName === 'string' && data.fileName.trim() ? data.fileName.trim() : undefined,
-        sheetName: typeof data.sheetName === 'string' && data.sheetName.trim() ? data.sheetName.trim() : undefined,
+        fileName:
+          typeof data.fileName === 'string' && data.fileName.trim()
+            ? data.fileName.trim()
+            : undefined,
+        sheetName:
+          typeof data.sheetName === 'string' && data.sheetName.trim()
+            ? data.sheetName.trim()
+            : undefined,
         courseKey:
           typeof data.courseKey === 'string' && data.courseKey.trim()
             ? data.courseKey.trim()
             : normalizeCourseKey(String(data.title ?? d.id)),
+        ...(groupName ? { groupName } : {}),
+        ...(typeof data.contentHash === 'string' && data.contentHash.trim()
+          ? { contentHash: data.contentHash.trim() }
+          : {}),
+        ...(typeof data.driveModifiedTime === 'string' && data.driveModifiedTime.trim()
+          ? { driveModifiedTime: data.driveModifiedTime.trim() }
+          : {}),
+        ...(typeof data.revision === 'number' && Number.isFinite(data.revision)
+          ? { revision: data.revision }
+          : {}),
+        ...(parsedJson ? { parsedJson } : {}),
+        ...(posterCount !== undefined ? { posterCount } : {}),
         splitBySheet: Boolean(data.splitBySheet),
         sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : 0,
         linkedBookIds: Array.isArray(data.linkedBookIds)
@@ -543,6 +590,153 @@ export async function fetchContentCatalog(): Promise<ContentCatalogItem[]> {
     return items.sort((a, b) => a.sortOrder - b.sortOrder || a.title.localeCompare(b.title));
   } catch (error) {
     throw formatFirestoreError(error, OperationType.LIST, path, getCurrentUser());
+  }
+}
+
+export interface UpsertPosterCatalogInput {
+  docId?: string;
+  title: string;
+  groupName: string;
+  fileName: string;
+  driveFileId?: string;
+  sourceUrl: string;
+  isActive: boolean;
+  contentHash: string;
+  driveModifiedTime?: string;
+  existingRevision?: number;
+  posters: PosterEntry[];
+  sortOrder?: number;
+}
+
+const MAX_POSTER_PARSED_JSON_BYTES = 850_000;
+
+export async function upsertPosterCatalogItem(
+  input: UpsertPosterCatalogInput,
+  adminActor: string,
+  adminUid: string,
+  options?: { bumpVersion?: boolean }
+): Promise<{
+  item: ContentCatalogItem;
+  nextVersion: number | null;
+  parsedJsonOmitted: boolean;
+}> {
+  const firestore = requireDb();
+  const baseSlug = (input.driveFileId || input.fileName || input.title)
+    .replace(/\.(xlsx|xls|csv|tsv|docx)$/i, '')
+    .trim();
+  const docId = input.docId
+    ? sanitizeDocId(input.docId)
+    : sanitizeDocId(`poster_${baseSlug || Date.now().toString(36)}`);
+  if (!docId) {
+    throw new Error('Poster document ID is required.');
+  }
+
+  const cleanSourceUrl = input.sourceUrl.trim();
+  const driveFileId =
+    input.driveFileId?.trim() ||
+    (cleanSourceUrl && !cleanSourceUrl.includes('/drive/folders/')
+      ? extractDriveFileId(cleanSourceUrl) ?? ''
+      : '');
+  const nowMs = Date.now();
+  const nextRevision =
+    typeof input.existingRevision === 'number' && Number.isFinite(input.existingRevision)
+      ? input.existingRevision + 1
+      : 1;
+
+  const serialized = JSON.stringify(input.posters);
+  const byteSize = new TextEncoder().encode(serialized).length;
+  const parsedJsonOmitted = byteSize > MAX_POSTER_PARSED_JSON_BYTES;
+  const parsedJsonToStore = parsedJsonOmitted ? '' : serialized;
+
+  const fields: Record<string, unknown> = {
+    id: docId,
+    type: 'poster',
+    title: input.title.trim(),
+    groupName: input.groupName.trim(),
+    category: input.groupName.trim(),
+    subtitle: input.fileName.trim(),
+    fileName: input.fileName.trim(),
+    driveFileId: driveFileId || '',
+    sourceUrl: cleanSourceUrl,
+    isActive: Boolean(input.isActive),
+    isPublished: Boolean(input.isActive),
+    isDeleted: false,
+    contentHash: input.contentHash.trim(),
+    driveModifiedTime: input.driveModifiedTime?.trim() || '',
+    revision: nextRevision,
+    updatedAt: nowMs,
+    posterCount: input.posters.length,
+    sortOrder: Number.isFinite(input.sortOrder) ? Number(input.sortOrder) : 0,
+    updatedBy: adminActor,
+    ...(parsedJsonToStore ? { parsedJson: parsedJsonToStore } : {}),
+  };
+
+  const path = `contentCatalog/${docId}`;
+  try {
+    await runResilientWrite(
+      'Saving poster collection',
+      () => setDoc(doc(firestore, 'contentCatalog', docId), fields, { merge: true }),
+      [{ docPath: path, fields, merge: true }]
+    );
+
+    const nextVersion =
+      options?.bumpVersion === false ? null : await bumpCatalogVersion(adminUid);
+
+    const savedItem: ContentCatalogItem = {
+      id: docId,
+      type: 'poster',
+      title: input.title.trim(),
+      subtitle: input.fileName.trim(),
+      category: input.groupName.trim(),
+      groupName: input.groupName.trim(),
+      sourceUrl: cleanSourceUrl,
+      isPublished: Boolean(input.isActive),
+      isActive: Boolean(input.isActive),
+      isDeleted: false,
+      driveFileId: driveFileId || undefined,
+      fileName: input.fileName.trim(),
+      contentHash: input.contentHash.trim(),
+      driveModifiedTime: input.driveModifiedTime?.trim() || undefined,
+      revision: nextRevision,
+      posterCount: input.posters.length,
+      parsedJson: parsedJsonToStore || undefined,
+      sortOrder: Number.isFinite(input.sortOrder) ? Number(input.sortOrder) : 0,
+      updatedBy: adminActor,
+      updatedAt: nowMs,
+    };
+
+    return { item: savedItem, nextVersion, parsedJsonOmitted };
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());
+  }
+}
+
+export async function togglePosterActive(
+  itemId: string,
+  isActive: boolean,
+  adminActor: string,
+  adminUid: string
+): Promise<{ nextVersion: number | null; updatedAt: number }> {
+  const firestore = requireDb();
+  const docId = sanitizeDocId(itemId);
+  const path = `contentCatalog/${docId}`;
+  const nowMs = Date.now();
+  const fields = {
+    isActive,
+    isPublished: isActive,
+    updatedAt: nowMs,
+    updatedBy: adminActor,
+  };
+  try {
+    await runResilientWrite(
+      'Updating poster status',
+      () => updateDoc(doc(firestore, 'contentCatalog', docId), fields),
+      [{ docPath: path, fields, merge: true }]
+    );
+    const nextVersion = await bumpCatalogVersion(adminUid);
+    return { nextVersion, updatedAt: nowMs };
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());
   }
 }
 
@@ -2931,7 +3125,14 @@ export async function deleteCourseLeaderboardEntry(
  * ============================================================ */
 function normalizeExtraSources(raw: unknown): ExtraSourceItem[] {
   if (!Array.isArray(raw)) return [];
-  const validCategories = new Set<ExtraSourceCategory>(['course', 'qb', 'book', 'article', 'exam']);
+  const validCategories = new Set<ExtraSourceCategory>([
+    'course',
+    'qb',
+    'book',
+    'article',
+    'exam',
+    'poster',
+  ]);
   return raw
     .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
     .map((entry, idx) => {
@@ -2974,6 +3175,8 @@ export function readCachedContentSources(): ContentSourcesConfig | null {
       articlesSourceUrl:
         typeof parsed.articlesSourceUrl === 'string' ? parsed.articlesSourceUrl : '',
       examsSourceUrl: typeof parsed.examsSourceUrl === 'string' ? parsed.examsSourceUrl : '',
+      postersDriveUrl:
+        typeof parsed.postersDriveUrl === 'string' ? parsed.postersDriveUrl : '',
       extraSources: normalizeExtraSources(parsed.extraSources),
       catalogVersion: typeof parsed.catalogVersion === 'number' ? parsed.catalogVersion : 1,
       existsInFirestore: Boolean(parsed.existsInFirestore),
@@ -2993,6 +3196,7 @@ export function writeCachedContentSources(sources: ContentSourcesConfig): void {
       apkUploadDriveUrl: sources.apkUploadDriveUrl,
       articlesSourceUrl: sources.articlesSourceUrl,
       examsSourceUrl: sources.examsSourceUrl,
+      postersDriveUrl: sources.postersDriveUrl,
       extraSources: sources.extraSources,
       catalogVersion: sources.catalogVersion,
       existsInFirestore: Boolean(sources.existsInFirestore),
@@ -3013,6 +3217,7 @@ export function getCategorySourceUrls(
     book: sources.booksDriveUrl,
     article: sources.articlesSourceUrl,
     exam: sources.examsSourceUrl,
+    poster: sources.postersDriveUrl,
   };
   const urls: string[] = [];
   const pushUnique = (raw?: string) => {
@@ -3060,6 +3265,12 @@ export async function fetchContentSources(): Promise<ContentSourcesConfig> {
             ? data.articlesDriveUrl
             : '',
       examsSourceUrl: typeof data.examsSourceUrl === 'string' ? data.examsSourceUrl : '',
+      postersDriveUrl:
+        typeof data.postersDriveUrl === 'string'
+          ? data.postersDriveUrl
+          : typeof data.postersSourceUrl === 'string'
+            ? data.postersSourceUrl
+            : '',
       extraSources: normalizeExtraSources(data.extraSources),
       catalogVersion: typeof data.catalogVersion === 'number' ? data.catalogVersion : 1,
       existsInFirestore: true,
@@ -3095,6 +3306,7 @@ export async function saveContentSources(
       apkUploadDriveUrl: sources.apkUploadDriveUrl.trim(),
       articlesSourceUrl: sources.articlesSourceUrl.trim(),
       examsSourceUrl: sources.examsSourceUrl.trim(),
+      postersDriveUrl: sources.postersDriveUrl.trim(),
       extraSources: cleanExtras,
       updatedBy: adminUid,
     };
@@ -3178,6 +3390,10 @@ export async function initializeDefaultSources(
       examsSourceUrl: pickPreservedOrDefault(
         existingData?.examsSourceUrl,
         DEFAULT_CONTENT_SOURCES.examsSourceUrl
+      ),
+      postersDriveUrl: pickPreservedOrDefault(
+        existingData?.postersDriveUrl,
+        DEFAULT_CONTENT_SOURCES.postersDriveUrl
       ),
       extraSources: existingExtras,
       updatedBy: adminUid,

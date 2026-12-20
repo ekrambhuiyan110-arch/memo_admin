@@ -127,6 +127,14 @@ const CONFIG_BY_TYPE: Record<ContentCatalogType, DriveCatalogConfig> = {
     supportsDriveScan: true,
     suggestedCategories: ['Editorial', 'Vocabulary', 'Grammar', 'BCS', 'IELTS'],
   },
+  poster: {
+    heading: 'Posters',
+    singular: 'Poster',
+    addLabel: '+ Add Poster',
+    emptyDescription: 'No posters found.',
+    supportsDriveScan: true,
+    suggestedCategories: ['আন্তর্জাতিক', 'বাংলাদেশ', 'অর্থনীতি', 'বিজ্ঞান', 'সম্পাদকীয়'],
+  },
 };
 
 interface DriveCatalogViewProps {
@@ -166,6 +174,7 @@ export function DriveCatalogView({
     book: 'books_catalog',
     qb: 'qb_catalog',
     article: 'articles_catalog',
+    poster: 'posters_catalog',
   };
   const sectionTheme = SECTION_THEME[sectionMap[type]];
   const HeaderIcon =
@@ -1081,7 +1090,7 @@ export function DriveCatalogView({
               >
                 <Download className="h-3.5 w-3.5" />
               </button>
-              {onOpenTemplatesGuide && (
+              {onOpenTemplatesGuide && (type === 'course' || type === 'qb' || type === 'book') && (
                 <button
                   type="button"
                   onClick={() => onOpenTemplatesGuide(type)}
