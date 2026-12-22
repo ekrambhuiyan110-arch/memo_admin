@@ -47,7 +47,6 @@ type PrimarySourceFieldKey =
   | 'coursesDriveUrl'
   | 'questionBankDriveUrl'
   | 'booksDriveUrl'
-  | 'postersDriveUrl'
   | 'apkUploadDriveUrl'
   | 'articlesSourceUrl'
   | 'examsSourceUrl';
@@ -77,11 +76,6 @@ const SOURCE_ROWS: {
     defaultUrl: DEFAULT_CONTENT_SOURCES.booksDriveUrl,
   },
   {
-    key: 'postersDriveUrl',
-    title: 'Posters Folder',
-    placeholder: 'https://drive.google.com/drive/folders/... (.xlsx, Sheets, .csv, .docx)',
-  },
-  {
     key: 'apkUploadDriveUrl',
     title: 'APK Upload Folder',
     placeholder: 'https://drive.google.com/drive/folders/...',
@@ -103,7 +97,6 @@ const EXTRA_CATEGORY_OPTIONS: { value: ExtraSourceCategory; label: string }[] = 
   { value: 'course', label: 'Course' },
   { value: 'qb', label: 'Question Bank' },
   { value: 'book', label: 'Book' },
-  { value: 'poster', label: 'Poster' },
   { value: 'article', label: 'Article' },
   { value: 'exam', label: 'Exam' },
 ];

@@ -12,7 +12,6 @@ import {
   CreditCard,
   HelpCircle,
   LayoutDashboard,
-  LayoutPanelTop,
   Lock,
   LogOut,
   Moon,
@@ -54,7 +53,7 @@ interface PackageStorefrontViewProps {
 }
 
 type StorefrontTab = 'catalog' | 'enrollments';
-type CategoryFilter = 'all' | 'course' | 'qb' | 'poster' | 'exam';
+type CategoryFilter = 'all' | 'course' | 'qb' | 'exam';
 
 function formatPriceDisplay(raw: string): string {
   const trimmed = raw.trim();
@@ -103,14 +102,11 @@ function summarizePackageBundle(pkg: PackageItem): string {
   const parts: string[] = [];
   const courseCount = pkg.includedCourseIds.length;
   const qbCount = pkg.includedQbIds.length;
-  const posterCount = pkg.includedPosterIds?.length ?? 0;
   const examTotal = getAccurateExamCount(pkg);
   if (courseCount > 0) parts.push(`${courseCount} Course${courseCount === 1 ? '' : 's'}`);
   else if (pkg.includeCourses) parts.push('Courses');
   if (qbCount > 0) parts.push(`${qbCount} QB`);
   else if (pkg.includeQb) parts.push('Question Bank');
-  if (posterCount > 0) parts.push(`${posterCount} Poster${posterCount === 1 ? '' : 's'}`);
-  else if (pkg.includePosters) parts.push('Posters');
   if (examTotal > 0) parts.push(`${examTotal} Exam${examTotal === 1 ? '' : 's'}`);
   else if (pkg.includeExams) parts.push('Exams');
   if (pkg.includeBooks) parts.push('eBooks');
@@ -121,7 +117,6 @@ function summarizePackageBundle(pkg: PackageItem): string {
 function groupBundleItems(items: PackageBundleItem[]) {
   const courses: PackageBundleItem[] = [];
   const qbs: PackageBundleItem[] = [];
-  const posters: PackageBundleItem[] = [];
   const examCourses: PackageBundleItem[] = [];
   const standaloneExams: PackageBundleItem[] = [];
   const examCourseIds = new Set<string>();
@@ -136,7 +131,6 @@ function groupBundleItems(items: PackageBundleItem[]) {
   items.forEach((item) => {
     if (item.type === 'course') courses.push(item);
     else if (item.type === 'qb') qbs.push(item);
-    else if (item.type === 'poster') posters.push(item);
     else if (item.type === 'exam') {
       if (!item.parentCourseId || !examCourseIds.has(item.parentCourseId)) {
         standaloneExams.push(item);
@@ -145,7 +139,7 @@ function groupBundleItems(items: PackageBundleItem[]) {
   });
 
   const exams = [...examCourses, ...standaloneExams];
-  return { courses, qbs, posters, examCourses, standaloneExams, exams };
+  return { courses, qbs, examCourses, standaloneExams, exams };
 }
 
 export function PackageStorefrontView({
@@ -327,13 +321,6 @@ export function PackageStorefrontView({
         return false;
       }
       if (categoryFilter === 'qb' && !pkg.includeQb && pkg.includedQbIds.length === 0) {
-        return false;
-      }
-      if (
-        categoryFilter === 'poster' &&
-        !pkg.includePosters &&
-        (pkg.includedPosterIds?.length ?? 0) === 0
-      ) {
         return false;
       }
       if (
@@ -791,12 +778,6 @@ export function PackageStorefrontView({
                               <span className="truncate">{item.title}</span>
                             </div>
                           ))}
-                          {grouped.posters.map((item) => (
-                            <div key={`p_${item.id}`} className="flex items-center gap-2">
-                              <LayoutPanelTop className="h-3.5 w-3.5 shrink-0 text-fuchsia-500" />
-                              <span className="truncate">{item.title}</span>
-                            </div>
-                          ))}
                           {grouped.exams.map((item) => (
                             <div key={`e_${item.id}`} className="flex items-center gap-2">
                               <CalendarClock className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
@@ -810,11 +791,8 @@ export function PackageStorefrontView({
                           ))}
                           {rec.bundleItems.length === 0 && (
                             <p className="text-[11px] text-slate-500">
-                              {rec.includedCourseIds.length} Courses · {rec.includedQbIds.length} QB
-                              {(rec.includedPosterIds?.length ?? 0) > 0
-                                ? ` · ${rec.includedPosterIds.length} Posters`
-                                : ''}{' '}
-                              · {rec.includedExamCourseIds.length + rec.includedExamIds.length} Exams
+                              {rec.includedCourseIds.length} Courses · {rec.includedQbIds.length} QB ·{' '}
+                              {rec.includedExamCourseIds.length + rec.includedExamIds.length} Exams
                             </p>
                           )}
                         </div>
@@ -971,23 +949,6 @@ export function PackageStorefrontView({
                                 </div>
                               )}
 
-                              {grouped.posters.length > 0 && (
-                                <div>
-                                  <p className="flex items-center gap-1.5 text-[11px] font-semibold text-fuchsia-600 dark:text-fuchsia-400">
-                                    <LayoutPanelTop className="h-3.5 w-3.5" />
-                                    Posters ({grouped.posters.length})
-                                  </p>
-                                  <ul className="mt-1.5 space-y-1 text-slate-700 dark:text-slate-300">
-                                    {grouped.posters.map((item) => (
-                                      <li key={item.id} className="flex items-center gap-2">
-                                        <Check className="h-3 w-3 shrink-0 text-emerald-500" />
-                                        <span className="truncate">{item.title}</span>
-                                      </li>
-                                    ))}
-                                  </ul>
-                                </div>
-                              )}
-
                               {grouped.exams.length > 0 && (
                                 <div>
                                   <p className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
@@ -1076,10 +1037,9 @@ export function PackageStorefrontView({
                   (() => {
                     const totalCourseCount = selectedPackage.includedCourseIds.length;
                     const totalQbCount = selectedPackage.includedQbIds.length;
-                    const totalPosterCount = selectedPackage.includedPosterIds?.length ?? 0;
                     const totalExamCount = getAccurateExamCount(selectedPackage);
                     const totalBundleCount =
-                      totalCourseCount + totalQbCount + totalPosterCount + totalExamCount;
+                      totalCourseCount + totalQbCount + totalExamCount;
                     const isFreePkg = isFreePackagePrice(selectedPackage.priceText);
 
                     return (
@@ -1093,7 +1053,7 @@ export function PackageStorefrontView({
                               Enrollment Confirmed & Unlocked!
                             </h2>
                             <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-                              এই প্যাকেজের সব কোর্স/কুইজ/পোস্টার/এক্সাম আপনার Gmail ({user?.email}) এর সাথে যুক্ত হয়েছে। Memorizer অ্যাপ ওপেন করে সিঙ্ক করলেই কন্টেন্ট আনলক পাবেন।
+                              এই প্যাকেজের সব কোর্স/কুইজ/এক্সাম আপনার Gmail ({user?.email}) এর সাথে যুক্ত হয়েছে। Memorizer অ্যাপ ওপেন করে সিঙ্ক করলেই কন্টেন্ট আনলক পাবেন।
                             </p>
 
                             {isFreePkg && (
@@ -1102,17 +1062,13 @@ export function PackageStorefrontView({
                                   Synced Bundle Access:{' '}
                                   <span className="font-semibold tabular-nums">
                                     {totalCourseCount} Course{totalCourseCount === 1 ? '' : 's'} ·{' '}
-                                    {totalQbCount} QB
-                                    {totalPosterCount > 0
-                                      ? ` · ${totalPosterCount} Poster${totalPosterCount === 1 ? '' : 's'}`
-                                      : ''}{' '}
-                                    · {totalExamCount} Exam
+                                    {totalQbCount} QB · {totalExamCount} Exam
                                     {totalExamCount === 1 ? '' : 's'}
                                   </span>
                                 </div>
                               ) : (
                                 <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
-                                  এই Free প্যাকেজে অ্যাডমিন প্যানেল থেকে এখনো কোনো Course, QB, Poster বা Exam লিংক করা হয়নি। অ্যাডমিন প্যানেলে গিয়ে প্যাকেজটিতে কন্টেন্ট সিলেক্ট করে সেভ করুন এবং তারপর নিচের &ldquo;Re-sync Bundle Access to App&rdquo; বাটনে ক্লিক করুন।
+                                  এই Free প্যাকেজে অ্যাডমিন প্যানেল থেকে এখনো কোনো Course, QB বা Exam লিংক করা হয়নি। অ্যাডমিন প্যানেলে গিয়ে প্যাকেজটিতে কন্টেন্ট সিলেক্ট করে সেভ করুন এবং তারপর নিচের &ldquo;Re-sync Bundle Access to App&rdquo; বাটনে ক্লিক করুন।
                                 </div>
                               )
                             )}
@@ -1611,15 +1567,6 @@ export function PackageStorefrontView({
                       chipIdle: 'bg-violet-50 text-violet-600 dark:bg-violet-950/60 dark:text-violet-400',
                     },
                     {
-                      id: 'poster',
-                      label: 'Posters',
-                      icon: LayoutPanelTop,
-                      activeCls: 'bg-fuchsia-600 text-white shadow-sm shadow-fuchsia-600/20 border-fuchsia-600',
-                      idleCls:
-                        'border-slate-200/85 bg-slate-50/80 text-slate-700 hover:border-fuchsia-200 hover:bg-fuchsia-50/70 hover:text-fuchsia-700 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-300',
-                      chipIdle: 'bg-fuchsia-50 text-fuchsia-600 dark:bg-fuchsia-950/60 dark:text-fuchsia-400',
-                    },
-                    {
                       id: 'exam',
                       label: 'Exams',
                       icon: CalendarClock,
@@ -1780,7 +1727,6 @@ export function PackageStorefrontView({
                               const topItems = [
                                 ...groupedCard.courses,
                                 ...groupedCard.qbs,
-                                ...groupedCard.posters,
                                 ...groupedCard.exams,
                               ];
                               return (
@@ -1794,8 +1740,6 @@ export function PackageStorefrontView({
                                         <BookOpen className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
                                       ) : item.type === 'qb' ? (
                                         <HelpCircle className="h-3.5 w-3.5 shrink-0 text-violet-500" />
-                                      ) : item.type === 'poster' ? (
-                                        <LayoutPanelTop className="h-3.5 w-3.5 shrink-0 text-fuchsia-500" />
                                       ) : (
                                         <CalendarClock className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
                                       )}

@@ -62,47 +62,8 @@ export interface UserBookProgress {
   updatedAt?: FirestoreDateValue;
 }
 
-export type ContentCatalogType = 'course' | 'qb' | 'book' | 'article' | 'poster';
-
-export interface PosterFact {
-  value: string;
-  label: string;
-}
-
-export interface PosterSection {
-  heading: string;
-  text: string;
-}
-
-export interface PosterTableRow {
-  key: string;
-  value: string;
-}
-
-export interface PosterEntry {
-  id: string;
-  collection: string;
-  title: string;
-  source: string;
-  group: string;
-  mainIdea: string;
-  facts: PosterFact[];
-  sections: PosterSection[];
-  tableRows: PosterTableRow[];
-  examPoints: string[];
-  opinion: string;
-}
-
-export type PosterValidationWarningKind = 'missing_id' | 'duplicate_id' | 'parse_warning';
-
-export interface PosterValidationWarning {
-  kind: PosterValidationWarningKind;
-  sheetName: string;
-  rowNumber?: number;
-  posterId?: string;
-  fileName?: string;
-  message: string;
-}
+export type ContentCatalogType = 'course' | 'qb' | 'book' | 'article';
+export type BookKind = 'ebook' | 'summary';
 
 export interface ContentCatalogItem {
   id: string;
@@ -118,12 +79,7 @@ export interface ContentCatalogItem {
   fileName?: string;
   sheetName?: string;
   courseKey?: string;
-  groupName?: string;
-  contentHash?: string;
-  driveModifiedTime?: string;
-  revision?: number;
-  parsedJson?: string;
-  posterCount?: number;
+  bookKind?: BookKind;
   splitBySheet?: boolean;
   sortOrder: number;
   linkedBookIds?: string[];
@@ -348,7 +304,7 @@ export interface CourseLeaderboardEntry {
   updatedAt?: FirestoreDateValue;
 }
 
-export type ExtraSourceCategory = 'course' | 'qb' | 'book' | 'article' | 'exam' | 'poster';
+export type ExtraSourceCategory = 'course' | 'qb' | 'book' | 'article' | 'exam';
 
 export interface ExtraSourceItem {
   id: string;
@@ -365,7 +321,6 @@ export interface ContentSourcesConfig {
   apkUploadDriveUrl: string;
   articlesSourceUrl: string;
   examsSourceUrl: string;
-  postersDriveUrl: string;
   extraSources: ExtraSourceItem[];
   catalogVersion: number;
   existsInFirestore?: boolean;
@@ -380,10 +335,31 @@ export const DEFAULT_CONTENT_SOURCES: ContentSourcesConfig = {
   apkUploadDriveUrl: 'https://drive.google.com/drive/folders/1XqaL7V1Mtnq3XD77nGXuiXRYb9BXza6P',
   articlesSourceUrl: '',
   examsSourceUrl: '',
-  postersDriveUrl: '',
   extraSources: [],
   catalogVersion: 1,
   existsInFirestore: false,
+};
+
+export interface HeadingColors {
+  h1: string;
+  h2: string;
+  h3: string;
+}
+
+export const DEFAULT_HEADING_COLORS: HeadingColors = {
+  h1: '#1A4E8A',
+  h2: '#1B6B45',
+  h3: '#8A2D3B',
+};
+
+export interface ReaderSettings {
+  headingColors: HeadingColors;
+  updatedBy?: string;
+  updatedAt?: FirestoreDateValue;
+}
+
+export const DEFAULT_READER_SETTINGS: ReaderSettings = {
+  headingColors: { ...DEFAULT_HEADING_COLORS },
 };
 
 export interface GlobalAppConfig {
@@ -419,7 +395,6 @@ export type PackageTargetRoute =
   | 'courses'
   | 'question_bank'
   | 'exam'
-  | 'posters'
   | 'books'
   | 'article_reader'
   | 'confusion_set';
@@ -428,7 +403,6 @@ export const PACKAGE_FEATURE_OPTIONS = [
   { key: 'includeCourses', label: 'Courses' },
   { key: 'includeQb', label: 'Question Bank' },
   { key: 'includeExams', label: 'Exams' },
-  { key: 'includePosters', label: 'Posters' },
   { key: 'includeBooks', label: 'eBooks' },
   { key: 'includeArticles', label: 'Articles' },
 ] as const;
@@ -437,7 +411,6 @@ export const PACKAGE_ROUTE_OPTIONS: { value: PackageTargetRoute; label: string }
   { value: 'courses', label: 'Courses (courses)' },
   { value: 'question_bank', label: 'Question Bank (question_bank)' },
   { value: 'exam', label: 'Exams (exam)' },
-  { value: 'posters', label: 'Posters (posters)' },
   { value: 'books', label: 'eBooks (books)' },
   { value: 'article_reader', label: 'Article Reader (article_reader)' },
   { value: 'confusion_set', label: 'Confusion Set (confusion_set)' },
@@ -445,7 +418,7 @@ export const PACKAGE_ROUTE_OPTIONS: { value: PackageTargetRoute; label: string }
 
 export interface PackageBundleItem {
   id: string;
-  type: 'course' | 'qb' | 'poster' | 'exam_course' | 'exam';
+  type: 'course' | 'qb' | 'exam_course' | 'exam';
   title: string;
   subtitle?: string;
   courseKey?: string;
@@ -464,12 +437,10 @@ export interface PackageItem {
   includeCourses: boolean;
   includeQb: boolean;
   includeExams: boolean;
-  includePosters: boolean;
   includeBooks: boolean;
   includeArticles: boolean;
   includedCourseIds: string[];
   includedQbIds: string[];
-  includedPosterIds: string[];
   includedExamCourseIds: string[];
   includedExamIds: string[];
   bundleItems: PackageBundleItem[];
@@ -547,7 +518,6 @@ export interface PackageEnrollmentRecord {
   note?: string;
   includedCourseIds: string[];
   includedQbIds: string[];
-  includedPosterIds: string[];
   includedExamCourseIds: string[];
   includedExamIds: string[];
   bundleItems: PackageBundleItem[];
@@ -556,8 +526,6 @@ export interface PackageEnrollmentRecord {
   unlockedCourseDriveFileIds?: string[];
   unlockedQbIds?: string[];
   unlockedQbDriveFileIds?: string[];
-  unlockedPosterIds?: string[];
-  unlockedPosterDriveFileIds?: string[];
   unlockedExamCourseIds?: string[];
   unlockedExamIds?: string[];
   status: PackageEnrollmentStatus;
@@ -575,7 +543,6 @@ export type AdminSection =
   | 'course_themes'
   | 'users'
   | 'books_catalog'
-  | 'posters_catalog'
   | 'qb_catalog'
   | 'articles_catalog'
   | 'packages'

@@ -22,7 +22,6 @@ import {
   HelpCircle,
   Image as ImageIcon,
   Layers,
-  LayoutPanelTop,
   Link2,
   Package,
   Pencil,
@@ -125,7 +124,7 @@ interface PackagesViewProps {
 
 type StatusFilter = 'all' | 'active' | 'hidden';
 type ModeFilter = 'all' | PackageBannerMode;
-type ComboPickerTab = 'course' | 'qb' | 'poster' | 'exam';
+type ComboPickerTab = 'course' | 'qb' | 'exam';
 
 const ANDROID_SYNC_KOTLIN_SNIPPET = `// 1) Read Package Entitlements on Login / Home Resume / Sync Button
 // Reads BOTH users/{uid}/sync/packageEntitlements AND emailEntitlements/{emailLower}
@@ -157,8 +156,6 @@ suspend fun syncPackageEntitlements(uid: String, email: String?, db: FirebaseFir
     val unlockedDriveIds = collectSet("unlockedCourseDriveFileIds")
     val unlockedQbIds = collectSet("unlockedQbIds")
     val unlockedQbDriveIds = collectSet("unlockedQbDriveFileIds")
-    val unlockedPosterIds = collectSet("unlockedPosterIds")
-    val unlockedPosterDriveIds = collectSet("unlockedPosterDriveFileIds")
     val unlockedExamCourseIds = collectSet("unlockedExamCourseIds")
     val unlockedExamIds = collectSet("unlockedExamIds")
 
@@ -179,7 +176,6 @@ suspend fun syncPackageEntitlements(uid: String, email: String?, db: FirebaseFir
     // isCourseUnlocked = course.id in unlockedCourseIds || course.id in directCourseIds ||
     //                    course.driveFileId in unlockedDriveIds || course.courseKey.lowercase() in unlockedCourseKeys
     // isQbUnlocked     = qb.id in unlockedQbIds || qb.driveFileId in unlockedQbDriveIds
-    // isPosterUnlocked = poster.id in unlockedPosterIds || poster.driveFileId in unlockedPosterDriveIds
     // isExamUnlocked   = exam.courseId in allUnlockedExamCourseIds ||
     //                    exam.courseIds.any { it in allUnlockedExamCourseIds } ||
     //                    exam.id in unlockedExamIds
@@ -211,7 +207,6 @@ suspend fun activateFreePackageInApp(pkg: PackageDto, uid: String, email: String
         "activePackageIds" to FieldValue.arrayUnion(pkg.id),
         "unlockedCourseIds" to FieldValue.arrayUnion(*pkg.includedCourseIds.toTypedArray()),
         "unlockedQbIds" to FieldValue.arrayUnion(*pkg.includedQbIds.toTypedArray()),
-        "unlockedPosterIds" to FieldValue.arrayUnion(*pkg.includedPosterIds.toTypedArray()),
         "unlockedExamCourseIds" to FieldValue.arrayUnion(*pkg.includedExamCourseIds.toTypedArray()),
         "unlockedExamIds" to FieldValue.arrayUnion(*pkg.includedExamIds.toTypedArray()),
         "updatedAt" to now
@@ -294,12 +289,10 @@ function buildEmptyPackageForm(nextOrder: number): Omit<PackageItem, 'updatedAt'
     includeCourses: false,
     includeQb: false,
     includeExams: false,
-    includePosters: false,
     includeBooks: false,
     includeArticles: false,
     includedCourseIds: [],
     includedQbIds: [],
-    includedPosterIds: [],
     includedExamCourseIds: [],
     includedExamIds: [],
     bundleItems: [],
@@ -484,10 +477,6 @@ export function PackagesView({
     () => contentCatalog.filter((c) => c.type === 'qb' && !c.isDeleted),
     [contentCatalog]
   );
-  const availablePosters = useMemo(
-    () => contentCatalog.filter((c) => c.type === 'poster' && !c.isDeleted),
-    [contentCatalog]
-  );
   const examsByCourseId = useMemo(() => {
     const map = new Map<string, ExamControlItem[]>();
     examControls.forEach((ex) => {
@@ -616,7 +605,6 @@ export function PackagesView({
   const rebuildBundleItemsFromIds = (
     nextCourseIds: string[],
     nextQbIds: string[],
-    nextPosterIds: string[],
     nextExamCourseIds: string[],
     nextExamIds: string[],
     fallbackBundleItems: PackageBundleItem[] = form.bundleItems
@@ -624,7 +612,6 @@ export function PackagesView({
     const items: PackageBundleItem[] = [];
     const courseById = new Map(availableCourses.map((c) => [c.id, c]));
     const qbById = new Map(availableQbs.map((q) => [q.id, q]));
-    const posterById = new Map(availablePosters.map((p) => [p.id, p]));
     const examCourseById = new Map(examCourses.map((ec) => [ec.courseId, ec]));
     const examById = new Map(examControls.map((ex) => [ex.examId, ex]));
 
@@ -651,18 +638,6 @@ export function PackagesView({
         subtitle: q?.category || existing?.subtitle,
         courseKey: q?.courseKey || existing?.courseKey,
         driveFileId: q?.driveFileId || existing?.driveFileId,
-      });
-    });
-
-    nextPosterIds.forEach((pid) => {
-      const p = posterById.get(pid);
-      const existing = fallbackBundleItems.find((b) => b.type === 'poster' && b.id === pid);
-      items.push({
-        id: pid,
-        type: 'poster',
-        title: p?.title || existing?.title || pid,
-        subtitle: p?.groupName || p?.category || existing?.subtitle,
-        driveFileId: p?.driveFileId || existing?.driveFileId,
       });
     });
 
@@ -710,14 +685,12 @@ export function PackagesView({
   const applyBundleSelections = (
     nextCourseIds: string[],
     nextQbIds: string[],
-    nextPosterIds: string[],
     nextExamCourseIds: string[],
     nextExamIds: string[]
   ) => {
     const bundleItems = rebuildBundleItemsFromIds(
       nextCourseIds,
       nextQbIds,
-      nextPosterIds,
       nextExamCourseIds,
       nextExamIds
     );
@@ -725,13 +698,11 @@ export function PackagesView({
       ...prev,
       includedCourseIds: nextCourseIds,
       includedQbIds: nextQbIds,
-      includedPosterIds: nextPosterIds,
       includedExamCourseIds: nextExamCourseIds,
       includedExamIds: nextExamIds,
       bundleItems,
       includeCourses: nextCourseIds.length > 0 ? true : prev.includeCourses,
       includeQb: nextQbIds.length > 0 ? true : prev.includeQb,
-      includePosters: nextPosterIds.length > 0 ? true : prev.includePosters,
       includeExams:
         nextExamCourseIds.length > 0 || nextExamIds.length > 0 ? true : prev.includeExams,
     }));
@@ -745,7 +716,6 @@ export function PackagesView({
     applyBundleSelections(
       next,
       form.includedQbIds,
-      form.includedPosterIds,
       form.includedExamCourseIds,
       form.includedExamIds
     );
@@ -758,21 +728,6 @@ export function PackagesView({
       : [...form.includedQbIds, qbId];
     applyBundleSelections(
       form.includedCourseIds,
-      next,
-      form.includedPosterIds,
-      form.includedExamCourseIds,
-      form.includedExamIds
-    );
-  };
-
-  const togglePosterInBundle = (posterId: string) => {
-    const exists = form.includedPosterIds.includes(posterId);
-    const next = exists
-      ? form.includedPosterIds.filter((id) => id !== posterId)
-      : [...form.includedPosterIds, posterId];
-    applyBundleSelections(
-      form.includedCourseIds,
-      form.includedQbIds,
       next,
       form.includedExamCourseIds,
       form.includedExamIds
@@ -795,7 +750,6 @@ export function PackagesView({
       applyBundleSelections(
         form.includedCourseIds,
         form.includedQbIds,
-        form.includedPosterIds,
         nextCourses,
         nextExams
       );
@@ -812,7 +766,6 @@ export function PackagesView({
     applyBundleSelections(
       form.includedCourseIds,
       form.includedQbIds,
-      form.includedPosterIds,
       nextCourses,
       nextExams
     );
@@ -840,7 +793,6 @@ export function PackagesView({
     applyBundleSelections(
       form.includedCourseIds,
       form.includedQbIds,
-      form.includedPosterIds,
       nextExamCourses,
       nextExams
     );
@@ -853,14 +805,6 @@ export function PackagesView({
         'Exam items sync from Exams tab',
         'info',
         'Open Exams section to import new workbooks, or existing courses/exams below are ready.'
-      );
-      return;
-    }
-    if (target === 'poster') {
-      showToast(
-        'Posters sync from Posters tab',
-        'info',
-        'Open Posters section to parse & sync Excel/CSV/Word poster files.'
       );
       return;
     }
@@ -973,7 +917,6 @@ export function PackagesView({
     const hydratedBundleItems = rebuildBundleItemsFromIds(
       pkg.includedCourseIds,
       pkg.includedQbIds,
-      pkg.includedPosterIds ?? [],
       pkg.includedExamCourseIds,
       hydratedExamIds,
       pkg.bundleItems
@@ -989,12 +932,10 @@ export function PackagesView({
       includeQb: pkg.includeQb,
       includeExams:
         pkg.includeExams || pkg.includedExamCourseIds.length > 0 || hydratedExamIds.length > 0,
-      includePosters: pkg.includePosters || (pkg.includedPosterIds?.length ?? 0) > 0,
       includeBooks: pkg.includeBooks,
       includeArticles: pkg.includeArticles,
       includedCourseIds: [...pkg.includedCourseIds],
       includedQbIds: [...pkg.includedQbIds],
-      includedPosterIds: [...(pkg.includedPosterIds ?? [])],
       includedExamCourseIds: [...pkg.includedExamCourseIds],
       includedExamIds: hydratedExamIds,
       bundleItems: hydratedBundleItems,
@@ -1022,7 +963,6 @@ export function PackagesView({
     const hydratedBundleItems = rebuildBundleItemsFromIds(
       pkg.includedCourseIds,
       pkg.includedQbIds,
-      pkg.includedPosterIds ?? [],
       pkg.includedExamCourseIds,
       hydratedExamIds,
       pkg.bundleItems
@@ -1039,7 +979,6 @@ export function PackagesView({
       ...pkg,
       id: nextId,
       title: pkg.title ? `${pkg.title} (Copy)` : '',
-      includedPosterIds: [...(pkg.includedPosterIds ?? [])],
       includedExamIds: hydratedExamIds,
       bundleItems: hydratedBundleItems,
       actionUrl: isFreePackagePrice(pkg.priceText) ? '' : buildWebsiteEnrollUrl(nextId),
@@ -1143,7 +1082,6 @@ export function PackagesView({
       const refreshedBundleItems = rebuildBundleItemsFromIds(
         form.includedCourseIds,
         form.includedQbIds,
-        form.includedPosterIds,
         form.includedExamCourseIds,
         finalIncludedExamIds
       );
@@ -1555,13 +1493,6 @@ export function PackagesView({
       q.title.toLowerCase().includes(comboFilterQuery) ||
       q.category.toLowerCase().includes(comboFilterQuery)
   );
-  const filteredComboPosters = availablePosters.filter(
-    (p) =>
-      !comboFilterQuery ||
-      p.title.toLowerCase().includes(comboFilterQuery) ||
-      (p.groupName || '').toLowerCase().includes(comboFilterQuery) ||
-      p.category.toLowerCase().includes(comboFilterQuery)
-  );
   const filteredComboExamCourses = examCourses.filter((ec) => {
     if (!comboFilterQuery) return true;
     const childExams = examsByCourseId.get(ec.courseId) ?? [];
@@ -1719,7 +1650,6 @@ export function PackagesView({
                   isFreePackagePrice(p.priceText) &&
                   p.includedCourseIds.length +
                     p.includedQbIds.length +
-                    (p.includedPosterIds?.length ?? 0) +
                     p.includedExamCourseIds.length +
                     p.includedExamIds.length ===
                     0
@@ -1880,7 +1810,6 @@ export function PackagesView({
                       const imgPreview = resolvePreviewImageUrl(pkg.imageUrl);
                       const courseCount = pkg.includedCourseIds.length;
                       const qbCount = pkg.includedQbIds.length;
-                      const posterCount = pkg.includedPosterIds?.length ?? 0;
                       const examCount = computeAccurateExamCount(pkg);
                       const enrollUrl = buildWebsiteEnrollUrl(pkg.id);
 
@@ -1962,14 +1891,14 @@ export function PackagesView({
 
                           <td className={EXCEL_TD}>
                             {isFreePackagePrice(pkg.priceText) &&
-                            courseCount + qbCount + posterCount + examCount === 0 ? (
+                            courseCount + qbCount + examCount === 0 ? (
                               <p className="max-w-[290px] truncate text-xs font-medium text-amber-700 dark:text-amber-300">
-                                0 items linked — select Courses/QB/Posters/Exams
+                                0 items linked — select Courses/QB/Exams
                               </p>
                             ) : (
                               <p className="max-w-[290px] truncate text-xs text-zinc-800 dark:text-zinc-200">
-                                {courseCount + qbCount + posterCount + examCount > 0
-                                  ? `${courseCount} Courses · ${qbCount} QB${posterCount > 0 ? ` · ${posterCount} Posters` : ''} · ${examCount} Exams`
+                                {courseCount + qbCount + examCount > 0
+                                  ? `${courseCount} Courses · ${qbCount} QB · ${examCount} Exams`
                                   : pkg.features.join(' · ') || 'No items linked yet'}
                               </p>
                             )}
@@ -2683,11 +2612,8 @@ export function PackagesView({
                               {rec.packageTitle}
                             </p>
                             <p className="text-[10px] text-zinc-500 tabular-nums dark:text-zinc-400">
-                              {rec.includedCourseIds.length}C · {rec.includedQbIds.length}QB
-                              {(rec.includedPosterIds?.length ?? 0) > 0
-                                ? ` · ${rec.includedPosterIds.length}P`
-                                : ''}{' '}
-                              · {rec.includedExamCourseIds.length + rec.includedExamIds.length}E
+                              {rec.includedCourseIds.length}C · {rec.includedQbIds.length}QB ·{' '}
+                              {rec.includedExamCourseIds.length + rec.includedExamIds.length}E
                             </p>
                           </td>
                           <td className={`${EXCEL_TD} text-xs font-semibold text-indigo-700 dark:text-indigo-300`}>
@@ -2812,7 +2738,7 @@ export function PackagesView({
             <ul className="space-y-1.5 text-[11px] text-zinc-700 dark:text-zinc-300">
               <li>
                 • <span className="font-semibold">App Launch / Sync:</span>{' '}
-                users/{'{uid}'}/sync/packageEntitlements থেকে unlockedCourseIds, unlockedCourseKeys, unlockedCourseDriveFileIds, unlockedQbIds, unlockedPosterIds, unlockedPosterDriveFileIds, এবং unlockedExamCourseIds পড়ে কোর্স/পোস্টার আনলক করুন।
+                users/{'{uid}'}/sync/packageEntitlements থেকে unlockedCourseIds, unlockedCourseKeys, unlockedCourseDriveFileIds, unlockedQbIds, এবং unlockedExamCourseIds পড়ে কোর্স আনলক করুন।
               </li>
               <li>
                 • <span className="font-semibold">Free Package Tap:</span> প্যাকেজের priceText &quot;Free&quot; হলে ব্রাউজারে না পাঠিয়ে অ্যাপ থেকেই সরাসরি এনরোলমেন্ট সেভ করুন।
@@ -3022,15 +2948,14 @@ export function PackagesView({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                        Drive Course / QB / Poster / Exam Combination
+                        Drive Course / QB / Exam Combination
                       </p>
                       <p className="text-[10px] text-zinc-500 tabular-nums dark:text-zinc-400">
                         {form.includedCourseIds.length} Courses · {form.includedQbIds.length} QB ·{' '}
-                        {form.includedPosterIds.length} Posters ·{' '}
                         {form.includedExamCourseIds.length} Exam Courses · {form.includedExamIds.length} Exams selected
                       </p>
                     </div>
-                    {comboTab !== 'exam' && comboTab !== 'poster' && (
+                    {comboTab !== 'exam' && (
                       <button
                         type="button"
                         disabled={syncingDriveCombo === comboTab}
@@ -3049,14 +2974,13 @@ export function PackagesView({
                   {isFreePackagePrice(form.priceText) &&
                     form.includedCourseIds.length +
                       form.includedQbIds.length +
-                      form.includedPosterIds.length +
                       form.includedExamCourseIds.length +
                       form.includedExamIds.length ===
                       0 && (
                       <div className="mt-2 flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
                         <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
                         <span>
-                          ফ্রি প্যাকেজে এখনো কোনো Course, QB, Poster বা Exam সিলেক্ট করা হয়নি। নিচের লিস্ট থেকে কমপক্ষে ১টি আইটেম টিক দিয়ে সেভ না করলে অ্যাপে কিছু আনলক হবে না।
+                          ফ্রি প্যাকেজে এখনো কোনো Course, QB বা Exam সিলেক্ট করা হয়নি। নিচের লিস্ট থেকে কমপক্ষে ১টি আইটেম টিক দিয়ে সেভ না করলে অ্যাপে কিছু আনলক হবে না।
                         </span>
                       </div>
                     )}
@@ -3068,7 +2992,6 @@ export function PackagesView({
                         [
                           { id: 'course', label: `Courses (${availableCourses.length})`, icon: BookOpen },
                           { id: 'qb', label: `QB (${availableQbs.length})`, icon: HelpCircle },
-                          { id: 'poster', label: `Posters (${availablePosters.length})`, icon: LayoutPanelTop },
                           { id: 'exam', label: `Exams (${examCourses.length})`, icon: CalendarClock },
                         ] as const
                       ).map((t) => {
@@ -3171,45 +3094,6 @@ export function PackagesView({
                                 </div>
                                 <span className="shrink-0 text-[10px] text-zinc-400">
                                   {qb.category || 'QB'}
-                                </span>
-                              </label>
-                            );
-                          })}
-                        </div>
-                      ))}
-
-                    {comboTab === 'poster' &&
-                      (filteredComboPosters.length === 0 ? (
-                        <p className="py-4 text-center text-[11px] text-zinc-500">
-                          No posters synced yet. Sync new poster files from the Posters tab first.
-                        </p>
-                      ) : (
-                        <div className="space-y-0.5">
-                          <p className="px-1 text-[10px] text-zinc-500 dark:text-zinc-400">
-                            Sync new poster files from the Posters tab so full JSON &amp; hash are saved.
-                          </p>
-                          {filteredComboPosters.map((poster) => {
-                            const checked = form.includedPosterIds.includes(poster.id);
-                            return (
-                              <label
-                                key={poster.id}
-                                className={`flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1.5 text-xs transition-colors ${
-                                  checked
-                                    ? 'bg-fuchsia-50/80 text-fuchsia-950 dark:bg-fuchsia-950/40 dark:text-fuchsia-200'
-                                    : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/60'
-                                }`}
-                              >
-                                <div className="flex min-w-0 items-center gap-2">
-                                  <input
-                                    type="checkbox"
-                                    checked={checked}
-                                    onChange={() => togglePosterInBundle(poster.id)}
-                                    className="h-3.5 w-3.5 rounded border-zinc-300 text-fuchsia-600 focus:ring-fuchsia-500"
-                                  />
-                                  <span className="truncate font-medium">{poster.title}</span>
-                                </div>
-                                <span className="shrink-0 text-[10px] text-zinc-400">
-                                  {poster.groupName || poster.category || 'Poster'}
                                 </span>
                               </label>
                             );
@@ -3822,7 +3706,6 @@ export function PackagesView({
                   </div>
                   <div>
                     Bundle: {form.includedCourseIds.length} Courses · {form.includedQbIds.length} QB ·{' '}
-                    {form.includedPosterIds.length} Posters ·{' '}
                     {form.includedExamCourseIds.length} Exam Courses ({computeAccurateExamCount(form)} Exams)
                   </div>
                 </div>

@@ -10,7 +10,6 @@ import { ExamsHierarchyView } from './components/views/ExamsHierarchyView';
 import { LeaderboardsView } from './components/views/LeaderboardsView';
 import { OverviewView } from './components/views/OverviewView';
 import { PackagesView, type AdminPackagesTab } from './components/views/PackagesView';
-import { PostersCatalogView } from './components/views/PostersCatalogView';
 import { SettingsView } from './components/views/SettingsView';
 import { SourcesView } from './components/views/SourcesView';
 import { TemplatesGuideView, type TemplateGuideTab } from './components/views/TemplatesGuideView';
@@ -28,6 +27,7 @@ import {
   fetchGlobalConfig,
   fetchPackages,
   fetchPaymentConfig,
+  fetchReaderSettings,
   getCategorySourceUrls,
   readCachedContentSources,
   writeCachedContentSources,
@@ -36,6 +36,7 @@ import {
   DEFAULT_CONTENT_SOURCES,
   DEFAULT_GLOBAL_CONFIG,
   DEFAULT_PAYMENT_CONFIG,
+  DEFAULT_READER_SETTINGS,
   type AdminSection,
   type ContentCatalogItem,
   type ContentSourcesConfig,
@@ -45,6 +46,7 @@ import {
   type PackageEnrollmentRecord,
   type PackageItem,
   type PaymentConfig,
+  type ReaderSettings,
   type UserProfile,
 } from './types/memorizer';
 
@@ -101,6 +103,7 @@ function DashboardShell({
     () => readCachedContentSources() ?? DEFAULT_CONTENT_SOURCES
   );
   const [globalConfig, setGlobalConfig] = useState<GlobalAppConfig>(DEFAULT_GLOBAL_CONFIG);
+  const [readerSettings, setReaderSettings] = useState<ReaderSettings>(DEFAULT_READER_SETTINGS);
   const [packages, setPackages] = useState<PackageItem[]>([]);
   const [packageEnrollments, setPackageEnrollments] = useState<PackageEnrollmentRecord[]>([]);
   const [packagesInitialTab, setPackagesInitialTab] = useState<AdminPackagesTab | undefined>(
@@ -139,6 +142,7 @@ function DashboardShell({
         fetchPackages(),
         fetchPaymentConfig(),
         fetchAllPackageEnrollments(),
+        fetchReaderSettings(),
       ]);
 
       const errors: string[] = [];
@@ -172,6 +176,8 @@ function DashboardShell({
 
       if (results[7].status === 'fulfilled') setPaymentConfig(results[7].value);
       if (results[8].status === 'fulfilled') setPackageEnrollments(results[8].value);
+      if (results[9].status === 'fulfilled') setReaderSettings(results[9].value);
+      else errors.push(results[9].reason?.message || 'Reader Settings');
 
       if (errors.length > 0) {
         showToast('Some Firestore collections failed to load', 'error', errors[0]);
@@ -203,7 +209,6 @@ function DashboardShell({
 
   const courseSourceUrls = getCategorySourceUrls(sources, 'course');
   const bookSourceUrls = getCategorySourceUrls(sources, 'book');
-  const posterSourceUrls = getCategorySourceUrls(sources, 'poster');
   const qbSourceUrls = getCategorySourceUrls(sources, 'qb');
   const articleSourceUrls = getCategorySourceUrls(sources, 'article');
   const examSourceUrls = getCategorySourceUrls(sources, 'exam');
@@ -212,7 +217,6 @@ function DashboardShell({
     courseSourceUrls[0] || (!sources.existsInFirestore ? DEFAULT_CONTENT_SOURCES.coursesDriveUrl : '');
   const bookPrimaryUrl =
     bookSourceUrls[0] || (!sources.existsInFirestore ? DEFAULT_CONTENT_SOURCES.booksDriveUrl : '');
-  const posterPrimaryUrl = posterSourceUrls[0] || '';
   const qbPrimaryUrl =
     qbSourceUrls[0] || (!sources.existsInFirestore ? DEFAULT_CONTENT_SOURCES.questionBankDriveUrl : '');
   const articlePrimaryUrl = articleSourceUrls[0] || '';
@@ -324,20 +328,6 @@ function DashboardShell({
         />
       )}
 
-      {activeSection === 'posters_catalog' && (
-        <PostersCatalogView
-          folderUrl={posterPrimaryUrl}
-          extraFolderUrls={posterSourceUrls.filter((u) => u !== posterPrimaryUrl)}
-          loading={loading}
-          items={contentCatalog}
-          catalogError={catalogError}
-          onItemsChange={setContentCatalog}
-          onCatalogVersionBumped={handleCatalogVersionBumped}
-          onRetryLoad={() => loadAllData(true)}
-          onOpenSources={() => setActiveSection('sources')}
-        />
-      )}
-
       {activeSection === 'qb_catalog' && (
         <DriveCatalogView
           key="qb"
@@ -418,7 +408,9 @@ function DashboardShell({
         <SettingsView
           loading={loading}
           globalConfig={globalConfig}
+          readerSettings={readerSettings}
           onGlobalConfigChange={setGlobalConfig}
+          onReaderSettingsChange={setReaderSettings}
           onCatalogVersionBumped={handleCatalogVersionBumped}
         />
       )}

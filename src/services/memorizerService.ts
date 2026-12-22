@@ -19,8 +19,11 @@ import { auth, db } from '../lib/firebase';
 import {
   DEFAULT_CONTENT_SOURCES,
   DEFAULT_GLOBAL_CONFIG,
+  DEFAULT_HEADING_COLORS,
   DEFAULT_PAYMENT_CONFIG,
+  DEFAULT_READER_SETTINGS,
   type BookAnalyticsResult,
+  type BookKind,
   type BookReaderStat,
   type ContentCatalogItem,
   type ContentCatalogType,
@@ -45,6 +48,7 @@ import {
   type ExtraSourceItem,
   type FirestoreDateValue,
   type GlobalAppConfig,
+  type HeadingColors,
   type PackageBannerMode,
   type PackageBundleItem,
   type PackageEnrollmentRecord,
@@ -53,9 +57,9 @@ import {
   type PackageTargetRoute,
   type PaymentAccountMethod,
   type PaymentConfig,
-  type PosterEntry,
   type QbAnalyticsResult,
   type QbPractitionerStat,
+  type ReaderSettings,
   type UserBookProgress,
   type UserCourseProgress,
   type UserProfile,
@@ -493,15 +497,17 @@ export async function fetchContentCatalog(): Promise<ContentCatalogItem[]> {
   const path = 'contentCatalog';
   try {
     const snap = await getDocs(collection(firestore, path));
-    const items = snap.docs.map((d) => {
+    const items: ContentCatalogItem[] = [];
+    snap.docs.forEach((d) => {
       const data = d.data();
       const rawType = String(data.type ?? 'course');
+      // Never convert legacy poster documents into courses; keep them untouched in Firestore.
+      if (rawType === 'poster') return;
       const type: ContentCatalogType =
         rawType === 'course' ||
         rawType === 'qb' ||
         rawType === 'book' ||
-        rawType === 'article' ||
-        rawType === 'poster'
+        rawType === 'article'
           ? rawType
           : 'course';
       const sourceUrl = String(data.sourceUrl ?? '');
@@ -511,38 +517,23 @@ export async function fetchContentCatalog(): Promise<ContentCatalogItem[]> {
           : sourceUrl && !sourceUrl.includes('/drive/folders/')
             ? (extractDriveFileId(sourceUrl) ?? undefined)
             : undefined;
-      const isPoster = type === 'poster';
       const isActive =
         typeof data.isActive === 'boolean' ? data.isActive : Boolean(data.isPublished);
-      const parsedJson =
-        typeof data.parsedJson === 'string' && data.parsedJson.trim()
-          ? data.parsedJson
+      const bookKind: BookKind | undefined =
+        type === 'book'
+          ? String(data.bookKind ?? '').trim().toLowerCase() === 'summary'
+            ? 'summary'
+            : 'ebook'
           : undefined;
-      let posterCount: number | undefined =
-        typeof data.posterCount === 'number' && Number.isFinite(data.posterCount)
-          ? data.posterCount
-          : undefined;
-      if (isPoster && posterCount === undefined && parsedJson) {
-        try {
-          const arr = JSON.parse(parsedJson);
-          if (Array.isArray(arr)) posterCount = arr.length;
-        } catch {
-          posterCount = 0;
-        }
-      }
-      const groupName =
-        typeof data.groupName === 'string' && data.groupName.trim()
-          ? data.groupName.trim()
-          : undefined;
-      return {
+      items.push({
         id: String(data.id ?? d.id),
         type,
         title: String(data.title ?? ''),
-        subtitle: String(data.subtitle ?? (isPoster ? data.fileName ?? '' : '')),
-        category: String(data.category ?? groupName ?? ''),
+        subtitle: String(data.subtitle ?? ''),
+        category: String(data.category ?? ''),
         sourceUrl,
-        isPublished: isPoster ? isActive : Boolean(data.isPublished),
-        ...(isPoster || typeof data.isActive === 'boolean' ? { isActive } : {}),
+        isPublished: Boolean(data.isPublished),
+        ...(typeof data.isActive === 'boolean' ? { isActive } : {}),
         isDeleted: Boolean(data.isDeleted),
         driveFileId: inferredDriveId,
         fileName:
@@ -557,18 +548,7 @@ export async function fetchContentCatalog(): Promise<ContentCatalogItem[]> {
           typeof data.courseKey === 'string' && data.courseKey.trim()
             ? data.courseKey.trim()
             : normalizeCourseKey(String(data.title ?? d.id)),
-        ...(groupName ? { groupName } : {}),
-        ...(typeof data.contentHash === 'string' && data.contentHash.trim()
-          ? { contentHash: data.contentHash.trim() }
-          : {}),
-        ...(typeof data.driveModifiedTime === 'string' && data.driveModifiedTime.trim()
-          ? { driveModifiedTime: data.driveModifiedTime.trim() }
-          : {}),
-        ...(typeof data.revision === 'number' && Number.isFinite(data.revision)
-          ? { revision: data.revision }
-          : {}),
-        ...(parsedJson ? { parsedJson } : {}),
-        ...(posterCount !== undefined ? { posterCount } : {}),
+        ...(bookKind ? { bookKind } : {}),
         splitBySheet: Boolean(data.splitBySheet),
         sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : 0,
         linkedBookIds: Array.isArray(data.linkedBookIds)
@@ -585,7 +565,7 @@ export async function fetchContentCatalog(): Promise<ContentCatalogItem[]> {
           : undefined,
         updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
         updatedAt: data.updatedAt ?? null,
-      };
+      });
     });
     return items.sort((a, b) => a.sortOrder - b.sortOrder || a.title.localeCompare(b.title));
   } catch (error) {
@@ -593,148 +573,45 @@ export async function fetchContentCatalog(): Promise<ContentCatalogItem[]> {
   }
 }
 
-export interface UpsertPosterCatalogInput {
-  docId?: string;
-  title: string;
-  groupName: string;
-  fileName: string;
-  driveFileId?: string;
-  sourceUrl: string;
-  isActive: boolean;
-  contentHash: string;
-  driveModifiedTime?: string;
-  existingRevision?: number;
-  posters: PosterEntry[];
-  sortOrder?: number;
-}
-
-const MAX_POSTER_PARSED_JSON_BYTES = 850_000;
-
-export async function upsertPosterCatalogItem(
-  input: UpsertPosterCatalogInput,
-  adminActor: string,
-  adminUid: string,
-  options?: { bumpVersion?: boolean }
-): Promise<{
-  item: ContentCatalogItem;
-  nextVersion: number | null;
-  parsedJsonOmitted: boolean;
-}> {
-  const firestore = requireDb();
-  const baseSlug = (input.driveFileId || input.fileName || input.title)
-    .replace(/\.(xlsx|xls|csv|tsv|docx)$/i, '')
-    .trim();
-  const docId = input.docId
-    ? sanitizeDocId(input.docId)
-    : sanitizeDocId(`poster_${baseSlug || Date.now().toString(36)}`);
-  if (!docId) {
-    throw new Error('Poster document ID is required.');
-  }
-
-  const cleanSourceUrl = input.sourceUrl.trim();
-  const driveFileId =
-    input.driveFileId?.trim() ||
-    (cleanSourceUrl && !cleanSourceUrl.includes('/drive/folders/')
-      ? extractDriveFileId(cleanSourceUrl) ?? ''
-      : '');
-  const nowMs = Date.now();
-  const nextRevision =
-    typeof input.existingRevision === 'number' && Number.isFinite(input.existingRevision)
-      ? input.existingRevision + 1
-      : 1;
-
-  const serialized = JSON.stringify(input.posters);
-  const byteSize = new TextEncoder().encode(serialized).length;
-  const parsedJsonOmitted = byteSize > MAX_POSTER_PARSED_JSON_BYTES;
-  const parsedJsonToStore = parsedJsonOmitted ? '' : serialized;
-
-  const fields: Record<string, unknown> = {
-    id: docId,
-    type: 'poster',
-    title: input.title.trim(),
-    groupName: input.groupName.trim(),
-    category: input.groupName.trim(),
-    subtitle: input.fileName.trim(),
-    fileName: input.fileName.trim(),
-    driveFileId: driveFileId || '',
-    sourceUrl: cleanSourceUrl,
-    isActive: Boolean(input.isActive),
-    isPublished: Boolean(input.isActive),
-    isDeleted: false,
-    contentHash: input.contentHash.trim(),
-    driveModifiedTime: input.driveModifiedTime?.trim() || '',
-    revision: nextRevision,
-    updatedAt: nowMs,
-    posterCount: input.posters.length,
-    sortOrder: Number.isFinite(input.sortOrder) ? Number(input.sortOrder) : 0,
-    updatedBy: adminActor,
-    ...(parsedJsonToStore ? { parsedJson: parsedJsonToStore } : {}),
-  };
-
-  const path = `contentCatalog/${docId}`;
-  try {
-    await runResilientWrite(
-      'Saving poster collection',
-      () => setDoc(doc(firestore, 'contentCatalog', docId), fields, { merge: true }),
-      [{ docPath: path, fields, merge: true }]
-    );
-
-    const nextVersion =
-      options?.bumpVersion === false ? null : await bumpCatalogVersion(adminUid);
-
-    const savedItem: ContentCatalogItem = {
-      id: docId,
-      type: 'poster',
-      title: input.title.trim(),
-      subtitle: input.fileName.trim(),
-      category: input.groupName.trim(),
-      groupName: input.groupName.trim(),
-      sourceUrl: cleanSourceUrl,
-      isPublished: Boolean(input.isActive),
-      isActive: Boolean(input.isActive),
-      isDeleted: false,
-      driveFileId: driveFileId || undefined,
-      fileName: input.fileName.trim(),
-      contentHash: input.contentHash.trim(),
-      driveModifiedTime: input.driveModifiedTime?.trim() || undefined,
-      revision: nextRevision,
-      posterCount: input.posters.length,
-      parsedJson: parsedJsonToStore || undefined,
-      sortOrder: Number.isFinite(input.sortOrder) ? Number(input.sortOrder) : 0,
-      updatedBy: adminActor,
-      updatedAt: nowMs,
-    };
-
-    return { item: savedItem, nextVersion, parsedJsonOmitted };
-  } catch (error) {
-    throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());
-  }
-}
-
-export async function togglePosterActive(
+export async function updateBookKind(
   itemId: string,
-  isActive: boolean,
+  bookKind: BookKind,
   adminActor: string,
   adminUid: string
-): Promise<{ nextVersion: number | null; updatedAt: number }> {
+): Promise<number | null> {
   const firestore = requireDb();
   const docId = sanitizeDocId(itemId);
+  if (!docId) {
+    throw new Error('Book ID is required.');
+  }
+  const normalizedKind: BookKind = bookKind === 'summary' ? 'summary' : 'ebook';
   const path = `contentCatalog/${docId}`;
-  const nowMs = Date.now();
   const fields = {
-    isActive,
-    isPublished: isActive,
-    updatedAt: nowMs,
+    bookKind: normalizedKind,
     updatedBy: adminActor,
   };
   try {
     await runResilientWrite(
-      'Updating poster status',
-      () => updateDoc(doc(firestore, 'contentCatalog', docId), fields),
-      [{ docPath: path, fields, merge: true }]
+      'Updating book kind',
+      () =>
+        setDoc(
+          doc(firestore, 'contentCatalog', docId),
+          {
+            ...fields,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ),
+      [
+        {
+          docPath: path,
+          fields,
+          merge: true,
+          serverTimestampFields: ['updatedAt'],
+        },
+      ]
     );
-    const nextVersion = await bumpCatalogVersion(adminUid);
-    return { nextVersion, updatedAt: nowMs };
+    return await bumpCatalogVersion(adminUid);
   } catch (error) {
     throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());
   }
@@ -785,6 +662,9 @@ export async function saveContentCatalogItem(
     courseKey,
     splitBySheet: Boolean(input.splitBySheet),
     sortOrder: Number.isFinite(input.sortOrder) ? input.sortOrder : 0,
+    ...(input.type === 'book'
+      ? { bookKind: input.bookKind === 'summary' ? 'summary' : 'ebook' }
+      : {}),
     ...(input.type === 'qb' || linkedBookIds.length > 0 || linkedBookTitles.length > 0
       ? { linkedBookIds, linkedBookTitles }
       : {}),
@@ -1155,6 +1035,7 @@ export async function syncDriveFilesToCatalog(
           driveFileId: file.id,
           fileName: file.name,
           courseKey: incomingNormKey,
+          ...(type === 'book' ? { bookKind: 'ebook' as const } : {}),
           splitBySheet: false,
           sortOrder: maxSortOrder,
           updatedBy: adminActor,
@@ -1238,6 +1119,7 @@ export async function syncDriveFilesToCatalog(
         driveFileId: file.id,
         fileName: file.name,
         courseKey: incomingNormKey,
+        ...(type === 'book' ? { bookKind: 'ebook' as const } : {}),
         splitBySheet: false,
         sortOrder: maxSortOrder,
         updatedBy: adminActor,
@@ -3131,10 +3013,13 @@ function normalizeExtraSources(raw: unknown): ExtraSourceItem[] {
     'book',
     'article',
     'exam',
-    'poster',
   ]);
   return raw
-    .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
+    .filter((entry): entry is Record<string, unknown> => {
+      if (!entry || typeof entry !== 'object') return false;
+      // Ignore legacy poster source entries instead of recategorizing them as courses.
+      return String((entry as Record<string, unknown>).category ?? '') !== 'poster';
+    })
     .map((entry, idx) => {
       const rawCat = String(entry.category ?? 'course') as ExtraSourceCategory;
       return {
@@ -3175,8 +3060,6 @@ export function readCachedContentSources(): ContentSourcesConfig | null {
       articlesSourceUrl:
         typeof parsed.articlesSourceUrl === 'string' ? parsed.articlesSourceUrl : '',
       examsSourceUrl: typeof parsed.examsSourceUrl === 'string' ? parsed.examsSourceUrl : '',
-      postersDriveUrl:
-        typeof parsed.postersDriveUrl === 'string' ? parsed.postersDriveUrl : '',
       extraSources: normalizeExtraSources(parsed.extraSources),
       catalogVersion: typeof parsed.catalogVersion === 'number' ? parsed.catalogVersion : 1,
       existsInFirestore: Boolean(parsed.existsInFirestore),
@@ -3196,7 +3079,6 @@ export function writeCachedContentSources(sources: ContentSourcesConfig): void {
       apkUploadDriveUrl: sources.apkUploadDriveUrl,
       articlesSourceUrl: sources.articlesSourceUrl,
       examsSourceUrl: sources.examsSourceUrl,
-      postersDriveUrl: sources.postersDriveUrl,
       extraSources: sources.extraSources,
       catalogVersion: sources.catalogVersion,
       existsInFirestore: Boolean(sources.existsInFirestore),
@@ -3217,7 +3099,6 @@ export function getCategorySourceUrls(
     book: sources.booksDriveUrl,
     article: sources.articlesSourceUrl,
     exam: sources.examsSourceUrl,
-    poster: sources.postersDriveUrl,
   };
   const urls: string[] = [];
   const pushUnique = (raw?: string) => {
@@ -3265,12 +3146,6 @@ export async function fetchContentSources(): Promise<ContentSourcesConfig> {
             ? data.articlesDriveUrl
             : '',
       examsSourceUrl: typeof data.examsSourceUrl === 'string' ? data.examsSourceUrl : '',
-      postersDriveUrl:
-        typeof data.postersDriveUrl === 'string'
-          ? data.postersDriveUrl
-          : typeof data.postersSourceUrl === 'string'
-            ? data.postersSourceUrl
-            : '',
       extraSources: normalizeExtraSources(data.extraSources),
       catalogVersion: typeof data.catalogVersion === 'number' ? data.catalogVersion : 1,
       existsInFirestore: true,
@@ -3306,7 +3181,6 @@ export async function saveContentSources(
       apkUploadDriveUrl: sources.apkUploadDriveUrl.trim(),
       articlesSourceUrl: sources.articlesSourceUrl.trim(),
       examsSourceUrl: sources.examsSourceUrl.trim(),
-      postersDriveUrl: sources.postersDriveUrl.trim(),
       extraSources: cleanExtras,
       updatedBy: adminUid,
     };
@@ -3390,10 +3264,6 @@ export async function initializeDefaultSources(
       examsSourceUrl: pickPreservedOrDefault(
         existingData?.examsSourceUrl,
         DEFAULT_CONTENT_SOURCES.examsSourceUrl
-      ),
-      postersDriveUrl: pickPreservedOrDefault(
-        existingData?.postersDriveUrl,
-        DEFAULT_CONTENT_SOURCES.postersDriveUrl
       ),
       extraSources: existingExtras,
       updatedBy: adminUid,
@@ -3533,6 +3403,101 @@ export async function triggerForceCatalogRefresh(
       ]
     );
     return await bumpCatalogVersion(adminUid);
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());
+  }
+}
+
+/* ============================================================
+ * Reader Heading Colours (appConfig/readerSettings)
+ * ============================================================ */
+function normalizeHeadingHex(value: unknown, fallback: string): string {
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  return /^#[0-9A-Fa-f]{6}$/.test(trimmed) ? trimmed.toUpperCase() : fallback;
+}
+
+function parseHeadingColors(raw: unknown): HeadingColors {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_HEADING_COLORS };
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    h1: normalizeHeadingHex(obj.h1, DEFAULT_HEADING_COLORS.h1),
+    h2: normalizeHeadingHex(obj.h2, DEFAULT_HEADING_COLORS.h2),
+    h3: normalizeHeadingHex(obj.h3, DEFAULT_HEADING_COLORS.h3),
+  };
+}
+
+export async function fetchReaderSettings(): Promise<ReaderSettings> {
+  const firestore = requireDb();
+  const path = 'appConfig/readerSettings';
+  try {
+    const snap = await getDoc(doc(firestore, 'appConfig', 'readerSettings'));
+    if (snap.exists()) {
+      const data = snap.data();
+      return {
+        headingColors: parseHeadingColors(data.headingColors),
+        updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
+        updatedAt: data.updatedAt ?? null,
+      };
+    }
+    // Fallback to appConfig/sources headingColors if readerSettings has not been saved yet
+    try {
+      const sourcesSnap = await getDoc(doc(firestore, 'appConfig', 'sources'));
+      if (sourcesSnap.exists()) {
+        const sData = sourcesSnap.data();
+        if (sData.headingColors && typeof sData.headingColors === 'object') {
+          return {
+            headingColors: parseHeadingColors(sData.headingColors),
+          };
+        }
+      }
+    } catch {
+      // Ignore fallback read failure
+    }
+    return { ...DEFAULT_READER_SETTINGS, headingColors: { ...DEFAULT_HEADING_COLORS } };
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.GET, path, getCurrentUser());
+  }
+}
+
+export async function saveReaderSettings(
+  headingColors: HeadingColors,
+  adminEmail: string
+): Promise<ReaderSettings> {
+  const firestore = requireDb();
+  const path = 'appConfig/readerSettings';
+  const normalized: HeadingColors = parseHeadingColors(headingColors);
+  const fields = {
+    headingColors: normalized,
+    updatedBy: adminEmail,
+  };
+  try {
+    await runResilientWrite(
+      'Save reader heading colours',
+      () =>
+        setDoc(
+          doc(firestore, 'appConfig', 'readerSettings'),
+          {
+            ...fields,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ),
+      [
+        {
+          docPath: path,
+          fields,
+          merge: true,
+          serverTimestampFields: ['updatedAt'],
+        },
+      ]
+    );
+    return {
+      headingColors: normalized,
+      updatedBy: adminEmail,
+      updatedAt: Date.now(),
+    };
   } catch (error) {
     throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());
   }
@@ -4260,7 +4225,6 @@ const VALID_PACKAGE_ROUTES = new Set<PackageTargetRoute>([
   'courses',
   'question_bank',
   'exam',
-  'posters',
   'books',
   'article_reader',
   'confusion_set',
@@ -4291,10 +4255,11 @@ function normalizeBundleItems(raw: unknown): PackageBundleItem[] {
     const obj = entry as Record<string, unknown>;
     const id = String(obj.id ?? '').trim();
     const rawType = String(obj.type ?? '').trim();
+    // Skip legacy poster bundle items instead of mapping them to courses.
+    if (rawType === 'poster') return;
     const type: PackageBundleItem['type'] =
       rawType === 'course' ||
       rawType === 'qb' ||
-      rawType === 'poster' ||
       rawType === 'exam_course' ||
       rawType === 'exam'
         ? rawType
@@ -4332,7 +4297,6 @@ export async function fetchPackages(): Promise<PackageItem[]> {
         : [];
       const includedCourseIds = normalizeStringIdList(data.includedCourseIds);
       const includedQbIds = normalizeStringIdList(data.includedQbIds);
-      const includedPosterIds = normalizeStringIdList(data.includedPosterIds);
       const includedExamCourseIds = normalizeStringIdList(data.includedExamCourseIds);
       const includedExamIds = normalizeStringIdList(data.includedExamIds);
       const bundleItems = normalizeBundleItems(data.bundleItems);
@@ -4353,11 +4317,6 @@ export async function fetchPackages(): Promise<PackageItem[]> {
           : includedExamCourseIds.length > 0 ||
             includedExamIds.length > 0 ||
             rawFeatures.some((f) => f.toLowerCase().includes('exam'));
-      const includePosters =
-        typeof data.includePosters === 'boolean'
-          ? data.includePosters || includedPosterIds.length > 0
-          : includedPosterIds.length > 0 ||
-            rawFeatures.some((f) => f.toLowerCase().includes('poster'));
       const includeBooks =
         typeof data.includeBooks === 'boolean'
           ? data.includeBooks
@@ -4372,7 +4331,6 @@ export async function fetchPackages(): Promise<PackageItem[]> {
         if (includeCourses) derivedFeatures.push('Courses');
         if (includeQb) derivedFeatures.push('Question Bank');
         if (includeExams) derivedFeatures.push('Exams');
-        if (includePosters) derivedFeatures.push('Posters');
         if (includeBooks) derivedFeatures.push('eBooks');
         if (includeArticles) derivedFeatures.push('Articles');
       }
@@ -4394,12 +4352,10 @@ export async function fetchPackages(): Promise<PackageItem[]> {
         includeCourses,
         includeQb,
         includeExams,
-        includePosters,
         includeBooks,
         includeArticles,
         includedCourseIds,
         includedQbIds,
-        includedPosterIds,
         includedExamCourseIds,
         includedExamIds,
         bundleItems,
@@ -4445,14 +4401,12 @@ export async function savePackageItem(
   );
   const includedCourseIds = normalizeStringIdList(input.includedCourseIds);
   const includedQbIds = normalizeStringIdList(input.includedQbIds);
-  const includedPosterIds = normalizeStringIdList(input.includedPosterIds);
   const includedExamCourseIds = normalizeStringIdList(input.includedExamCourseIds);
   const includedExamIds = normalizeStringIdList(input.includedExamIds);
   const bundleItems = normalizeBundleItems(input.bundleItems);
 
   const includeCourses = Boolean(input.includeCourses) || includedCourseIds.length > 0;
   const includeQb = Boolean(input.includeQb) || includedQbIds.length > 0;
-  const includePosters = Boolean(input.includePosters) || includedPosterIds.length > 0;
   const includeExams =
     Boolean(input.includeExams) || includedExamCourseIds.length > 0 || includedExamIds.length > 0;
 
@@ -4479,12 +4433,10 @@ export async function savePackageItem(
     includeCourses,
     includeQb,
     includeExams,
-    includePosters,
     includeBooks: Boolean(input.includeBooks),
     includeArticles: Boolean(input.includeArticles),
     includedCourseIds,
     includedQbIds,
-    includedPosterIds,
     includedExamCourseIds,
     includedExamIds,
     bundleItems,
@@ -4513,12 +4465,10 @@ export async function savePackageItem(
     includeCourses: saved.includeCourses,
     includeQb: saved.includeQb,
     includeExams: saved.includeExams,
-    includePosters: saved.includePosters,
     includeBooks: saved.includeBooks,
     includeArticles: saved.includeArticles,
     includedCourseIds: saved.includedCourseIds,
     includedQbIds: saved.includedQbIds,
-    includedPosterIds: saved.includedPosterIds,
     includedExamCourseIds: saved.includedExamCourseIds,
     includedExamIds: saved.includedExamIds,
     bundleItems: saved.bundleItems,
@@ -4987,7 +4937,6 @@ function parsePackageEnrollmentDoc(id: string, data: Record<string, unknown>): P
     note: data.note ? String(data.note) : undefined,
     includedCourseIds: normalizeStringIdList(data.includedCourseIds),
     includedQbIds: normalizeStringIdList(data.includedQbIds),
-    includedPosterIds: normalizeStringIdList(data.includedPosterIds),
     includedExamCourseIds: normalizeStringIdList(data.includedExamCourseIds),
     includedExamIds: normalizeStringIdList(data.includedExamIds),
     bundleItems: normalizeBundleItems(data.bundleItems),
@@ -4996,8 +4945,6 @@ function parsePackageEnrollmentDoc(id: string, data: Record<string, unknown>): P
     unlockedCourseDriveFileIds: normalizeStringIdList(data.unlockedCourseDriveFileIds),
     unlockedQbIds: normalizeStringIdList(data.unlockedQbIds),
     unlockedQbDriveFileIds: normalizeStringIdList(data.unlockedQbDriveFileIds),
-    unlockedPosterIds: normalizeStringIdList(data.unlockedPosterIds),
-    unlockedPosterDriveFileIds: normalizeStringIdList(data.unlockedPosterDriveFileIds),
     unlockedExamCourseIds: normalizeStringIdList(data.unlockedExamCourseIds),
     unlockedExamIds: normalizeStringIdList(data.unlockedExamIds),
     status: normalizeEnrollmentStatus(data.status),
@@ -5128,7 +5075,6 @@ export async function fetchUserEnrolledPackages(
                 paymentMethod: 'Admin Approval',
                 includedCourseIds: normalizeStringIdList(data.unlockedCourseIds),
                 includedQbIds: normalizeStringIdList(data.unlockedQbIds),
-                includedPosterIds: normalizeStringIdList(data.unlockedPosterIds),
                 includedExamCourseIds: normalizeStringIdList(data.unlockedExamCourseIds),
                 includedExamIds: normalizeStringIdList(data.unlockedExamIds),
                 bundleItems: [],
@@ -5137,8 +5083,6 @@ export async function fetchUserEnrolledPackages(
                 unlockedCourseDriveFileIds: normalizeStringIdList(data.unlockedCourseDriveFileIds),
                 unlockedQbIds: normalizeStringIdList(data.unlockedQbIds),
                 unlockedQbDriveFileIds: normalizeStringIdList(data.unlockedQbDriveFileIds),
-                unlockedPosterIds: normalizeStringIdList(data.unlockedPosterIds),
-                unlockedPosterDriveFileIds: normalizeStringIdList(data.unlockedPosterDriveFileIds),
                 unlockedExamCourseIds: normalizeStringIdList(data.unlockedExamCourseIds),
                 unlockedExamIds: normalizeStringIdList(data.unlockedExamIds),
                 status: 'approved',
@@ -5205,7 +5149,6 @@ export interface VerifyAndEnrollResult {
   unlockedCounts: {
     courses: number;
     qb: number;
-    posters: number;
     examCourses: number;
     exams: number;
   };
@@ -5232,12 +5175,6 @@ function buildResolvedPackageUnlocks(
     new Set([
       ...pkg.includedQbIds,
       ...pkg.bundleItems.filter((b) => b.type === 'qb').map((b) => b.id),
-    ])
-  );
-  const includedPosterIds = Array.from(
-    new Set([
-      ...(pkg.includedPosterIds ?? []),
-      ...pkg.bundleItems.filter((b) => b.type === 'poster').map((b) => b.id),
     ])
   );
   const includedExamCourseIds = Array.from(
@@ -5300,20 +5237,6 @@ function buildResolvedPackageUnlocks(
         driveFileId: cat.driveFileId,
       });
       existingKeys.add(`qb:${qid}`);
-    }
-  });
-  includedPosterIds.forEach((pid) => {
-    if (existingKeys.has(`poster:${pid}`)) return;
-    const cat = catalogById.get(pid);
-    if (cat) {
-      enrichedBundleItems.push({
-        id: pid,
-        type: 'poster',
-        title: cat.title || pid,
-        subtitle: cat.groupName || cat.category,
-        driveFileId: cat.driveFileId,
-      });
-      existingKeys.add(`poster:${pid}`);
     }
   });
   const examCourseById = new Map(examCourses.map((ec) => [ec.courseId, ec]));
@@ -5386,22 +5309,9 @@ function buildResolvedPackageUnlocks(
     )
   );
 
-  const unlockedPosterDriveFileIds = Array.from(
-    new Set(
-      includedPosterIds
-        .map((pid) => {
-          const b = bundleByKey.get(`poster:${pid}`);
-          const cat = catalogById.get(pid);
-          return String(b?.driveFileId || cat?.driveFileId || '').trim();
-        })
-        .filter(Boolean)
-    )
-  );
-
   return {
     includedCourseIds,
     includedQbIds,
-    includedPosterIds,
     includedExamCourseIds,
     includedExamIds,
     bundleItems: enrichedBundleItems,
@@ -5410,8 +5320,6 @@ function buildResolvedPackageUnlocks(
     unlockedCourseDriveFileIds,
     unlockedQbIds: includedQbIds,
     unlockedQbDriveFileIds,
-    unlockedPosterIds: includedPosterIds,
-    unlockedPosterDriveFileIds,
     unlockedExamCourseIds: includedExamCourseIds,
     unlockedExamIds: includedExamIds,
   };
@@ -5460,7 +5368,6 @@ export async function submitPendingPackageEnrollment(
     ...(input.senderPhone?.trim() ? { senderPhone: input.senderPhone.trim() } : {}),
     includedCourseIds: unlocks.includedCourseIds,
     includedQbIds: unlocks.includedQbIds,
-    includedPosterIds: unlocks.includedPosterIds,
     includedExamCourseIds: unlocks.includedExamCourseIds,
     includedExamIds: unlocks.includedExamIds,
     bundleItems: unlocks.bundleItems,
@@ -5486,7 +5393,6 @@ export async function submitPendingPackageEnrollment(
     ...(input.senderPhone?.trim() ? { senderPhone: input.senderPhone.trim() } : {}),
     includedCourseIds: unlocks.includedCourseIds,
     includedQbIds: unlocks.includedQbIds,
-    includedPosterIds: unlocks.includedPosterIds,
     includedExamCourseIds: unlocks.includedExamCourseIds,
     includedExamIds: unlocks.includedExamIds,
     bundleItems: unlocks.bundleItems,
@@ -5527,7 +5433,6 @@ export async function submitPendingPackageEnrollment(
     senderPhone: input.senderPhone?.trim() || undefined,
     includedCourseIds: unlocks.includedCourseIds,
     includedQbIds: unlocks.includedQbIds,
-    includedPosterIds: unlocks.includedPosterIds,
     includedExamCourseIds: unlocks.includedExamCourseIds,
     includedExamIds: unlocks.includedExamIds,
     bundleItems: unlocks.bundleItems,
@@ -5645,9 +5550,6 @@ async function syncUserSubcollectionsForGrant(params: {
   const unlockedQbIds = Array.from(
     new Set(mergedEnrollments.flatMap((e) => e.unlockedQbIds ?? e.includedQbIds))
   );
-  const unlockedPosterIds = Array.from(
-    new Set(mergedEnrollments.flatMap((e) => e.unlockedPosterIds ?? e.includedPosterIds ?? []))
-  );
   const unlockedExamCourseIds = Array.from(
     new Set(mergedEnrollments.flatMap((e) => e.unlockedExamCourseIds ?? e.includedExamCourseIds))
   );
@@ -5690,19 +5592,6 @@ async function syncUserSubcollectionsForGrant(params: {
       ]),
     ])
   );
-  const unlockedPosterDriveFileIds = Array.from(
-    new Set([
-      ...unlocks.unlockedPosterDriveFileIds,
-      ...mergedEnrollments.flatMap((e) => [
-        ...(e.unlockedPosterDriveFileIds ?? []),
-        ...e.bundleItems
-          .filter((b) => b.type === 'poster' && b.driveFileId)
-          .map((b) => String(b.driveFileId).trim())
-          .filter(Boolean),
-      ]),
-    ])
-  );
-
   const summaryPayload = {
     userId: uid,
     userEmail,
@@ -5717,8 +5606,6 @@ async function syncUserSubcollectionsForGrant(params: {
     unlockedCourseDriveFileIds,
     unlockedQbIds,
     unlockedQbDriveFileIds,
-    unlockedPosterIds,
-    unlockedPosterDriveFileIds,
     unlockedExamCourseIds,
     unlockedExamIds,
     enrollments: mergedEnrollments,
@@ -5812,7 +5699,6 @@ export async function approveOrGrantPackageEnrollment(
     note: input.note?.trim() || undefined,
     includedCourseIds: unlocks.includedCourseIds,
     includedQbIds: unlocks.includedQbIds,
-    includedPosterIds: unlocks.includedPosterIds,
     includedExamCourseIds: unlocks.includedExamCourseIds,
     includedExamIds: unlocks.includedExamIds,
     bundleItems: unlocks.bundleItems,
@@ -5821,8 +5707,6 @@ export async function approveOrGrantPackageEnrollment(
     unlockedCourseDriveFileIds: unlocks.unlockedCourseDriveFileIds,
     unlockedQbIds: unlocks.unlockedQbIds,
     unlockedQbDriveFileIds: unlocks.unlockedQbDriveFileIds,
-    unlockedPosterIds: unlocks.unlockedPosterIds,
-    unlockedPosterDriveFileIds: unlocks.unlockedPosterDriveFileIds,
     unlockedExamCourseIds: unlocks.unlockedExamCourseIds,
     unlockedExamIds: unlocks.unlockedExamIds,
     status: 'approved',
@@ -5851,7 +5735,6 @@ export async function approveOrGrantPackageEnrollment(
     ...(enrollmentRecord.note ? { note: enrollmentRecord.note } : {}),
     includedCourseIds: unlocks.includedCourseIds,
     includedQbIds: unlocks.includedQbIds,
-    includedPosterIds: unlocks.includedPosterIds,
     includedExamCourseIds: unlocks.includedExamCourseIds,
     includedExamIds: unlocks.includedExamIds,
     bundleItems: unlocks.bundleItems,
@@ -5860,8 +5743,6 @@ export async function approveOrGrantPackageEnrollment(
     unlockedCourseDriveFileIds: unlocks.unlockedCourseDriveFileIds,
     unlockedQbIds: unlocks.unlockedQbIds,
     unlockedQbDriveFileIds: unlocks.unlockedQbDriveFileIds,
-    unlockedPosterIds: unlocks.unlockedPosterIds,
-    unlockedPosterDriveFileIds: unlocks.unlockedPosterDriveFileIds,
     unlockedExamCourseIds: unlocks.unlockedExamCourseIds,
     unlockedExamIds: unlocks.unlockedExamIds,
     status: 'approved',
@@ -5937,8 +5818,6 @@ export async function approveOrGrantPackageEnrollment(
   applyUnlockUnion('unlockedCourseDriveFileIds', unlocks.unlockedCourseDriveFileIds);
   applyUnlockUnion('unlockedQbIds', unlocks.unlockedQbIds);
   applyUnlockUnion('unlockedQbDriveFileIds', unlocks.unlockedQbDriveFileIds);
-  applyUnlockUnion('unlockedPosterIds', unlocks.unlockedPosterIds);
-  applyUnlockUnion('unlockedPosterDriveFileIds', unlocks.unlockedPosterDriveFileIds);
   applyUnlockUnion('unlockedExamCourseIds', unlocks.unlockedExamCourseIds);
   applyUnlockUnion('unlockedExamIds', unlocks.unlockedExamIds);
 
@@ -6061,7 +5940,6 @@ async function persistPackageEntitlements(params: {
     matchedFileName,
     includedCourseIds: unlocks.includedCourseIds,
     includedQbIds: unlocks.includedQbIds,
-    includedPosterIds: unlocks.includedPosterIds,
     includedExamCourseIds: unlocks.includedExamCourseIds,
     includedExamIds: unlocks.includedExamIds,
     bundleItems: unlocks.bundleItems,
@@ -6070,8 +5948,6 @@ async function persistPackageEntitlements(params: {
     unlockedCourseDriveFileIds: unlocks.unlockedCourseDriveFileIds,
     unlockedQbIds: unlocks.unlockedQbIds,
     unlockedQbDriveFileIds: unlocks.unlockedQbDriveFileIds,
-    unlockedPosterIds: unlocks.unlockedPosterIds,
-    unlockedPosterDriveFileIds: unlocks.unlockedPosterDriveFileIds,
     unlockedExamCourseIds: unlocks.unlockedExamCourseIds,
     unlockedExamIds: unlocks.unlockedExamIds,
     status: 'active',
@@ -6154,7 +6030,6 @@ async function persistPackageEntitlements(params: {
     unlockedCounts: {
       courses: unlocks.includedCourseIds.length,
       qb: unlocks.includedQbIds.length,
-      posters: unlocks.includedPosterIds.length,
       examCourses: unlocks.includedExamCourseIds.length,
       exams: unlocks.includedExamIds.length,
     },
@@ -6378,12 +6253,6 @@ export async function revokePackageEnrollmentAdmin(record: PackageEnrollmentReco
       const unlockedQbDriveFileIds = Array.from(
         new Set(remaining.flatMap((e) => e.unlockedQbDriveFileIds ?? []))
       );
-      const unlockedPosterIds = Array.from(
-        new Set(remaining.flatMap((e) => e.unlockedPosterIds ?? e.includedPosterIds ?? []))
-      );
-      const unlockedPosterDriveFileIds = Array.from(
-        new Set(remaining.flatMap((e) => e.unlockedPosterDriveFileIds ?? []))
-      );
       const unlockedExamCourseIds = Array.from(
         new Set(remaining.flatMap((e) => e.unlockedExamCourseIds ?? e.includedExamCourseIds))
       );
@@ -6401,8 +6270,6 @@ export async function revokePackageEnrollmentAdmin(record: PackageEnrollmentReco
         unlockedCourseDriveFileIds,
         unlockedQbIds,
         unlockedQbDriveFileIds,
-        unlockedPosterIds,
-        unlockedPosterDriveFileIds,
         unlockedExamCourseIds,
         unlockedExamIds,
         updatedBy: currentUser.email || 'admin',
@@ -6439,8 +6306,6 @@ export async function revokePackageEnrollmentAdmin(record: PackageEnrollmentReco
           unlockedCourseDriveFileIds,
           unlockedQbIds,
           unlockedQbDriveFileIds,
-          unlockedPosterIds,
-          unlockedPosterDriveFileIds,
           unlockedExamCourseIds,
           unlockedExamIds,
           enrollments: remaining,

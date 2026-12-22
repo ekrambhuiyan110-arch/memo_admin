@@ -1,19 +1,27 @@
 import { useEffect, useState } from 'react';
-import { Check, Copy, RefreshCw, Save, Settings, ShieldCheck } from 'lucide-react';
+import { Check, Copy, Palette, RefreshCw, RotateCcw, Save, Settings, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import {
   saveGlobalConfig,
+  saveReaderSettings,
   triggerForceCatalogRefresh,
 } from '../../services/memorizerService';
-import type { GlobalAppConfig } from '../../types/memorizer';
+import {
+  DEFAULT_HEADING_COLORS,
+  type GlobalAppConfig,
+  type HeadingColors,
+  type ReaderSettings,
+} from '../../types/memorizer';
 import { formatDateTime } from '../../utils/firestore';
 import { SECTION_THEME } from '../../utils/sectionTheme';
 
 interface SettingsViewProps {
   loading: boolean;
   globalConfig: GlobalAppConfig;
+  readerSettings: ReaderSettings;
   onGlobalConfigChange: (next: GlobalAppConfig) => void;
+  onReaderSettingsChange: (next: ReaderSettings) => void;
   onCatalogVersionBumped: (nextVersion: number | null) => void;
 }
 
@@ -326,19 +334,27 @@ service cloud.firestore {
 export function SettingsView({
   loading,
   globalConfig,
+  readerSettings,
   onGlobalConfigChange,
+  onReaderSettingsChange,
   onCatalogVersionBumped,
 }: SettingsViewProps) {
   const { user } = useAuth();
   const { showToast } = useToast();
   const [form, setForm] = useState<GlobalAppConfig>(globalConfig);
+  const [headingColors, setHeadingColors] = useState<HeadingColors>(readerSettings.headingColors);
   const [saving, setSaving] = useState(false);
+  const [savingHeadings, setSavingHeadings] = useState(false);
   const [forcingRefresh, setForcingRefresh] = useState(false);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     setForm(globalConfig);
   }, [globalConfig]);
+
+  useEffect(() => {
+    setHeadingColors(readerSettings.headingColors);
+  }, [readerSettings]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -403,6 +419,68 @@ export function SettingsView({
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
       showToast('Copy failed', 'error', 'Select and copy the snippet manually.');
+    }
+  };
+
+  const isValidHexColor = (value: string) => /^#[0-9A-Fa-f]{6}$/.test(value.trim());
+
+  const handleSaveHeadingColors = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user?.email) return;
+
+    const normalized: HeadingColors = {
+      h1: headingColors.h1.trim().toUpperCase(),
+      h2: headingColors.h2.trim().toUpperCase(),
+      h3: headingColors.h3.trim().toUpperCase(),
+    };
+
+    if (
+      !isValidHexColor(normalized.h1) ||
+      !isValidHexColor(normalized.h2) ||
+      !isValidHexColor(normalized.h3)
+    ) {
+      showToast(
+        'Invalid hex colour',
+        'error',
+        'Each heading colour must be a valid 6-digit hex code (e.g. #1A4E8A).'
+      );
+      return;
+    }
+
+    setSavingHeadings(true);
+    try {
+      const saved = await saveReaderSettings(normalized, user.email);
+      setHeadingColors(saved.headingColors);
+      onReaderSettingsChange(saved);
+      showToast('Heading colours saved to appConfig/readerSettings', 'success');
+    } catch (err) {
+      showToast('Save failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSavingHeadings(false);
+    }
+  };
+
+  const handleResetHeadingColors = async () => {
+    const defaults = { ...DEFAULT_HEADING_COLORS };
+    setHeadingColors(defaults);
+    if (!user?.email) {
+      showToast('Reset to default heading colours', 'info');
+      return;
+    }
+    setSavingHeadings(true);
+    try {
+      const saved = await saveReaderSettings(defaults, user.email);
+      setHeadingColors(saved.headingColors);
+      onReaderSettingsChange(saved);
+      showToast(
+        'Heading colours reset to defaults',
+        'success',
+        `H1 ${defaults.h1} · H2 ${defaults.h2} · H3 ${defaults.h3}`
+      );
+    } catch (err) {
+      showToast('Reset failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSavingHeadings(false);
     }
   };
 
@@ -540,6 +618,153 @@ export function SettingsView({
               placeholder="Optional announcement banner"
               className="mt-1 w-full rounded-md border border-zinc-200 bg-white px-2.5 py-2 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500"
             />
+          </div>
+        </div>
+      </form>
+
+      {/* Heading colours (appConfig/readerSettings) */}
+      <form
+        onSubmit={handleSaveHeadingColors}
+        className="rounded-xl border border-slate-200/85 bg-white p-4.5 dark:border-slate-800 dark:bg-[#11141B]"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-100 pb-3 dark:border-slate-800">
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-amber-50 text-amber-600 dark:bg-amber-950/60 dark:text-amber-400">
+              <Palette className="h-3.5 w-3.5" />
+            </span>
+            <div>
+              <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Heading colours
+              </h2>
+              <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                Saved to appConfig/readerSettings
+                {readerSettings.updatedBy ? ` · Updated by ${readerSettings.updatedBy}` : ''}
+                {readerSettings.updatedAt ? ` (${formatDateTime(readerSettings.updatedAt)})` : ''}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={savingHeadings || loading}
+              onClick={handleResetHeadingColors}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Reset</span>
+            </button>
+            <button
+              type="submit"
+              disabled={savingHeadings || loading}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white shadow-xs transition-colors hover:bg-blue-700 disabled:opacity-60"
+            >
+              <Save className="h-3.5 w-3.5" />
+              <span>{savingHeadings ? 'Saving...' : 'Save'}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
+          {(
+            [
+              { key: 'h1', label: 'Heading 1 (h1)', defaultHex: DEFAULT_HEADING_COLORS.h1 },
+              { key: 'h2', label: 'Heading 2 (h2)', defaultHex: DEFAULT_HEADING_COLORS.h2 },
+              { key: 'h3', label: 'Heading 3 (h3)', defaultHex: DEFAULT_HEADING_COLORS.h3 },
+            ] as const
+          ).map(({ key, label, defaultHex }) => {
+            const val = headingColors[key];
+            const valid = isValidHexColor(val);
+            return (
+              <div
+                key={key}
+                className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-950/60"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor={`heading-color-${key}`}
+                    className="text-xs font-semibold text-zinc-800 dark:text-zinc-200"
+                  >
+                    {label}
+                  </label>
+                  <span className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                    Default {defaultHex}
+                  </span>
+                </div>
+                <div className="mt-2.5 flex items-center gap-2">
+                  <input
+                    id={`heading-color-${key}`}
+                    type="color"
+                    value={valid ? val : defaultHex}
+                    onChange={(e) =>
+                      setHeadingColors((prev) => ({
+                        ...prev,
+                        [key]: e.target.value.toUpperCase(),
+                      }))
+                    }
+                    aria-label={`${label} colour picker`}
+                    className="h-9 w-11 shrink-0 cursor-pointer rounded border border-zinc-300 bg-white p-0.5 dark:border-zinc-700 dark:bg-zinc-900"
+                  />
+                  <input
+                    type="text"
+                    value={val}
+                    maxLength={7}
+                    onChange={(e) =>
+                      setHeadingColors((prev) => ({
+                        ...prev,
+                        [key]: e.target.value.toUpperCase(),
+                      }))
+                    }
+                    aria-label={`${label} hex value`}
+                    placeholder={defaultHex}
+                    className={`h-9 w-full rounded-md border bg-white px-2.5 font-mono text-xs uppercase text-zinc-900 focus:outline-none dark:bg-zinc-900 dark:text-zinc-100 ${
+                      valid
+                        ? 'border-zinc-200 focus:border-blue-500 dark:border-zinc-700'
+                        : 'border-red-400 focus:border-red-500 dark:border-red-600'
+                    }`}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Live miniature preview */}
+        <div className="mt-3.5 rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950">
+          <p className="mb-2 text-[10px] font-semibold uppercase tracking-wide text-zinc-400 dark:text-zinc-500">
+            Reader Heading Preview
+          </p>
+          <div className="space-y-1.5">
+            <h3
+              className="font-display text-lg font-bold"
+              style={{
+                color: isValidHexColor(headingColors.h1)
+                  ? headingColors.h1
+                  : DEFAULT_HEADING_COLORS.h1,
+              }}
+            >
+              অধ্যায় ১: বাংলা ভাষার ইতিহাস (H1)
+            </h3>
+            <h4
+              className="font-display text-sm font-semibold"
+              style={{
+                color: isValidHexColor(headingColors.h2)
+                  ? headingColors.h2
+                  : DEFAULT_HEADING_COLORS.h2,
+              }}
+            >
+              ১.১ প্রাচীন ও মধ্যযুগের ধারা (H2)
+            </h4>
+            <h5
+              className="font-display text-xs font-semibold"
+              style={{
+                color: isValidHexColor(headingColors.h3)
+                  ? headingColors.h3
+                  : DEFAULT_HEADING_COLORS.h3,
+              }}
+            >
+              গুরুত্বপূর্ণ নোট ও পরীক্ষার টিপস (H3)
+            </h5>
           </div>
         </div>
       </form>

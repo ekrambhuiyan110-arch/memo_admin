@@ -52,6 +52,7 @@ import {
   splitCourseFileIntoSheets,
   syncDriveFilesToCatalog,
   toggleContentCatalogPublished,
+  updateBookKind,
 } from '../../services/memorizerService';
 import {
   downloadBookStarterTemplate,
@@ -60,6 +61,7 @@ import {
 } from '../../services/templateGenerator';
 import type {
   AdminSection,
+  BookKind,
   ContentCatalogItem,
   ContentCatalogType,
   DriveFileItem,
@@ -127,15 +129,14 @@ const CONFIG_BY_TYPE: Record<ContentCatalogType, DriveCatalogConfig> = {
     supportsDriveScan: true,
     suggestedCategories: ['Editorial', 'Vocabulary', 'Grammar', 'BCS', 'IELTS'],
   },
-  poster: {
-    heading: 'Posters',
-    singular: 'Poster',
-    addLabel: '+ Add Poster',
-    emptyDescription: 'No posters found.',
-    supportsDriveScan: true,
-    suggestedCategories: ['আন্তর্জাতিক', 'বাংলাদেশ', 'অর্থনীতি', 'বিজ্ঞান', 'সম্পাদকীয়'],
-  },
 };
+
+function isPdfOrWordBookItem(item: ContentCatalogItem): boolean {
+  const haystack = `${item.fileName || ''} ${item.subtitle || ''} ${item.title || ''}`.toLowerCase();
+  if (/\.(pdf|docx|doc|rtf)(\b|$)/i.test(haystack)) return true;
+  if ((item.sourceUrl || '').toLowerCase().includes('docs.google.com/document')) return true;
+  return false;
+}
 
 interface DriveCatalogViewProps {
   type: ContentCatalogType;
@@ -174,7 +175,6 @@ export function DriveCatalogView({
     book: 'books_catalog',
     qb: 'qb_catalog',
     article: 'articles_catalog',
-    poster: 'posters_catalog',
   };
   const sectionTheme = SECTION_THEME[sectionMap[type]];
   const HeaderIcon =
@@ -188,6 +188,7 @@ export function DriveCatalogView({
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [bookKindFilter, setBookKindFilter] = useState<'all' | BookKind>('all');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
   const [scanningDrive, setScanningDrive] = useState(false);
@@ -220,6 +221,7 @@ export function DriveCatalogView({
     courseKey: '',
     linkedBookIds: [],
     linkedBookTitles: [],
+    bookKind: 'ebook',
     sortOrder: 1,
   });
 
@@ -323,6 +325,10 @@ export function DriveCatalogView({
         if (statusFilter === 'inactive' && item.isPublished) return false;
       }
       if (categoryFilter !== 'all' && item.category.trim() !== categoryFilter) return false;
+      if (type === 'book' && bookKindFilter !== 'all') {
+        const effectiveKind: BookKind = item.bookKind === 'summary' ? 'summary' : 'ebook';
+        if (effectiveKind !== bookKindFilter) return false;
+      }
       if (!q) return true;
       return (
         item.title.toLowerCase().includes(q) ||
@@ -332,13 +338,14 @@ export function DriveCatalogView({
         item.id.toLowerCase().includes(q)
       );
     });
-  }, [itemsOfType, statusFilter, categoryFilter, searchQuery]);
+  }, [itemsOfType, statusFilter, categoryFilter, bookKindFilter, searchQuery, type]);
 
   // Reset filters/selection when switching between Courses / Books / Question Bank / Articles
   useEffect(() => {
     setSearchQuery('');
     setStatusFilter('all');
     setCategoryFilter('all');
+    setBookKindFilter('all');
     setSelectedIds(new Set());
     setDriveScanError(null);
     setAnalyticsItem(null);
@@ -659,6 +666,30 @@ export function DriveCatalogView({
     }
   };
 
+  const handleChangeBookKind = async (item: ContentCatalogItem, nextKind: BookKind) => {
+    if (!user?.email || !user?.uid) return;
+    const currentKind: BookKind = item.bookKind === 'summary' ? 'summary' : 'ebook';
+    if (currentKind === nextKind) return;
+
+    setBusyId(item.id);
+    try {
+      const nextVersion = await updateBookKind(item.id, nextKind, user.email, user.uid);
+      onItemsChange(
+        items.map((it) => (it.id === item.id ? { ...it, bookKind: nextKind } : it))
+      );
+      onCatalogVersionBumped(nextVersion);
+      showToast(
+        nextKind === 'summary' ? 'Marked as Summary' : 'Marked as eBook',
+        'success',
+        item.title
+      );
+    } catch (err) {
+      showToast('Update failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleActivateAll = async () => {
     if (!user?.email || !user?.uid) return;
     const inactiveIds = activeCatalogItems.filter((i) => !i.isPublished).map((i) => i.id);
@@ -835,6 +866,7 @@ export function DriveCatalogView({
       courseKey: '',
       linkedBookIds: [],
       linkedBookTitles: [],
+      bookKind: 'ebook',
       sortOrder: activeCatalogItems.length + 1,
     });
     setModalOpen(true);
@@ -859,6 +891,7 @@ export function DriveCatalogView({
       splitBySheet: item.splitBySheet,
       linkedBookIds: item.linkedBookIds ? [...item.linkedBookIds] : [],
       linkedBookTitles: item.linkedBookTitles ? [...item.linkedBookTitles] : [],
+      bookKind: item.type === 'book' ? (item.bookKind === 'summary' ? 'summary' : 'ebook') : undefined,
       sortOrder: item.sortOrder,
     });
     setModalOpen(true);
@@ -938,6 +971,11 @@ export function DriveCatalogView({
           ? {
               linkedBookIds: nextLinkedBookIds,
               linkedBookTitles: nextLinkedBookTitles,
+            }
+          : {}),
+        ...(type === 'book'
+          ? {
+              bookKind: form.bookKind === 'summary' ? 'summary' : 'ebook',
             }
           : {}),
         updatedBy: user.email,
@@ -1200,6 +1238,19 @@ export function DriveCatalogView({
                 ))}
               </select>
             )}
+
+            {type === 'book' && (
+              <select
+                value={bookKindFilter}
+                onChange={(e) => setBookKindFilter(e.target.value as 'all' | BookKind)}
+                aria-label="Filter by book kind"
+                className="h-8 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-800 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:focus:bg-slate-950"
+              >
+                <option value="all">All Types</option>
+                <option value="ebook">eBook</option>
+                <option value="summary">Summary</option>
+              </select>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1312,6 +1363,7 @@ export function DriveCatalogView({
                   <th className={EXCEL_TH_INDEX}>#</th>
                   <th className={EXCEL_TH}>Title</th>
                   <th className={EXCEL_TH}>Category</th>
+                  {type === 'book' && <th className={EXCEL_TH}>Type</th>}
                   <th className={EXCEL_TH}>Status</th>
                   <th className={`${EXCEL_TH} text-right`}>Actions</th>
                 </tr>
@@ -1372,6 +1424,30 @@ export function DriveCatalogView({
                       >
                         {item.category || 'General'}
                       </td>
+                      {type === 'book' && (
+                        <td className={`${EXCEL_TD} whitespace-nowrap`}>
+                          {isPdfOrWordBookItem(item) ? (
+                            <select
+                              value={item.bookKind === 'summary' ? 'summary' : 'ebook'}
+                              disabled={isBusy || item.isDeleted}
+                              onChange={(e) =>
+                                void handleChangeBookKind(item, e.target.value as BookKind)
+                              }
+                              aria-label={`Book type for ${item.title}`}
+                              className={`h-7 rounded-md border px-2 text-[11px] font-medium focus:outline-none disabled:opacity-55 ${
+                                item.bookKind === 'summary'
+                                  ? 'border-amber-200 bg-amber-50 text-amber-800 focus:border-amber-400 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300'
+                                  : 'border-slate-200 bg-white text-slate-700 focus:border-blue-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200'
+                              }`}
+                            >
+                              <option value="ebook">ebook</option>
+                              <option value="summary">summary</option>
+                            </select>
+                          ) : (
+                            <span className="text-[11px] text-zinc-400 dark:text-zinc-500">—</span>
+                          )}
+                        </td>
+                      )}
                       <td className={`${EXCEL_TD} whitespace-nowrap`}>
                         <StatusBadge
                           tone={
@@ -1632,6 +1708,27 @@ export function DriveCatalogView({
                   className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                 />
               </div>
+
+              {type === 'book' && (
+                <div>
+                  <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                    Book Kind (bookKind)
+                  </label>
+                  <select
+                    value={form.bookKind === 'summary' ? 'summary' : 'ebook'}
+                    onChange={(e) =>
+                      setForm({ ...form, bookKind: e.target.value as BookKind })
+                    }
+                    className="mt-1 h-8 w-full max-w-xs rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  >
+                    <option value="ebook">ebook (default)</option>
+                    <option value="summary">summary</option>
+                  </select>
+                  <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                    Preserved automatically when re-syncing from Google Drive.
+                  </p>
+                </div>
+              )}
 
               {type === 'course' && (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
