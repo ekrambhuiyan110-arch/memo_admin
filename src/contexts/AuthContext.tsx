@@ -31,6 +31,7 @@ interface AuthContextValue {
   driveTokenExpiresAt: number | null;
   reconnectingDrive: boolean;
   signInWithGoogle: () => Promise<void>;
+  signInBasicWithGoogle: () => Promise<User | null>;
   reconnectGoogleDrive: () => Promise<string | null>;
   clearDriveToken: () => void;
   signOutUser: () => Promise<void>;
@@ -254,6 +255,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const signInBasicWithGoogle = async (): Promise<User | null> => {
+    if (!auth) return null;
+    setAuthError(null);
+    const basicProvider = new GoogleAuthProvider();
+    try {
+      const result = await signInWithPopup(auth, basicProvider);
+      return result.user ?? null;
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'auth/popup-closed-by-user') {
+        setAuthError('সাইন-ইন বাতিল করা হয়েছে।');
+      } else if (code === 'auth/popup-blocked') {
+        setAuthError('ব্রাউজার পপ-আপ ব্লক করেছে। পপ-আপ অনুমতি দিয়ে আবার চেষ্টা করুন।');
+      } else {
+        setAuthError(err instanceof Error ? err.message : 'Google সাইন-ইন ব্যর্থ হয়েছে।');
+      }
+      return null;
+    }
+  };
+
   const reconnectGoogleDrive = async (): Promise<string | null> => {
     if (!auth) return null;
     setReconnectingDrive(true);
@@ -311,6 +332,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         driveTokenExpiresAt,
         reconnectingDrive,
         signInWithGoogle,
+        signInBasicWithGoogle,
         reconnectGoogleDrive,
         clearDriveToken,
         signOutUser,

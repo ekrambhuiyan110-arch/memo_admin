@@ -4,6 +4,7 @@ import { AuthGate } from './components/AuthGate';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { GlobalTooltip } from './components/GlobalTooltip';
 import { PackageStorefrontView } from './components/storefront/PackageStorefrontView';
+import { PublicExamPortalView } from './components/storefront/PublicExamPortalView';
 import { CourseThemesView } from './components/views/CourseThemesView';
 import { DriveCatalogView } from './components/views/DriveCatalogView';
 import { ExamsHierarchyView } from './components/views/ExamsHierarchyView';
@@ -50,17 +51,51 @@ import {
   type UserProfile,
 } from './types/memorizer';
 
-function detectInitialStorefrontState(): {
-  isStorefront: boolean;
+function detectInitialRouteState(): {
+  viewMode: 'admin' | 'storefront' | 'exams';
   packageId: string | null;
+  examId: string | null;
+  examCourseId: string | null;
 } {
   if (typeof window === 'undefined') {
-    return { isStorefront: false, packageId: null };
+    return { viewMode: 'admin', packageId: null, examId: null, examCourseId: null };
   }
   const url = new URL(window.location.href);
+  const path = url.pathname.toLowerCase();
+
+  // Public Web Exam Portal routes
+  const examParam = url.searchParams.get('exam');
+  const examCourseParam = url.searchParams.get('examCourse') || url.searchParams.get('examcourse');
+  const examsFlag = url.searchParams.get('exams');
+  const pathExamMatch = url.pathname.match(/^\/exams\/([^/]+)\/?$/i);
+
+  if (pathExamMatch?.[1]) {
+    let decoded = pathExamMatch[1];
+    try {
+      decoded = decodeURIComponent(pathExamMatch[1]);
+    } catch {
+      // Keep raw segment
+    }
+    return {
+      viewMode: 'exams',
+      packageId: null,
+      examId: decoded.trim() || null,
+      examCourseId: null,
+    };
+  }
+
+  if (examParam || examCourseParam || examsFlag !== null || path === '/exams' || path === '/exams/') {
+    return {
+      viewMode: 'exams',
+      packageId: null,
+      examId: examParam ? examParam.trim() : null,
+      examCourseId: examCourseParam ? examCourseParam.trim() : null,
+    };
+  }
+
+  // Public Storefront routes
   const enrollParam = url.searchParams.get('enroll') || url.searchParams.get('package');
   const packagesFlag = url.searchParams.get('packages') || url.searchParams.get('store');
-  const path = url.pathname.toLowerCase();
 
   if (
     enrollParam ||
@@ -70,17 +105,21 @@ function detectInitialStorefrontState(): {
     path.startsWith('/checkout')
   ) {
     return {
-      isStorefront: true,
+      viewMode: 'storefront',
       packageId: enrollParam ? enrollParam.trim() : null,
+      examId: null,
+      examCourseId: null,
     };
   }
-  return { isStorefront: false, packageId: null };
+  return { viewMode: 'admin', packageId: null, examId: null, examCourseId: null };
 }
 
 function DashboardShell({
   onOpenStorefront,
+  onOpenExamsPortal,
 }: {
   onOpenStorefront: (packageId?: string) => void;
+  onOpenExamsPortal: (examId?: string, courseId?: string) => void;
 }) {
   const { isAuthorizedAdmin } = useAuth();
   const { showToast } = useToast();
@@ -230,6 +269,7 @@ function DashboardShell({
       onRefreshAll={() => loadAllData(true)}
       isRefreshing={refreshing}
       onOpenStorefront={() => onOpenStorefront()}
+      onOpenExamsPortal={() => onOpenExamsPortal()}
     >
       {activeSection === 'overview' && (
         <OverviewView
@@ -288,6 +328,7 @@ function DashboardShell({
           onCatalogVersionBumped={handleCatalogVersionBumped}
           onOpenExamLeaderboard={handleOpenExamLeaderboard}
           onOpenTemplatesGuide={handleOpenTemplatesGuide}
+          onOpenExamsPortal={onOpenExamsPortal}
           onOpenCourseThemes={(courseId) => {
             setSelectedThemeCourseId(courseId ?? null);
             setActiveSection('course_themes');
@@ -420,13 +461,15 @@ function DashboardShell({
 
 function AppRouter() {
   const { isAuthorizedAdmin } = useAuth();
-  const [initialState] = useState(() => detectInitialStorefrontState());
-  const [viewMode, setViewMode] = useState<'admin' | 'storefront'>(() =>
-    initialState.isStorefront ? 'storefront' : 'admin'
+  const [initialState] = useState(() => detectInitialRouteState());
+  const [viewMode, setViewMode] = useState<'admin' | 'storefront' | 'exams'>(
+    initialState.viewMode
   );
   const [storefrontPackageId, setStorefrontPackageId] = useState<string | null>(
     initialState.packageId
   );
+  const [portalExamId, setPortalExamId] = useState<string | null>(initialState.examId);
+  const [portalCourseId, setPortalCourseId] = useState<string | null>(initialState.examCourseId);
 
   const openStorefront = useCallback((packageId?: string) => {
     const cleanId = packageId?.trim() || null;
@@ -434,6 +477,10 @@ function AppRouter() {
     setViewMode('storefront');
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
+      url.searchParams.delete('exam');
+      url.searchParams.delete('examCourse');
+      url.searchParams.delete('examcourse');
+      url.searchParams.delete('exams');
       if (cleanId) {
         url.searchParams.set('enroll', cleanId);
         url.searchParams.delete('packages');
@@ -441,20 +488,54 @@ function AppRouter() {
         url.searchParams.delete('enroll');
         url.searchParams.set('packages', '1');
       }
-      window.history.replaceState({}, '', `${url.pathname}${url.search}`);
+      window.history.replaceState({}, '', `/${url.search}`);
     }
   }, []);
+
+  const syncExamPortalUrl = useCallback((examId: string | null, courseId: string | null) => {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.origin + '/');
+    if (examId) {
+      url.searchParams.set('exam', examId);
+    } else if (courseId) {
+      url.searchParams.set('examCourse', courseId);
+    } else {
+      url.searchParams.set('exams', '1');
+    }
+    window.history.replaceState({}, '', `${url.pathname}${url.search}`);
+  }, []);
+
+  const openExamsPortal = useCallback(
+    (examId?: string, courseId?: string) => {
+      const cleanExamId = examId?.trim() || null;
+      const cleanCourseId = courseId?.trim() || null;
+      setPortalExamId(cleanExamId);
+      setPortalCourseId(cleanCourseId);
+      setViewMode('exams');
+      syncExamPortalUrl(cleanExamId, cleanCourseId);
+    },
+    [syncExamPortalUrl]
+  );
 
   const openAdmin = useCallback(() => {
     setViewMode('admin');
     if (typeof window !== 'undefined') {
-      const url = new URL(window.location.href);
-      url.searchParams.delete('enroll');
-      url.searchParams.delete('package');
-      url.searchParams.delete('packages');
       window.history.replaceState({}, '', `/`);
     }
   }, []);
+
+  if (viewMode === 'exams') {
+    return (
+      <PublicExamPortalView
+        initialExamId={portalExamId}
+        initialCourseId={portalCourseId}
+        isAdmin={isAuthorizedAdmin}
+        onOpenAdminPanel={openAdmin}
+        onOpenStorefront={() => openStorefront()}
+        onNavigateUrl={syncExamPortalUrl}
+      />
+    );
+  }
 
   if (viewMode === 'storefront') {
     return (
@@ -469,7 +550,10 @@ function AppRouter() {
 
   return (
     <AuthGate onOpenStorefront={() => openStorefront()}>
-      <DashboardShell onOpenStorefront={openStorefront} />
+      <DashboardShell
+        onOpenStorefront={openStorefront}
+        onOpenExamsPortal={openExamsPortal}
+      />
     </AuthGate>
   );
 }

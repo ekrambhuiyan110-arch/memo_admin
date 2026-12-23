@@ -17,6 +17,7 @@ import {
   FileSpreadsheet,
   FileText,
   FolderPlus,
+  Globe,
   HardDrive,
   Palette,
   Pencil,
@@ -25,6 +26,7 @@ import {
   Power,
   RefreshCw,
   Search,
+  Share2,
   Smartphone,
   Trash2,
   Trophy,
@@ -124,6 +126,7 @@ interface ExamsHierarchyViewProps {
   onOpenExamLeaderboard: (examId: string) => void;
   onOpenTemplatesGuide?: (tab: 'exam') => void;
   onOpenCourseThemes?: (courseId?: string) => void;
+  onOpenExamsPortal?: (examId?: string, courseId?: string) => void;
 }
 
 const EMPTY_COURSE_FORM: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'> = {
@@ -279,6 +282,7 @@ export function ExamsHierarchyView({
   onOpenExamLeaderboard,
   onOpenTemplatesGuide,
   onOpenCourseThemes,
+  onOpenExamsPortal,
 }: ExamsHierarchyViewProps) {
   const { user, driveAccessToken, reconnectGoogleDrive, clearDriveToken, reconnectingDrive } =
     useAuth();
@@ -2752,6 +2756,45 @@ export function ExamsHierarchyView({
                       </button>
                       <button
                         type="button"
+                        onClick={async () => {
+                          const shareUrl = `${window.location.origin}/?exam=${encodeURIComponent(item.examId)}`;
+                          try {
+                            await navigator.clipboard.writeText(shareUrl);
+                            showToast('Web Exam link copied', 'success');
+                          } catch {
+                            showToast('Copy failed', 'error');
+                          }
+                        }}
+                        data-tip="Copy Web Exam Link"
+                        aria-label={`Copy web exam link for ${item.title}`}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
+                      >
+                        <Share2 className="h-3.5 w-3.5" />
+                      </button>
+                      {onOpenExamsPortal ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenExamsPortal(item.examId)}
+                          data-tip="Open Web Exam"
+                          aria-label={`Open web exam ${item.title}`}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:border-emerald-300 hover:text-emerald-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:border-emerald-700 dark:hover:text-emerald-300"
+                        >
+                          <Globe className="h-3.5 w-3.5" />
+                        </button>
+                      ) : (
+                        <a
+                          href={`/?exam=${encodeURIComponent(item.examId)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          data-tip="Open Web Exam"
+                          aria-label={`Open web exam ${item.title}`}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:border-emerald-300 hover:text-emerald-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:border-emerald-700 dark:hover:text-emerald-300"
+                        >
+                          <Globe className="h-3.5 w-3.5" />
+                        </a>
+                      )}
+                      <button
+                        type="button"
                         onClick={() => onOpenExamLeaderboard(item.examId)}
                         data-tip="Leaderboard"
                         aria-label={`Leaderboard for ${item.title}`}
@@ -3665,6 +3708,35 @@ export function ExamsHierarchyView({
                             className="inline-flex h-7 w-7 items-center justify-center rounded border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
                           >
                             <FileSpreadsheet className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const shareUrl = `${window.location.origin}/?examCourse=${encodeURIComponent(course.courseId)}`;
+                            try {
+                              await navigator.clipboard.writeText(shareUrl);
+                              showToast('Course web exam link copied', 'success');
+                            } catch {
+                              showToast('Copy failed', 'error');
+                            }
+                          }}
+                          data-tip="Copy Course Exam Link"
+                          aria-label={`Copy web exam link for course ${course.title}`}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
+                        >
+                          <Share2 className="h-3.5 w-3.5" />
+                        </button>
+                        {onOpenExamsPortal && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenExamsPortal(undefined, course.courseId)}
+                            data-tip="Open Course Web Exams"
+                            aria-label={`Open web exams for course ${course.title}`}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:border-emerald-300 hover:text-emerald-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-emerald-700 dark:hover:text-emerald-300"
+                          >
+                            <Globe className="h-3.5 w-3.5" />
                           </button>
                         )}
 

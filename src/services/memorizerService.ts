@@ -6596,3 +6596,201 @@ export async function testBackupFolderScan(
   return payload;
 }
 
+export interface SubmitWebExamAttemptInput {
+  userId: string;
+  participantName: string;
+  exam: ExamControlItem;
+  obtainedMarks: number;
+  totalMarks: number;
+  correctCount: number;
+  wrongCount: number;
+  skippedCount: number;
+  durationSecondsUsed: number;
+  passed: boolean;
+}
+
+export interface SubmitWebExamAttemptResult {
+  attemptId: string;
+  leaderboardUpdated: boolean;
+  courseLeaderboardUpdated: boolean;
+  isNewBest: boolean;
+}
+
+/**
+ * Persists a signed-in student's web exam attempt and updates the exam/course leaderboards.
+ * Uses only client-side Firestore SDK calls compliant with existing firestore.rules.
+ */
+export async function submitWebExamAttempt(
+  input: SubmitWebExamAttemptInput
+): Promise<SubmitWebExamAttemptResult> {
+  const firestore = requireDb();
+  const uid = input.userId.trim();
+  if (!uid) {
+    throw new Error('Sign in required to save exam result.');
+  }
+
+  const safeName = (input.participantName.trim() || 'Student').slice(0, 120);
+  const examDocId = sanitizeDocId(input.exam.examId);
+  if (!examDocId) {
+    throw new Error('Invalid exam ID.');
+  }
+  const courseDocId = sanitizeDocId(input.exam.courseId || '');
+  const obtainedMarks = Number(input.obtainedMarks.toFixed(2));
+  const totalMarks = Number(input.totalMarks.toFixed(2));
+  const durationSecondsUsed = Math.max(0, Math.round(input.durationSecondsUsed));
+  const nowAttemptId = `web_${examDocId}_${Date.now()}`;
+  const isRunningAttempt = input.exam.status === 'Running';
+
+  await setDoc(doc(firestore, 'users', uid, 'examAttempts', nowAttemptId), {
+    id: nowAttemptId,
+    examId: input.exam.examId,
+    examDocId,
+    examCourseId: input.exam.courseId || '',
+    examTitle: input.exam.title,
+    obtainedMarks,
+    totalMarks,
+    correctCount: input.correctCount,
+    wrongCount: input.wrongCount,
+    skippedCount: input.skippedCount,
+    durationSecondsUsed,
+    passed: input.passed,
+    isRunningAttempt,
+    source: 'web',
+    attemptedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  let leaderboardUpdated = false;
+  let isNewBest = true;
+
+  try {
+    const lbRef = doc(firestore, 'examLeaderboards', examDocId, 'entries', uid);
+    const existingSnap = await getDoc(lbRef);
+    if (existingSnap.exists()) {
+      const prev = existingSnap.data();
+      const prevMarks = Number(prev.obtainedMarks ?? -Infinity);
+      const prevDur = Number(prev.durationSecondsUsed ?? Infinity);
+      isNewBest =
+        obtainedMarks > prevMarks ||
+        (obtainedMarks === prevMarks && durationSecondsUsed <= prevDur);
+    }
+
+    if (isNewBest) {
+      await setDoc(
+        lbRef,
+        {
+          userId: uid,
+          examId: examDocId,
+          rawExamId: input.exam.examId,
+          examCourseId: input.exam.courseId || '',
+          participantName: safeName,
+          obtainedMarks,
+          totalMarks,
+          correctCount: input.correctCount,
+          wrongCount: input.wrongCount,
+          skippedCount: input.skippedCount,
+          durationSecondsUsed,
+          passed: input.passed,
+          attemptedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      leaderboardUpdated = true;
+    }
+  } catch {
+    // Attempt is already saved even if leaderboard write fails
+  }
+
+  let courseLeaderboardUpdated = false;
+  if (courseDocId && input.exam.courseId) {
+    try {
+      const attemptsSnap = await getDocs(
+        query(
+          collection(firestore, 'users', uid, 'examAttempts'),
+          where('examCourseId', '==', input.exam.courseId)
+        )
+      );
+      const bestByExam = new Map<
+        string,
+        {
+          obtainedMarks: number;
+          totalMarks: number;
+          durationSecondsUsed: number;
+          correctCount: number;
+          wrongCount: number;
+        }
+      >();
+      attemptsSnap.docs.forEach((d) => {
+        const data = d.data();
+        const key = sanitizeDocId(String(data.examId ?? d.id));
+        if (!key) return;
+        const candMarks = Number(data.obtainedMarks ?? 0);
+        const candTotal = Number(data.totalMarks ?? 0);
+        const candDur = Math.max(0, Number(data.durationSecondsUsed ?? 0));
+        const candCorrect = Math.max(0, Number(data.correctCount ?? 0));
+        const candWrong = Math.max(0, Number(data.wrongCount ?? 0));
+        const prev = bestByExam.get(key);
+        if (
+          !prev ||
+          candMarks > prev.obtainedMarks ||
+          (candMarks === prev.obtainedMarks && candDur < prev.durationSecondsUsed)
+        ) {
+          bestByExam.set(key, {
+            obtainedMarks: candMarks,
+            totalMarks: candTotal,
+            durationSecondsUsed: candDur,
+            correctCount: candCorrect,
+            wrongCount: candWrong,
+          });
+        }
+      });
+
+      let totalObtained = 0;
+      let totalPossible = 0;
+      let totalDuration = 0;
+      let totalCorrect = 0;
+      let totalAttempted = 0;
+      bestByExam.forEach((entry) => {
+        totalObtained += entry.obtainedMarks;
+        totalPossible += entry.totalMarks;
+        totalDuration += entry.durationSecondsUsed;
+        totalCorrect += entry.correctCount;
+        totalAttempted += entry.correctCount + entry.wrongCount;
+      });
+      const avgAccuracyPercent =
+        totalAttempted > 0
+          ? Number(((totalCorrect / totalAttempted) * 100).toFixed(1))
+          : totalPossible > 0
+          ? Number(Math.max(0, (totalObtained / totalPossible) * 100).toFixed(1))
+          : 0;
+
+      await setDoc(
+        doc(firestore, 'examCourseLeaderboards', courseDocId, 'entries', uid),
+        {
+          userId: uid,
+          courseId: courseDocId,
+          rawCourseId: input.exam.courseId,
+          participantName: safeName,
+          totalObtainedMarks: Number(totalObtained.toFixed(2)),
+          totalPossibleMarks: Number(totalPossible.toFixed(2)),
+          examsParticipated: bestByExam.size,
+          avgAccuracyPercent,
+          totalDurationSeconds: Math.round(totalDuration),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      courseLeaderboardUpdated = true;
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  return {
+    attemptId: nowAttemptId,
+    leaderboardUpdated,
+    courseLeaderboardUpdated,
+    isNewBest,
+  };
+}

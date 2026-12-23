@@ -9,6 +9,7 @@ import {
   FileSpreadsheet,
   FileText,
   FolderKanban,
+  GraduationCap,
   HardDrive,
   HelpCircle,
   LayoutDashboard,
@@ -68,6 +69,7 @@ interface AdminLayoutProps {
   onRefreshAll: () => void;
   isRefreshing: boolean;
   onOpenStorefront?: () => void;
+  onOpenExamsPortal?: () => void;
   children: React.ReactNode;
 }
 
@@ -78,6 +80,7 @@ export function AdminLayout({
   onRefreshAll,
   isRefreshing,
   onOpenStorefront,
+  onOpenExamsPortal,
   children,
 }: AdminLayoutProps) {
   const {
@@ -369,6 +372,19 @@ export function AdminLayout({
                 data-tip-pos="bottom"
               >
                 <HardDrive className={`h-3.5 w-3.5 ${reconnectingDrive ? 'animate-pulse' : ''}`} />
+              </button>
+            )}
+
+            {onOpenExamsPortal && (
+              <button
+                type="button"
+                onClick={onOpenExamsPortal}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-indigo-200/80 bg-indigo-50 text-indigo-600 transition-colors hover:bg-indigo-100 dark:border-indigo-800/70 dark:bg-indigo-950/50 dark:text-indigo-400 dark:hover:bg-indigo-950"
+                aria-label="Web Exams Portal"
+                data-tip="Web Exams Portal"
+                data-tip-pos="bottom"
+              >
+                <GraduationCap className="h-3.5 w-3.5" />
               </button>
             )}
 
