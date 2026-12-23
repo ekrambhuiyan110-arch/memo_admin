@@ -68,6 +68,41 @@ async function fetchPublicDriveFolderViaProxy(
   return Array.isArray(payload.files) ? payload.files : [];
 }
 
+async function tryDirectPublicDriveDownload(
+  fileId: string,
+  mimeType?: string
+): Promise<ArrayBuffer | null> {
+  const isGoogleSheet = mimeType === 'application/vnd.google-apps.spreadsheet';
+  const candidateUrls = isGoogleSheet
+    ? [
+        `https://docs.google.com/spreadsheets/d/${encodeURIComponent(fileId)}/export?format=xlsx`,
+        `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`,
+      ]
+    : [
+        `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`,
+        `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}&confirm=t`,
+        `https://docs.google.com/spreadsheets/d/${encodeURIComponent(fileId)}/export?format=xlsx`,
+      ];
+
+  for (const url of candidateUrls) {
+    try {
+      const res = await fetch(url, { mode: 'cors', redirect: 'follow' });
+      if (!res.ok) continue;
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      const buf = await res.arrayBuffer();
+      if (buf.byteLength === 0) continue;
+      if (contentType.includes('text/html')) {
+        const preview = new TextDecoder().decode(buf.slice(0, 512)).toLowerCase();
+        if (preview.includes('<html') || preview.includes('<!doctype')) continue;
+      }
+      return buf;
+    } catch {
+      // Likely CORS-blocked in browser; try next candidate
+    }
+  }
+  return null;
+}
+
 async function fetchPublicDriveFileViaProxy(
   fileId: string,
   mimeType?: string,
@@ -75,18 +110,38 @@ async function fetchPublicDriveFileViaProxy(
 ): Promise<ArrayBuffer> {
   const params = new URLSearchParams({ fileId, _ts: String(Date.now()) });
   if (mimeType) params.set('mimeType', mimeType);
-  const res = await fetch(`/api/drive/public-file?${params.toString()}`, {
-    cache: 'no-store',
-  });
-  if (!res.ok) {
-    const payload = (await res.json().catch(() => ({}))) as { error?: string };
-    const msg = payload.error || `Failed to download Drive file (${res.status}).`;
-    if (res.status === 401 || res.status === 403) {
-      throw new DriveAuthError(msg, tokenExpired);
+  let proxyStatus: number | null = null;
+  let proxyMessage: string | null = null;
+
+  try {
+    const res = await fetch(`/api/drive/public-file?${params.toString()}`, {
+      cache: 'no-store',
+    });
+    if (res.ok) {
+      return await res.arrayBuffer();
     }
-    throw new Error(msg);
+    proxyStatus = res.status;
+    const payload = (await res.json().catch(() => ({}))) as { error?: string };
+    proxyMessage = payload.error || null;
+  } catch {
+    proxyStatus = null;
   }
-  return await res.arrayBuffer();
+
+  // Fallback for static/shared preview deployments where /api/drive/public-file is unavailable (e.g. 404)
+  const directBuf = await tryDirectPublicDriveDownload(fileId, mimeType);
+  if (directBuf) {
+    return directBuf;
+  }
+
+  const msg =
+    proxyMessage ||
+    (proxyStatus === 404
+      ? 'ওয়েব এক্সাম প্রশ্ন এখনো Firestore-এ সংরক্ষিত হয়নি এবং এই হোস্টে Drive proxy পাওয়া যায়নি (404)।'
+      : `Failed to download Drive file (${proxyStatus ?? 'network error'}).`);
+  if (proxyStatus === 401 || proxyStatus === 403) {
+    throw new DriveAuthError(msg, tokenExpired);
+  }
+  throw new Error(msg);
 }
 
 async function listSingleDriveFolderFiles(

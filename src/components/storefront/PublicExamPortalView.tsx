@@ -48,6 +48,8 @@ import {
   fetchExamControls,
   fetchExamCourseCatalog,
   fetchExamLeaderboard,
+  fetchWebExamSnapshot,
+  saveWebExamSnapshot,
   submitWebExamAttempt,
 } from '../../services/memorizerService';
 import type {
@@ -163,7 +165,15 @@ export function PublicExamPortalView({
   onOpenStorefront,
   onNavigateUrl,
 }: PublicExamPortalViewProps) {
-  const { user, driveAccessToken, clearDriveToken, signInBasicWithGoogle, signOutUser } = useAuth();
+  const {
+    user,
+    driveAccessToken,
+    clearDriveToken,
+    reconnectGoogleDrive,
+    reconnectingDrive,
+    signInBasicWithGoogle,
+    signOutUser,
+  } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const { showToast } = useToast();
 
@@ -352,27 +362,30 @@ export function PublicExamPortalView({
   );
 
   const loadQuestionsForExam = useCallback(
-    async (exam: ExamControlItem, course: ExamCourseCatalogItem | null) => {
+    async (
+      exam: ExamControlItem,
+      course: ExamCourseCatalogItem | null,
+      overrideDriveToken?: string | null
+    ) => {
       const fileRef =
         exam.driveFileId ||
         exam.sourceUrl?.trim() ||
         course?.driveFileId ||
         course?.sourceUrl?.trim();
 
-      if (!fileRef) {
-        setQuestions([]);
-        setQuestionsError('এই পরীক্ষার প্রশ্ন ফাইলটি এখনো যুক্ত করা হয়নি।');
-        return;
-      }
+      const activeToken =
+        overrideDriveToken !== undefined
+          ? overrideDriveToken
+          : isAdmin
+          ? driveAccessToken
+          : null;
 
       setQuestionsLoading(true);
       setQuestionsError(null);
-      try {
-        const buffer = await downloadDriveWorkbookBuffer(
-          fileRef,
-          undefined,
-          isAdmin ? driveAccessToken : null
-        );
+
+      const loadFromDrive = async (): Promise<ParsedExamQuestion[] | null> => {
+        if (!fileRef) return null;
+        const buffer = await downloadDriveWorkbookBuffer(fileRef, undefined, activeToken);
         const parsed = parseExamWorkbookBuffer(
           buffer,
           exam.sourceUrl || course?.sourceUrl || '',
@@ -411,18 +424,72 @@ export function PublicExamPortalView({
           }
         }
 
-        setQuestions(resolved);
-        if (resolved.length === 0) {
-          setQuestionsError('এই পরীক্ষার জন্য কোনো প্রশ্ন পাওয়া যায়নি।');
+        return resolved;
+      };
+
+      try {
+        // 1) For non-admin visitors (or when admin has no active Drive token),
+        // load instantly from Firestore snapshot first (works on every host with zero 404/CORS issues).
+        if (!activeToken) {
+          const cached = await fetchWebExamSnapshot(exam.examId);
+          if (cached && cached.length > 0) {
+            setQuestions(cached);
+            setQuestionsLoading(false);
+            return;
+          }
         }
+
+        // 2) Try Drive (with admin OAuth token when available, or public export fallback)
+        if (!fileRef) {
+          const cached = await fetchWebExamSnapshot(exam.examId);
+          if (cached && cached.length > 0) {
+            setQuestions(cached);
+          } else {
+            setQuestions([]);
+            setQuestionsError('এই পরীক্ষার প্রশ্ন ফাইলটি এখনো যুক্ত করা হয়নি।');
+          }
+          return;
+        }
+
+        try {
+          const fromDrive = await loadFromDrive();
+          if (fromDrive && fromDrive.length > 0) {
+            setQuestions(fromDrive);
+            // Automatically publish/refresh snapshot in Firestore when admin loads from Drive
+            if (isAdmin) {
+              void saveWebExamSnapshot(exam.examId, fromDrive);
+            }
+            return;
+          }
+        } catch (driveErr) {
+          if (driveErr instanceof DriveAuthError && driveErr.tokenExpired && isAdmin) {
+            clearDriveToken();
+          }
+          // 3) If live Drive failed (e.g. 404 proxy or private file), fall back to Firestore snapshot
+          const fallbackCached = await fetchWebExamSnapshot(exam.examId);
+          if (fallbackCached && fallbackCached.length > 0) {
+            setQuestions(fallbackCached);
+            return;
+          }
+          throw driveErr;
+        }
+
+        // Drive returned 0 matching rows; check snapshot as final fallback
+        const fallbackCached = await fetchWebExamSnapshot(exam.examId);
+        if (fallbackCached && fallbackCached.length > 0) {
+          setQuestions(fallbackCached);
+          return;
+        }
+
+        setQuestions([]);
+        setQuestionsError('এই পরীক্ষার জন্য কোনো প্রশ্ন পাওয়া যায়নি।');
       } catch (err) {
-        if (err instanceof DriveAuthError && err.tokenExpired && isAdmin) {
-          clearDriveToken();
-        }
         setQuestions([]);
         setQuestionsError(
           err instanceof Error
-            ? `প্রশ্ন লোড করা যায়নি। ফাইলটি Google Drive-এ "Anyone with the link" শেয়ার করা আছে কিনা নিশ্চিত করুন। (${err.message})`
+            ? isAdmin
+              ? `প্রশ্ন লোড করা যায়নি (${err.message})। নিচের বাটন থেকে Google Drive সংযুক্ত করে লোড করলে প্রশ্নগুলো সবার জন্য ওয়েবসাইটে সেভ হয়ে যাবে।`
+              : 'এই পরীক্ষার প্রশ্ন এখনো ওয়েবসাইটে প্রস্তুত হয়নি। অনুগ্রহ করে অ্যাডমিনকে Sync করতে বলুন অথবা পরে আবার চেষ্টা করুন।'
             : 'প্রশ্ন লোড করা যায়নি। পরে আবার চেষ্টা করুন।'
         );
       } finally {
@@ -1448,16 +1515,39 @@ export function PublicExamPortalView({
                   <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
                     <div className="flex items-start gap-2.5">
                       <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                      <div className="space-y-2">
+                      <div className="space-y-2.5">
                         <p>{questionsError}</p>
-                        <button
-                          type="button"
-                          onClick={() => loadQuestionsForExam(activeExam, activeCourse)}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
-                        >
-                          <RefreshCw className="h-3.5 w-3.5" />
-                          আবার লোড করুন
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              disabled={reconnectingDrive}
+                              onClick={async () => {
+                                const token = await reconnectGoogleDrive();
+                                if (token) {
+                                  await loadQuestionsForExam(activeExam, activeCourse, token);
+                                  showToast('প্রশ্ন লোড ও ওয়েবসাইটে প্রকাশ করা হয়েছে', 'success');
+                                }
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
+                            >
+                              <RefreshCw
+                                className={`h-3.5 w-3.5 ${reconnectingDrive ? 'animate-spin' : ''}`}
+                              />
+                              {reconnectingDrive
+                                ? 'Drive সংযুক্ত হচ্ছে...'
+                                : 'Google Drive সংযুক্ত করে প্রকাশ করুন'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => loadQuestionsForExam(activeExam, activeCourse)}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" />
+                            আবার লোড করুন
+                          </button>
+                        </div>
                       </div>
                     </div>
                   </div>

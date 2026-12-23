@@ -55,6 +55,7 @@ import {
   pruneMissingDriveExamData,
   saveExamControl,
   saveExamCourse,
+  saveWebExamSnapshots,
   syncDailyExamStatuses,
   syncExamCourseCounts,
   syncLinkedPackagesForExamCourses,
@@ -1618,6 +1619,10 @@ export function ExamsHierarchyView({
       const parsedCourseIdsTouched = new Set<string>();
       const parsedExamIdsTouched = new Set<string>();
       const collectedValidationWarnings: ExamWorkbookValidationWarning[] = [];
+      const collectedWebSnapshots: Record<
+        string,
+        ParsedExamWorkbookResult['questionsByExamId'][string]
+      > = {};
       const parsedWorkbooksMeta: Array<{
         fileId?: string;
         url: string;
@@ -1824,6 +1829,10 @@ export function ExamsHierarchyView({
           };
           mergedExamsMap.set(resolvedEid, finalExam);
           parsedExamIdsTouched.add(resolvedEid);
+          const parsedQuestionsForExam = parsed.questionsByExamId[rawEx.examId];
+          if (parsedQuestionsForExam && parsedQuestionsForExam.length > 0) {
+            collectedWebSnapshots[resolvedEid] = parsedQuestionsForExam;
+          }
         });
 
         // Ensure courses without a dedicated Courses sheet still record every contributing file in sourceFiles
@@ -1926,6 +1935,10 @@ export function ExamsHierarchyView({
           setSyncValidationWarnings(collectedValidationWarnings);
         } else if (collectedValidationWarnings.length > 0) {
           setSyncValidationWarnings(collectedValidationWarnings);
+        }
+
+        if (Object.keys(collectedWebSnapshots).length > 0) {
+          void saveWebExamSnapshots(collectedWebSnapshots);
         }
 
         if (
@@ -2514,6 +2527,9 @@ export function ExamsHierarchyView({
           user.uid,
           countsByCourse
         );
+      }
+      if (Object.keys(parsedResult.questionsByExamId).length > 0) {
+        void saveWebExamSnapshots(parsedResult.questionsByExamId);
       }
       if (staleImportedExamIds.length > 0) {
         const pruneVersion = await pruneMissingDriveExamData([], staleImportedExamIds, user.uid);

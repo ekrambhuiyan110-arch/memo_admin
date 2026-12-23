@@ -6794,3 +6794,151 @@ export async function submitWebExamAttempt(
     isNewBest,
   };
 }
+
+/* ============================================================
+ * Web Exam Question Snapshots (appConfig/webExam_<examDocId>)
+ * Uses existing appConfig rule (allow read: if true; allow write: if isAdmin();)
+ * so public website exam links work instantaneously on every host without Drive proxy errors.
+ * ============================================================ */
+const MAX_WEB_EXAM_SNAPSHOT_BYTES = 850_000;
+
+export interface WebExamQuestionCompact {
+  id: string;
+  question: string;
+  options: string[];
+  ans: string;
+  explanation: string;
+  stem: string;
+  subject?: string;
+}
+
+export async function fetchWebExamSnapshot(
+  examId: string
+): Promise<WebExamQuestionCompact[] | null> {
+  const firestore = requireDb();
+  const examDocId = sanitizeDocId(examId);
+  if (!examDocId) return null;
+  try {
+    const snap = await getDoc(doc(firestore, 'appConfig', `webExam_${examDocId}`));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    const raw = data?.questions;
+    if (!Array.isArray(raw) || raw.length === 0) return null;
+    const normalized: WebExamQuestionCompact[] = raw
+      .map((item, idx) => {
+        if (!item || typeof item !== 'object') return null;
+        const obj = item as Record<string, unknown>;
+        const options = Array.isArray(obj.options)
+          ? obj.options.map((o) => String(o ?? ''))
+          : [];
+        const questionText = String(obj.question ?? '').trim();
+        if (!questionText || options.length === 0) return null;
+        return {
+          id: String(obj.id ?? `q_${idx + 1}`),
+          question: questionText,
+          options,
+          ans: String(obj.ans ?? ''),
+          explanation: typeof obj.explanation === 'string' ? obj.explanation : '',
+          stem: typeof obj.stem === 'string' ? obj.stem : '',
+          subject: typeof obj.subject === 'string' && obj.subject.trim() ? obj.subject.trim() : undefined,
+        };
+      })
+      .filter((q): q is NonNullable<typeof q> => q !== null);
+    return normalized.length > 0 ? normalized : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveWebExamSnapshot(
+  examId: string,
+  questions: Array<{
+    id: string;
+    question: string;
+    options: string[];
+    ans: string;
+    explanation?: string;
+    stem?: string;
+    subject?: string;
+  }>
+): Promise<boolean> {
+  const firestore = requireDb();
+  const examDocId = sanitizeDocId(examId);
+  if (!examDocId || !Array.isArray(questions) || questions.length === 0) return false;
+
+  const compact = questions.map((q) => ({
+    id: q.id,
+    question: q.question,
+    options: q.options,
+    ans: q.ans,
+    ...(q.explanation ? { explanation: q.explanation } : {}),
+    ...(q.stem ? { stem: q.stem } : {}),
+    ...(q.subject ? { subject: q.subject } : {}),
+  }));
+
+  const payload = {
+    examId,
+    examDocId,
+    questionCount: compact.length,
+    questions: compact,
+  };
+
+  try {
+    const serializedSize = new TextEncoder().encode(JSON.stringify(payload)).byteLength;
+    if (serializedSize > MAX_WEB_EXAM_SNAPSHOT_BYTES) {
+      return false;
+    }
+    await runResilientWrite(
+      'Save web exam snapshot',
+      () =>
+        setDoc(
+          doc(firestore, 'appConfig', `webExam_${examDocId}`),
+          { ...payload, updatedAt: serverTimestamp() },
+          { merge: true }
+        ),
+      [
+        {
+          docPath: `appConfig/webExam_${examDocId}`,
+          fields: payload,
+          merge: true,
+          serverTimestampFields: ['updatedAt'],
+        },
+      ]
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function saveWebExamSnapshots(
+  questionsByExamId: Record<
+    string,
+    Array<{
+      id: string;
+      question: string;
+      options: string[];
+      ans: string;
+      explanation?: string;
+      stem?: string;
+      subject?: string;
+    }>
+  >
+): Promise<number> {
+  const entries = Object.entries(questionsByExamId).filter(
+    ([id, list]) => Boolean(id.trim()) && Array.isArray(list) && list.length > 0
+  );
+  if (entries.length === 0) return 0;
+
+  let savedCount = 0;
+  const CONCURRENCY = 5;
+  for (let i = 0; i < entries.length; i += CONCURRENCY) {
+    const chunk = entries.slice(i, i + CONCURRENCY);
+    const results = await Promise.all(
+      chunk.map(([examId, list]) => saveWebExamSnapshot(examId, list))
+    );
+    savedCount += results.filter(Boolean).length;
+  }
+  return savedCount;
+}
+
