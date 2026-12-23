@@ -32,6 +32,8 @@ import {
   type CourseEnrolledUserStat,
   type CourseLeaderboardEntry,
   type CourseTheme,
+  type CustomAiPromptCategory,
+  type CustomAiPromptItem,
   type DriveFileItem,
   type ExamAnalyticsResult,
   type ExamAttempt,
@@ -3498,6 +3500,112 @@ export async function saveReaderSettings(
       updatedBy: adminEmail,
       updatedAt: Date.now(),
     };
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());
+  }
+}
+
+/* ============================================================
+ * Custom AI Prompts (appConfig/customAiPrompts)
+ * ============================================================ */
+const VALID_CUSTOM_PROMPT_CATEGORIES: CustomAiPromptCategory[] = [
+  'general',
+  'course',
+  'qb',
+  'exam_single',
+  'exam_multi',
+  'book',
+];
+
+function parseCustomAiPromptCategory(value: unknown): CustomAiPromptCategory {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  return VALID_CUSTOM_PROMPT_CATEGORIES.includes(raw as CustomAiPromptCategory)
+    ? (raw as CustomAiPromptCategory)
+    : 'general';
+}
+
+function normalizeCustomAiPrompts(raw: unknown): CustomAiPromptItem[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const items: CustomAiPromptItem[] = [];
+  raw.forEach((entry, idx) => {
+    if (!entry || typeof entry !== 'object') return;
+    const obj = entry as Record<string, unknown>;
+    const title = typeof obj.title === 'string' ? obj.title.trim() : '';
+    const content = typeof obj.content === 'string' ? obj.content : '';
+    if (!title || !content.trim()) return;
+    const rawId = typeof obj.id === 'string' ? obj.id.trim() : '';
+    const id = rawId && !seen.has(rawId) ? rawId : `prompt_${Date.now().toString(36)}_${idx}`;
+    seen.add(id);
+    items.push({
+      id,
+      title,
+      category: parseCustomAiPromptCategory(obj.category),
+      note: typeof obj.note === 'string' && obj.note.trim() ? obj.note.trim() : undefined,
+      content,
+      updatedBy: typeof obj.updatedBy === 'string' && obj.updatedBy.trim() ? obj.updatedBy.trim() : undefined,
+      updatedAt: toMillis(obj.updatedAt as FirestoreDateValue) || Date.now(),
+    });
+  });
+  return items.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export async function fetchCustomAiPrompts(): Promise<CustomAiPromptItem[]> {
+  const firestore = requireDb();
+  const path = 'appConfig/customAiPrompts';
+  try {
+    const snap = await getDoc(doc(firestore, 'appConfig', 'customAiPrompts'));
+    if (!snap.exists()) return [];
+    const data = snap.data();
+    return normalizeCustomAiPrompts(data.prompts);
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.GET, path, getCurrentUser());
+  }
+}
+
+export async function saveCustomAiPrompts(
+  prompts: CustomAiPromptItem[],
+  adminEmail: string
+): Promise<CustomAiPromptItem[]> {
+  const firestore = requireDb();
+  const path = 'appConfig/customAiPrompts';
+  const cleaned = normalizeCustomAiPrompts(prompts).map((item) => ({
+    id: item.id,
+    title: item.title,
+    category: item.category,
+    ...(item.note ? { note: item.note } : {}),
+    content: item.content,
+    updatedBy: item.updatedBy || adminEmail,
+    updatedAt: item.updatedAt || Date.now(),
+  }));
+
+  const fields = {
+    prompts: cleaned,
+    updatedBy: adminEmail,
+  };
+
+  try {
+    await runResilientWrite(
+      'Save custom AI prompts',
+      () =>
+        setDoc(
+          doc(firestore, 'appConfig', 'customAiPrompts'),
+          {
+            ...fields,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ),
+      [
+        {
+          docPath: path,
+          fields,
+          merge: true,
+          serverTimestampFields: ['updatedAt'],
+        },
+      ]
+    );
+    return cleaned;
   } catch (error) {
     throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());
   }

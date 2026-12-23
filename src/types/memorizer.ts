@@ -362,6 +362,24 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   headingColors: { ...DEFAULT_HEADING_COLORS },
 };
 
+export type CustomAiPromptCategory =
+  | 'general'
+  | 'course'
+  | 'qb'
+  | 'exam_single'
+  | 'exam_multi'
+  | 'book';
+
+export interface CustomAiPromptItem {
+  id: string;
+  title: string;
+  category: CustomAiPromptCategory;
+  note?: string;
+  content: string;
+  updatedBy?: string;
+  updatedAt: number;
+}
+
 export interface GlobalAppConfig {
   defaultDailyWordGoal: number;
   defaultFlipAnimation: boolean;
