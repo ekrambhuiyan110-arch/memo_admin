@@ -80,8 +80,14 @@ export function AdminLayout({
   onOpenStorefront,
   children,
 }: AdminLayoutProps) {
-  const { user, signOutUser, driveAccessToken, reconnectGoogleDrive, reconnectingDrive } =
-    useAuth();
+  const {
+    user,
+    signOutUser,
+    driveAccessToken,
+    driveTokenExpiresAt,
+    reconnectGoogleDrive,
+    reconnectingDrive,
+  } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const { showToast } = useToast();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -97,10 +103,14 @@ export function AdminLayout({
     setMobileDrawerOpen(false);
   };
 
+  const driveMinutesLeft = driveTokenExpiresAt
+    ? Math.max(1, Math.round((driveTokenExpiresAt - Date.now()) / 60000))
+    : null;
+
   const handleReconnectDrive = async () => {
     const token = await reconnectGoogleDrive();
     if (token) {
-      showToast('Google Drive connected', 'success', 'Read-only Drive scanning is active.');
+      showToast('Google Drive connected', 'success', 'Private & shared Drive scanning active (~55 min).');
     }
   };
 
@@ -333,22 +343,33 @@ export function AdminLayout({
                 type="button"
                 onClick={handleReconnectDrive}
                 disabled={reconnectingDrive}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-amber-200 bg-amber-50 text-amber-700 transition-colors hover:bg-amber-100 disabled:opacity-60 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300 dark:hover:bg-amber-950/80"
-                aria-label={reconnectingDrive ? 'Connecting Drive' : 'Reconnect Drive'}
-                data-tip={reconnectingDrive ? 'Connecting Drive...' : 'Reconnect Drive'}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200/90 bg-slate-50 text-slate-600 transition-colors hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-blue-800 dark:hover:bg-blue-950/50 dark:hover:text-blue-300"
+                aria-label={reconnectingDrive ? 'Connecting Drive' : 'Connect private Drive'}
+                data-tip={
+                  reconnectingDrive
+                    ? 'Connecting Drive...'
+                    : 'Shared sync active · Click for private Drive'
+                }
                 data-tip-pos="bottom"
               >
                 <HardDrive className={`h-3.5 w-3.5 ${reconnectingDrive ? 'animate-pulse' : ''}`} />
               </button>
             ) : (
-              <span
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-200/80 bg-emerald-50 text-emerald-600 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-400"
+              <button
+                type="button"
+                onClick={handleReconnectDrive}
+                disabled={reconnectingDrive}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-200/80 bg-emerald-50 text-emerald-600 transition-colors hover:bg-emerald-100 disabled:opacity-60 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-400 dark:hover:bg-emerald-950"
                 aria-label="Drive Connected"
-                data-tip="Drive Connected"
+                data-tip={
+                  driveMinutesLeft
+                    ? `Drive Connected (~${driveMinutesLeft}m left) · Click to refresh`
+                    : 'Drive Connected'
+                }
                 data-tip-pos="bottom"
               >
-                <HardDrive className="h-3.5 w-3.5" />
-              </span>
+                <HardDrive className={`h-3.5 w-3.5 ${reconnectingDrive ? 'animate-pulse' : ''}`} />
+              </button>
             )}
 
             {onOpenStorefront && (

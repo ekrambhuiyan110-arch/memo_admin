@@ -71,7 +71,7 @@ export function ExcelSheetPreviewModal({ target, onClose }: ExcelSheetPreviewMod
         setSheetData(rows);
       } catch (err) {
         if (!cancelled) {
-          if (err instanceof DriveAuthError) {
+          if (err instanceof DriveAuthError && err.tokenExpired) {
             clearDriveToken();
           }
           setError(err instanceof Error ? err.message : 'Failed to parse workbook.');

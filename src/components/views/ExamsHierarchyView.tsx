@@ -1995,7 +1995,7 @@ export function ExamsHierarchyView({
         detectMissingDriveItems(courses, examControls);
       }
     } catch (err) {
-      if (err instanceof DriveAuthError) {
+      if (err instanceof DriveAuthError && err.tokenExpired) {
         clearDriveToken();
       }
       if (!silentIfEmpty) {
@@ -2169,7 +2169,7 @@ export function ExamsHierarchyView({
         setParsedResult(parsed);
       }
     } catch (err) {
-      if (err instanceof DriveAuthError) {
+      if (err instanceof DriveAuthError && err.tokenExpired) {
         clearDriveToken();
       }
       setImportError(err instanceof Error ? err.message : 'Unable to scan Drive source.');
@@ -2207,7 +2207,7 @@ export function ExamsHierarchyView({
       }));
       setParsedResult(parsed);
     } catch (err) {
-      if (err instanceof DriveAuthError) {
+      if (err instanceof DriveAuthError && err.tokenExpired) {
         clearDriveToken();
       }
       setImportError(err instanceof Error ? err.message : 'Unable to parse selected workbook.');

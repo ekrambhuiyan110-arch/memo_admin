@@ -489,7 +489,7 @@ export function DriveCatalogView({
         }
       } catch (err) {
         if (err instanceof DriveAuthError) {
-          clearDriveToken();
+          if (err.tokenExpired) clearDriveToken();
           setDriveScanError(err.message);
         } else {
           const msg = err instanceof Error ? err.message : 'Drive scan failed.';
@@ -803,7 +803,7 @@ export function DriveCatalogView({
         `${createdCount} sheet course(s) synced (${sheetNames.join(', ')})`
       );
     } catch (err) {
-      if (err instanceof DriveAuthError) {
+      if (err instanceof DriveAuthError && err.tokenExpired) {
         clearDriveToken();
       }
       showToast('Sheet scan failed', 'error', err instanceof Error ? err.message : undefined);
@@ -1107,9 +1107,13 @@ export function DriveCatalogView({
                   type="button"
                   onClick={handleReconnectAndScan}
                   disabled={reconnectingDrive || scanningDrive}
-                  data-tip={reconnectingDrive ? 'Connecting Drive...' : 'Connect Google Drive'}
-                  aria-label="Connect Google Drive"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 disabled:opacity-60 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300 dark:hover:bg-amber-950"
+                  data-tip={
+                    reconnectingDrive
+                      ? 'Connecting Drive...'
+                      : 'Public sync active · Click for private Drive files'
+                  }
+                  aria-label="Connect private Google Drive"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-600 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-blue-800 dark:hover:bg-blue-950/50 dark:hover:text-blue-300"
                 >
                   <HardDrive className="h-3.5 w-3.5" />
                 </button>

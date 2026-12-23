@@ -205,7 +205,7 @@ export function MobileExamViewModal({
         );
       }
     } catch (err) {
-      if (err instanceof DriveAuthError) clearDriveToken();
+      if (err instanceof DriveAuthError && err.tokenExpired) clearDriveToken();
       setQuestionsError(err instanceof Error ? err.message : 'Unable to load exam questions.');
     } finally {
       setQuestionsLoading(false);

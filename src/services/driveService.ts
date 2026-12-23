@@ -11,9 +11,11 @@ import { normalizeIsoDate, resolveExamStatusByDate } from '../utils/examDate';
 import { sanitizeDocId } from '../utils/firestore';
 
 export class DriveAuthError extends Error {
-  constructor(message: string) {
+  readonly tokenExpired: boolean;
+  constructor(message: string, tokenExpired = false) {
     super(message);
     this.name = 'DriveAuthError';
+    this.tokenExpired = tokenExpired;
   }
 }
 
@@ -43,7 +45,10 @@ export function extractDriveFileId(urlOrId: string): string | null {
   return null;
 }
 
-async function fetchPublicDriveFolderViaProxy(folderId: string): Promise<DriveFileItem[]> {
+async function fetchPublicDriveFolderViaProxy(
+  folderId: string,
+  tokenExpired = false
+): Promise<DriveFileItem[]> {
   const res = await fetch(
     `/api/drive/public-folder?folderId=${encodeURIComponent(folderId)}&_ts=${Date.now()}`,
     {
@@ -55,7 +60,7 @@ async function fetchPublicDriveFolderViaProxy(folderId: string): Promise<DriveFi
     const payload = (await res.json().catch(() => ({}))) as { error?: string };
     const msg = payload.error || `Drive folder scan failed (${res.status}).`;
     if (res.status === 401 || res.status === 403) {
-      throw new DriveAuthError(msg);
+      throw new DriveAuthError(msg, tokenExpired);
     }
     throw new Error(msg);
   }
@@ -65,7 +70,8 @@ async function fetchPublicDriveFolderViaProxy(folderId: string): Promise<DriveFi
 
 async function fetchPublicDriveFileViaProxy(
   fileId: string,
-  mimeType?: string
+  mimeType?: string,
+  tokenExpired = false
 ): Promise<ArrayBuffer> {
   const params = new URLSearchParams({ fileId, _ts: String(Date.now()) });
   if (mimeType) params.set('mimeType', mimeType);
@@ -76,7 +82,7 @@ async function fetchPublicDriveFileViaProxy(
     const payload = (await res.json().catch(() => ({}))) as { error?: string };
     const msg = payload.error || `Failed to download Drive file (${res.status}).`;
     if (res.status === 401 || res.status === 403) {
-      throw new DriveAuthError(msg);
+      throw new DriveAuthError(msg, tokenExpired);
     }
     throw new Error(msg);
   }
@@ -112,8 +118,9 @@ async function listSingleDriveFolderFiles(
     });
 
     if (response.status === 401 || response.status === 403) {
-      // OAuth token expired/insufficient -> fall back to public shared folder scan before failing
-      return await fetchPublicDriveFolderViaProxy(folderId);
+      // Only mark tokenExpired when Google actually returns 401 (expired/revoked token).
+      // A 403 on one folder must not destroy a valid OAuth token used by other folders.
+      return await fetchPublicDriveFolderViaProxy(folderId, response.status === 401);
     }
 
     if (!response.ok) {
@@ -213,7 +220,8 @@ export async function downloadDriveWorkbookBuffer(
   if (response.status === 401 || response.status === 403) {
     return await fetchPublicDriveFileViaProxy(
       fileId,
-      isGoogleSheet ? 'application/vnd.google-apps.spreadsheet' : mimeType
+      isGoogleSheet ? 'application/vnd.google-apps.spreadsheet' : mimeType,
+      response.status === 401
     );
   }
   if (!response.ok) {
