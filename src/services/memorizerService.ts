@@ -22,6 +22,7 @@ import {
   DEFAULT_HEADING_COLORS,
   DEFAULT_PAYMENT_CONFIG,
   DEFAULT_READER_SETTINGS,
+  type AiChatLinkItem,
   type BookAnalyticsResult,
   type BookKind,
   type BookReaderStat,
@@ -76,6 +77,7 @@ import { normalizeIsoDate, resolveExamStatusByDate } from '../utils/examDate';
 import {
   formatFirestoreError,
   isAdminEmail,
+  isSafeHttpUrl,
   OperationType,
   sanitizeDocId,
   toMillis,
@@ -3537,12 +3539,18 @@ function normalizeCustomAiPrompts(raw: unknown): CustomAiPromptItem[] {
     const rawId = typeof obj.id === 'string' ? obj.id.trim() : '';
     const id = rawId && !seen.has(rawId) ? rawId : `prompt_${Date.now().toString(36)}_${idx}`;
     seen.add(id);
+    const rawChatUrl = typeof obj.chatUrl === 'string' ? obj.chatUrl.trim() : '';
+    const chatUrl = rawChatUrl && isSafeHttpUrl(rawChatUrl) ? rawChatUrl : undefined;
+    const chatLabel =
+      typeof obj.chatLabel === 'string' && obj.chatLabel.trim() ? obj.chatLabel.trim() : undefined;
     items.push({
       id,
       title,
       category: parseCustomAiPromptCategory(obj.category),
       note: typeof obj.note === 'string' && obj.note.trim() ? obj.note.trim() : undefined,
       content,
+      ...(chatUrl ? { chatUrl } : {}),
+      ...(chatUrl && chatLabel ? { chatLabel } : {}),
       updatedBy: typeof obj.updatedBy === 'string' && obj.updatedBy.trim() ? obj.updatedBy.trim() : undefined,
       updatedAt: toMillis(obj.updatedAt as FirestoreDateValue) || Date.now(),
     });
@@ -3550,17 +3558,56 @@ function normalizeCustomAiPrompts(raw: unknown): CustomAiPromptItem[] {
   return items.sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
-export async function fetchCustomAiPrompts(): Promise<CustomAiPromptItem[]> {
+function normalizeAiChatLinks(raw: unknown): AiChatLinkItem[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const items: AiChatLinkItem[] = [];
+  raw.forEach((entry, idx) => {
+    if (!entry || typeof entry !== 'object') return;
+    const obj = entry as Record<string, unknown>;
+    const label = typeof obj.label === 'string' ? obj.label.trim() : '';
+    const rawUrl = typeof obj.url === 'string' ? obj.url.trim() : '';
+    if (!label || !rawUrl || !isSafeHttpUrl(rawUrl)) return;
+    const rawId = typeof obj.id === 'string' ? obj.id.trim() : '';
+    const id = rawId && !seen.has(rawId) ? rawId : `chat_${Date.now().toString(36)}_${idx}`;
+    seen.add(id);
+    const provider =
+      typeof obj.provider === 'string' && obj.provider.trim() ? obj.provider.trim() : 'AI';
+    items.push({
+      id,
+      label,
+      provider,
+      url: rawUrl,
+      note: typeof obj.note === 'string' && obj.note.trim() ? obj.note.trim() : undefined,
+      updatedBy: typeof obj.updatedBy === 'string' && obj.updatedBy.trim() ? obj.updatedBy.trim() : undefined,
+      updatedAt: toMillis(obj.updatedAt as FirestoreDateValue) || Date.now(),
+    });
+  });
+  return items.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export async function fetchAiPromptWorkspace(): Promise<{
+  prompts: CustomAiPromptItem[];
+  chatLinks: AiChatLinkItem[];
+}> {
   const firestore = requireDb();
   const path = 'appConfig/customAiPrompts';
   try {
     const snap = await getDoc(doc(firestore, 'appConfig', 'customAiPrompts'));
-    if (!snap.exists()) return [];
+    if (!snap.exists()) return { prompts: [], chatLinks: [] };
     const data = snap.data();
-    return normalizeCustomAiPrompts(data.prompts);
+    return {
+      prompts: normalizeCustomAiPrompts(data.prompts),
+      chatLinks: normalizeAiChatLinks(data.chatLinks),
+    };
   } catch (error) {
     throw formatFirestoreError(error, OperationType.GET, path, getCurrentUser());
   }
+}
+
+export async function fetchCustomAiPrompts(): Promise<CustomAiPromptItem[]> {
+  const { prompts } = await fetchAiPromptWorkspace();
+  return prompts;
 }
 
 export async function saveCustomAiPrompts(
@@ -3575,6 +3622,8 @@ export async function saveCustomAiPrompts(
     category: item.category,
     ...(item.note ? { note: item.note } : {}),
     content: item.content,
+    ...(item.chatUrl ? { chatUrl: item.chatUrl } : {}),
+    ...(item.chatUrl && item.chatLabel ? { chatLabel: item.chatLabel } : {}),
     updatedBy: item.updatedBy || adminEmail,
     updatedAt: item.updatedAt || Date.now(),
   }));
@@ -3587,6 +3636,54 @@ export async function saveCustomAiPrompts(
   try {
     await runResilientWrite(
       'Save custom AI prompts',
+      () =>
+        setDoc(
+          doc(firestore, 'appConfig', 'customAiPrompts'),
+          {
+            ...fields,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ),
+      [
+        {
+          docPath: path,
+          fields,
+          merge: true,
+          serverTimestampFields: ['updatedAt'],
+        },
+      ]
+    );
+    return cleaned;
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());
+  }
+}
+
+export async function saveAiChatLinks(
+  chatLinks: AiChatLinkItem[],
+  adminEmail: string
+): Promise<AiChatLinkItem[]> {
+  const firestore = requireDb();
+  const path = 'appConfig/customAiPrompts';
+  const cleaned = normalizeAiChatLinks(chatLinks).map((item) => ({
+    id: item.id,
+    label: item.label,
+    provider: item.provider,
+    url: item.url,
+    ...(item.note ? { note: item.note } : {}),
+    updatedBy: item.updatedBy || adminEmail,
+    updatedAt: item.updatedAt || Date.now(),
+  }));
+
+  const fields = {
+    chatLinks: cleaned,
+    updatedBy: adminEmail,
+  };
+
+  try {
+    await runResilientWrite(
+      'Save AI chatbot links',
       () =>
         setDoc(
           doc(firestore, 'appConfig', 'customAiPrompts'),

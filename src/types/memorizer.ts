@@ -376,6 +376,18 @@ export interface CustomAiPromptItem {
   category: CustomAiPromptCategory;
   note?: string;
   content: string;
+  chatUrl?: string;
+  chatLabel?: string;
+  updatedBy?: string;
+  updatedAt: number;
+}
+
+export interface AiChatLinkItem {
+  id: string;
+  label: string;
+  provider: string;
+  url: string;
+  note?: string;
   updatedBy?: string;
   updatedAt: number;
 }

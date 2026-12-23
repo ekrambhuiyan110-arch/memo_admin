@@ -3,7 +3,10 @@ import {
   BookmarkPlus,
   Check,
   Copy,
+  ExternalLink,
   FileText,
+  Link2,
+  MessageSquare,
   Pencil,
   Plus,
   RefreshCw,
@@ -24,14 +27,16 @@ import {
   buildAiPromptText,
 } from '../../data/aiPrompts';
 import {
-  fetchCustomAiPrompts,
+  fetchAiPromptWorkspace,
+  saveAiChatLinks,
   saveCustomAiPrompts,
 } from '../../services/memorizerService';
 import type {
+  AiChatLinkItem,
   CustomAiPromptCategory,
   CustomAiPromptItem,
 } from '../../types/memorizer';
-import { formatDateTime } from '../../utils/firestore';
+import { formatDateTime, isSafeHttpUrl } from '../../utils/firestore';
 import { ConfirmDialog } from '../ConfirmDialog';
 
 interface AiPromptStudioProps {
@@ -76,8 +81,35 @@ const CUSTOM_CATEGORY_BADGE_CLS: Record<CustomAiPromptCategory, string> = {
   book: 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300',
 };
 
+const AI_PROVIDER_OPTIONS = [
+  'ChatGPT',
+  'Gemini',
+  'Claude',
+  'Perplexity',
+  'DeepSeek',
+  'Grok',
+  'অন্যান্য',
+] as const;
+
+const PROVIDER_BADGE_CLS: Record<string, string> = {
+  ChatGPT: 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950',
+  Gemini: 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-blue-800/70 dark:bg-blue-950/50 dark:text-blue-300 dark:hover:bg-blue-950',
+  Claude: 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300 dark:hover:bg-amber-950',
+  Perplexity: 'border-cyan-200 bg-cyan-50 text-cyan-800 hover:bg-cyan-100 dark:border-cyan-800/70 dark:bg-cyan-950/50 dark:text-cyan-300 dark:hover:bg-cyan-950',
+  DeepSeek: 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800/70 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950',
+  Grok: 'border-zinc-300 bg-zinc-100 text-zinc-800 hover:bg-zinc-200 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700',
+};
+
+function getProviderBadgeClass(provider: string): string {
+  return (
+    PROVIDER_BADGE_CLS[provider] ??
+    'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
+  );
+}
+
 // Lightweight module cache so switching template tabs feels instant while Firestore syncs
 let cachedCustomPrompts: CustomAiPromptItem[] | null = null;
+let cachedAiChatLinks: AiChatLinkItem[] | null = null;
 
 export function AiPromptStudio({
   sectionIds,
@@ -117,6 +149,22 @@ export function AiPromptStudio({
   );
   const [draftNote, setDraftNote] = useState('');
   const [draftContent, setDraftContent] = useState('');
+  const [draftChatUrl, setDraftChatUrl] = useState('');
+  const [draftChatLabel, setDraftChatLabel] = useState('');
+
+  // Saved AI Chatbot Links state (Firestore: appConfig/customAiPrompts.chatLinks)
+  const [chatLinks, setChatLinks] = useState<AiChatLinkItem[]>(
+    () => cachedAiChatLinks ?? []
+  );
+  const [chatEditorOpen, setChatEditorOpen] = useState(false);
+  const [manageChats, setManageChats] = useState(false);
+  const [editingChatId, setEditingChatId] = useState<string | null>(null);
+  const [chatDraftLabel, setChatDraftLabel] = useState('');
+  const [chatDraftProvider, setChatDraftProvider] = useState<string>('ChatGPT');
+  const [chatDraftUrl, setChatDraftUrl] = useState('');
+  const [chatDraftNote, setChatDraftNote] = useState('');
+  const [savingChat, setSavingChat] = useState(false);
+  const [deletingChat, setDeletingChat] = useState<AiChatLinkItem | null>(null);
 
   const [customSearch, setCustomSearch] = useState('');
   const [customFilterCategory, setCustomFilterCategory] = useState<
@@ -186,9 +234,11 @@ export function AiPromptStudio({
     if (showSpinner) setLoadingCustom(true);
     setCustomLoadError(null);
     try {
-      const list = await fetchCustomAiPrompts();
-      cachedCustomPrompts = list;
-      setCustomPrompts(list);
+      const workspace = await fetchAiPromptWorkspace();
+      cachedCustomPrompts = workspace.prompts;
+      cachedAiChatLinks = workspace.chatLinks;
+      setCustomPrompts(workspace.prompts);
+      setChatLinks(workspace.chatLinks);
     } catch (err) {
       setCustomLoadError(
         err instanceof Error ? err.message : 'কাস্টম প্রম্পট লোড করা যায়নি।'
@@ -199,7 +249,7 @@ export function AiPromptStudio({
   }, []);
 
   useEffect(() => {
-    void loadCustomPrompts(cachedCustomPrompts === null);
+    void loadCustomPrompts(cachedCustomPrompts === null || cachedAiChatLinks === null);
   }, [loadCustomPrompts]);
 
   useEffect(() => {
@@ -214,17 +264,127 @@ export function AiPromptStudio({
     }, 60);
   };
 
+  const openNewChatEditor = () => {
+    setEditingChatId(null);
+    setChatDraftLabel('');
+    setChatDraftProvider('ChatGPT');
+    setChatDraftUrl('');
+    setChatDraftNote('');
+    setChatEditorOpen(true);
+  };
+
+  const openEditChatEditor = (link: AiChatLinkItem) => {
+    setEditingChatId(link.id);
+    setChatDraftLabel(link.label);
+    setChatDraftProvider(link.provider || 'ChatGPT');
+    setChatDraftUrl(link.url);
+    setChatDraftNote(link.note ?? '');
+    setChatEditorOpen(true);
+  };
+
+  const closeChatEditor = () => {
+    setChatEditorOpen(false);
+    setEditingChatId(null);
+    setChatDraftLabel('');
+    setChatDraftUrl('');
+    setChatDraftNote('');
+  };
+
+  const handleSaveChatLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const labelTrimmed = chatDraftLabel.trim();
+    const urlTrimmed = chatDraftUrl.trim();
+    if (!labelTrimmed || !urlTrimmed) {
+      showToast('নাম ও AI চ্যাট লিংক আবশ্যক', 'error');
+      return;
+    }
+    if (!isSafeHttpUrl(urlTrimmed)) {
+      showToast('সঠিক লিংক দিন', 'error', 'লিংক অবশ্যই https:// অথবা http:// দিয়ে শুরু হতে হবে।');
+      return;
+    }
+    if (!user?.email) {
+      showToast('সেভ করতে সাইন ইন করুন', 'error');
+      return;
+    }
+
+    const now = Date.now();
+    const isEditing = Boolean(editingChatId);
+    const nextLink: AiChatLinkItem = {
+      id: editingChatId ?? `chat_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      label: labelTrimmed,
+      provider: chatDraftProvider.trim() || 'AI',
+      url: urlTrimmed,
+      note: chatDraftNote.trim() || undefined,
+      updatedBy: user.email,
+      updatedAt: now,
+    };
+
+    const nextList = isEditing
+      ? chatLinks.map((c) => (c.id === editingChatId ? nextLink : c))
+      : [nextLink, ...chatLinks];
+
+    setSavingChat(true);
+    try {
+      const saved = await saveAiChatLinks(nextList, user.email);
+      cachedAiChatLinks = saved;
+      setChatLinks(saved);
+      closeChatEditor();
+      showToast(
+        isEditing ? 'AI চ্যাট লিংক আপডেট হয়েছে' : 'AI চ্যাট লিংক সেভ হয়েছে',
+        'success',
+        labelTrimmed
+      );
+    } catch (err) {
+      showToast(
+        'চ্যাট লিংক সেভ করা যায়নি',
+        'error',
+        err instanceof Error ? err.message : undefined
+      );
+    } finally {
+      setSavingChat(false);
+    }
+  };
+
+  const handleConfirmDeleteChat = async () => {
+    if (!deletingChat || !user?.email) return;
+    const target = deletingChat;
+    const nextList = chatLinks.filter((c) => c.id !== target.id);
+    setSavingChat(true);
+    try {
+      const saved = await saveAiChatLinks(nextList, user.email);
+      cachedAiChatLinks = saved;
+      setChatLinks(saved);
+      if (editingChatId === target.id) {
+        closeChatEditor();
+      }
+      setDeletingChat(null);
+      showToast('AI চ্যাট লিংক ডিলিট হয়েছে', 'success', target.label);
+    } catch (err) {
+      showToast(
+        'ডিলিট করা যায়নি',
+        'error',
+        err instanceof Error ? err.message : undefined
+      );
+    } finally {
+      setSavingChat(false);
+    }
+  };
+
   const openNewCustomEditor = (prefill?: {
     title?: string;
     category?: CustomAiPromptCategory;
     note?: string;
     content?: string;
+    chatUrl?: string;
+    chatLabel?: string;
   }) => {
     setEditingPromptId(null);
     setDraftTitle(prefill?.title ?? '');
     setDraftCategory(prefill?.category ?? (isMultiSection ? 'general' : activeSection.id));
     setDraftNote(prefill?.note ?? '');
     setDraftContent(prefill?.content ?? '');
+    setDraftChatUrl(prefill?.chatUrl ?? '');
+    setDraftChatLabel(prefill?.chatLabel ?? '');
     setEditorOpen(true);
     scrollToCustomSection();
   };
@@ -235,6 +395,8 @@ export function AiPromptStudio({
     setDraftCategory(item.category);
     setDraftNote(item.note ?? '');
     setDraftContent(item.content);
+    setDraftChatUrl(item.chatUrl ?? '');
+    setDraftChatLabel(item.chatLabel ?? '');
     setEditorOpen(true);
     scrollToCustomSection();
   };
@@ -245,14 +407,21 @@ export function AiPromptStudio({
     setDraftTitle('');
     setDraftNote('');
     setDraftContent('');
+    setDraftChatUrl('');
+    setDraftChatLabel('');
   };
 
   const handleSaveCustomPrompt = async (e: React.FormEvent) => {
     e.preventDefault();
     const titleTrimmed = draftTitle.trim();
     const contentTrimmed = draftContent.trim();
+    const chatUrlTrimmed = draftChatUrl.trim();
     if (!titleTrimmed || !contentTrimmed) {
       showToast('শিরোনাম ও প্রম্পট টেক্সট আবশ্যক', 'error');
+      return;
+    }
+    if (chatUrlTrimmed && !isSafeHttpUrl(chatUrlTrimmed)) {
+      showToast('সঠিক AI চ্যাট লিংক দিন', 'error', 'লিংক অবশ্যই https:// অথবা http:// দিয়ে শুরু হতে হবে।');
       return;
     }
     if (!user?.email) {
@@ -268,6 +437,8 @@ export function AiPromptStudio({
       category: draftCategory,
       note: draftNote.trim() || undefined,
       content: draftContent,
+      chatUrl: chatUrlTrimmed || undefined,
+      chatLabel: chatUrlTrimmed ? draftChatLabel.trim() || undefined : undefined,
       updatedBy: user.email,
       updatedAt: now,
     };
@@ -419,6 +590,15 @@ export function AiPromptStudio({
 
           <button
             type="button"
+            onClick={() => openNewChatEditor()}
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-xs font-medium text-emerald-700 transition-colors hover:bg-emerald-100 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950"
+          >
+            <Link2 className="h-3.5 w-3.5" />
+            <span>চ্যাট লিংক</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => openNewCustomEditor()}
             className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-100 dark:border-blue-800/70 dark:bg-blue-950/50 dark:text-blue-300 dark:hover:bg-blue-950"
           >
@@ -426,6 +606,188 @@ export function AiPromptStudio({
             <span>কাস্টম প্রম্পট</span>
           </button>
         </div>
+      </div>
+
+      {/* Saved AI Chatbot Quick-Launch Links Bar */}
+      <div className="border-b border-slate-200/80 bg-white px-4 py-2.5 dark:border-slate-800 dark:bg-[#11141B]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+              <MessageSquare className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span>AI চ্যাট শর্টকাট:</span>
+            </span>
+
+            {chatLinks.length === 0 ? (
+              <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                এখনো কোনো AI চ্যাটের লিংক সেভ করা হয়নি—এক ক্লিকে আগের চ্যাটে যেতে লিংক যোগ করুন।
+              </span>
+            ) : (
+              chatLinks.map((link) => (
+                <div key={link.id} className="inline-flex items-center gap-0.5">
+                  <a
+                    href={link.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={link.note ? `${link.provider}: ${link.label} — ${link.note}` : `${link.provider}: ${link.label}`}
+                    className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium whitespace-nowrap transition-colors ${getProviderBadgeClass(
+                      link.provider
+                    )}`}
+                  >
+                    <span className="opacity-75">{link.provider}</span>
+                    <span aria-hidden="true" className="opacity-40">
+                      ·
+                    </span>
+                    <span className="max-w-[160px] truncate">{link.label}</span>
+                    <ExternalLink className="h-3 w-3 shrink-0 opacity-75" />
+                  </a>
+                  {manageChats && (
+                    <div className="inline-flex items-center gap-0.5 pl-0.5">
+                      <button
+                        type="button"
+                        onClick={() => openEditChatEditor(link)}
+                        data-tip="এডিট"
+                        aria-label={`Edit ${link.label}`}
+                        className="inline-flex h-6 w-6 items-center justify-center rounded border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-zinc-900 dark:text-slate-300"
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeletingChat(link)}
+                        data-tip="ডিলিট"
+                        aria-label={`Delete ${link.label}`}
+                        className="inline-flex h-6 w-6 items-center justify-center rounded border border-slate-200 bg-white text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600 dark:border-slate-700 dark:bg-zinc-900 dark:text-slate-500"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            {chatLinks.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setManageChats((prev) => !prev)}
+                className={`h-7 rounded-md px-2 text-[11px] font-medium transition-colors ${
+                  manageChats
+                    ? 'bg-slate-200 text-slate-900 dark:bg-slate-700 dark:text-slate-100'
+                    : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                {manageChats ? 'শেষ' : 'ম্যানেজ'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={openNewChatEditor}
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-700 transition-colors hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700 dark:border-slate-700 dark:bg-zinc-900 dark:text-slate-200 dark:hover:border-emerald-700 dark:hover:bg-emerald-950/50 dark:hover:text-emerald-300"
+            >
+              <Plus className="h-3 w-3" />
+              <span>লিংক যোগ</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Inline Add/Edit AI Chatbot Link Form */}
+        {chatEditorOpen && (
+          <form
+            onSubmit={handleSaveChatLink}
+            className="mt-2.5 rounded-lg border border-emerald-200 bg-emerald-50/40 p-3 dark:border-emerald-900/60 dark:bg-emerald-950/20"
+          >
+            <div className="flex items-center justify-between gap-2 pb-2">
+              <span className="text-xs font-semibold text-emerald-950 dark:text-emerald-200">
+                {editingChatId ? 'AI চ্যাট লিংক এডিট করুন' : 'নতুন AI চ্যাট লিংক সেভ করুন'}
+              </span>
+              <button
+                type="button"
+                onClick={closeChatEditor}
+                aria-label="Close chat link editor"
+                className="rounded p-0.5 text-slate-400 hover:bg-white hover:text-slate-700 dark:hover:bg-slate-800"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+              <label className="block sm:col-span-3">
+                <span className="block text-[10px] font-medium text-slate-600 dark:text-slate-300">
+                  AI মডেল
+                </span>
+                <select
+                  value={chatDraftProvider}
+                  onChange={(e) => setChatDraftProvider(e.target.value)}
+                  className="mt-1 h-8 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-zinc-950 dark:text-slate-100"
+                >
+                  {AI_PROVIDER_OPTIONS.map((prov) => (
+                    <option key={prov} value={prov}>
+                      {prov}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block sm:col-span-4">
+                <span className="block text-[10px] font-medium text-slate-600 dark:text-slate-300">
+                  চ্যাটের নাম *
+                </span>
+                <input
+                  type="text"
+                  required
+                  value={chatDraftLabel}
+                  onChange={(e) => setChatDraftLabel(e.target.value)}
+                  placeholder="যেমন: BCS প্রশ্ন তৈরি চ্যাট"
+                  className="mt-1 h-8 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-zinc-950 dark:text-slate-100"
+                />
+              </label>
+
+              <label className="block sm:col-span-5">
+                <span className="block text-[10px] font-medium text-slate-600 dark:text-slate-300">
+                  চ্যাটবট লিংক (URL) *
+                </span>
+                <input
+                  type="url"
+                  required
+                  value={chatDraftUrl}
+                  onChange={(e) => setChatDraftUrl(e.target.value)}
+                  placeholder="https://chatgpt.com/c/... বা https://gemini.google.com/app/..."
+                  className="mt-1 h-8 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-zinc-950 dark:text-slate-100"
+                />
+              </label>
+            </div>
+
+            <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <input
+                type="text"
+                value={chatDraftNote}
+                onChange={(e) => setChatDraftNote(e.target.value)}
+                placeholder="সংক্ষিপ্ত নোট (ঐচ্ছিক)"
+                className="h-8 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-zinc-950 dark:text-slate-100"
+              />
+              <div className="flex shrink-0 items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={closeChatEditor}
+                  disabled={savingChat}
+                  className="h-8 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-zinc-900 dark:text-slate-200"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingChat}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-60"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  <span>{savingChat ? 'সেভ হচ্ছে...' : 'লিংক সেভ'}</span>
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
       </div>
 
       {/* Sheet Rule & Columns Summary (Unboxed clean metadata) */}
@@ -772,6 +1134,55 @@ export function AiPromptStudio({
               />
             </label>
 
+            <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
+              <label className="block md:col-span-2">
+                <span className="block text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                  AI চ্যাট লিংক (ঐচ্ছিক — এক ক্লিকে আগের চ্যাটে যাওয়ার জন্য)
+                </span>
+                <input
+                  type="url"
+                  value={draftChatUrl}
+                  onChange={(e) => setDraftChatUrl(e.target.value)}
+                  placeholder="https://chatgpt.com/c/... বা https://gemini.google.com/app/..."
+                  className="mt-1 h-8.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-zinc-950 dark:text-slate-100"
+                />
+              </label>
+
+              <label className="block">
+                <span className="block text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                  চ্যাট বাটনের নাম (ঐচ্ছিক)
+                </span>
+                <input
+                  type="text"
+                  value={draftChatLabel}
+                  onChange={(e) => setDraftChatLabel(e.target.value)}
+                  placeholder="যেমন: Gemini চ্যাট খুলুন"
+                  className="mt-1 h-8.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-zinc-950 dark:text-slate-100"
+                />
+              </label>
+            </div>
+
+            {chatLinks.length > 0 && (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                  সেভ করা লিংক থেকে বসান:
+                </span>
+                {chatLinks.slice(0, 6).map((link) => (
+                  <button
+                    key={link.id}
+                    type="button"
+                    onClick={() => {
+                      setDraftChatUrl(link.url);
+                      setDraftChatLabel(`${link.provider} · ${link.label}`);
+                    }}
+                    className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-medium text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                  >
+                    {link.provider} · {link.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
             <label className="mt-3 block">
               <div className="flex items-center justify-between gap-2">
                 <span className="block text-[11px] font-medium text-slate-700 dark:text-slate-300">
@@ -954,6 +1365,19 @@ export function AiPromptStudio({
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1">
+                      {item.chatUrl && isSafeHttpUrl(item.chatUrl) && (
+                        <a
+                          href={item.chatUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          data-tip={item.chatLabel ? `${item.chatLabel} খুলুন` : 'আগের AI চ্যাট খুলুন'}
+                          aria-label={`Open AI chat for ${item.title}`}
+                          className="inline-flex h-7 items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 text-[11px] font-medium text-emerald-700 transition-colors hover:bg-emerald-100 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          <span className="hidden sm:inline">চ্যাট</span>
+                        </a>
+                      )}
                       <button
                         type="button"
                         onClick={() => void handleCopyCustomPrompt(item)}
@@ -1007,6 +1431,16 @@ export function AiPromptStudio({
         loading={savingCustom}
         onConfirm={() => void handleConfirmDeletePrompt()}
         onCancel={() => setDeletingPrompt(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deletingChat)}
+        title="AI চ্যাট লিংক ডিলিট করবেন?"
+        description={`"${deletingChat?.label ?? ''}" শর্টকাট লিংকটি মুছে ফেলা হবে।`}
+        confirmLabel="ডিলিট করুন"
+        loading={savingChat}
+        onConfirm={() => void handleConfirmDeleteChat()}
+        onCancel={() => setDeletingChat(null)}
       />
     </section>
   );
