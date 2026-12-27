@@ -453,6 +453,12 @@ export function ExamsHierarchyView({
     titles: string[];
   } | null>(null);
   const [pruningDriveMissing, setPruningDriveMissing] = useState(false);
+  const [pendingDriveFileRemoval, setPendingDriveFileRemoval] = useState<{
+    course: ExamCourseCatalogItem;
+    targetFileId: string;
+    updatedCourse: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'>;
+    orphanedExams: ExamControlItem[];
+  } | null>(null);
   const [confirmPruneDriveOpen, setConfirmPruneDriveOpen] = useState(false);
   const [deletingAllOrphans, setDeletingAllOrphans] = useState(false);
   const [confirmDeleteOrphansOpen, setConfirmDeleteOrphansOpen] = useState(false);
@@ -927,53 +933,60 @@ export function ExamsHierarchyView({
     }
   };
 
-  const handleRemoveDriveFileFromCourse = async (
-    course: ExamCourseCatalogItem,
-    targetFileId: string
-  ) => {
+  const executeRemoveDriveFileFromCourse = async (params: {
+    course: ExamCourseCatalogItem;
+    updatedCourse: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'>;
+    orphanedExams: ExamControlItem[];
+  }) => {
     if (!user?.email || !user?.uid) return;
     const adminEmail = user.email;
     const adminUid = user.uid;
+    const { course, updatedCourse, orphanedExams } = params;
     setBusyId(course.courseId);
     try {
-      const remainingFiles = (course.sourceFiles ?? []).filter((sf) => {
-        const fid =
-          sf.driveFileId?.trim() ||
-          (sf.sourceUrl && !sf.sourceUrl.includes('/drive/folders/')
-            ? (extractDriveFileId(sf.sourceUrl) ?? '')
-            : '');
-        return fid !== targetFileId;
-      });
-      const primaryFid =
-        course.driveFileId?.trim() ||
-        (course.sourceUrl && !course.sourceUrl.includes('/drive/folders/')
-          ? (extractDriveFileId(course.sourceUrl) ?? '')
-          : '');
-      const nextPrimary =
-        primaryFid === targetFileId
-          ? remainingFiles[0]
-          : {
-              driveFileId: primaryFid,
-              sourceUrl: course.sourceUrl,
-              fileName: course.fileName,
-            };
-      const updatedCourse: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'> = {
-        ...course,
-        sourceUrl: nextPrimary?.sourceUrl ?? '',
-        driveFileId: nextPrimary?.driveFileId || undefined,
-        fileName: nextPrimary?.fileName || undefined,
-        sourceFiles: remainingFiles,
+      const orphanedIds = orphanedExams.map((ex) => ex.examId);
+      const orphanedIdSet = new Set(orphanedIds);
+      const nextExams =
+        orphanedIds.length > 0
+          ? examControls.filter((ex) => !orphanedIdSet.has(ex.examId))
+          : examControls;
+      const nextCourseCount = nextExams.filter(
+        (ex) => ex.isPublished !== false && examBelongsToCourse(ex, course.courseId)
+      ).length;
+      const coursePayload: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'> = {
+        ...updatedCourse,
+        examCount: nextCourseCount,
       };
-      const { nextVersion } = await saveExamCourse(updatedCourse, adminEmail, adminUid);
-      onCoursesChange(
-        courses.map((c) =>
-          c.courseId === course.courseId
-            ? { ...updatedCourse, updatedBy: adminEmail, updatedAt: c.updatedAt }
-            : c
-        )
+      const { nextVersion: saveVersion } = await saveExamCourse(
+        coursePayload,
+        adminEmail,
+        adminUid
       );
-      onCatalogVersionBumped(nextVersion);
-      showToast('Drive file link removed', 'success', course.title);
+      let finalVersion = saveVersion;
+      if (orphanedIds.length > 0) {
+        const pruneVersion = await pruneMissingDriveExamData([], orphanedIds, adminUid);
+        finalVersion = pruneVersion ?? saveVersion;
+      }
+      const nextCourses = courses.map((c) =>
+        c.courseId === course.courseId
+          ? { ...coursePayload, updatedBy: adminEmail, updatedAt: c.updatedAt }
+          : c
+      );
+      onCoursesChange(nextCourses);
+      if (orphanedIds.length > 0) {
+        onExamControlsChange(nextExams);
+        void syncCourseExamCountsSafe(nextCourses, nextExams, adminEmail);
+        void syncLinkedPackagesSafe([course.courseId], nextCourses, nextExams, adminEmail);
+      }
+      onCatalogVersionBumped(finalVersion);
+      setPendingDriveFileRemoval(null);
+      showToast(
+        orphanedIds.length > 0 ? 'Drive file & orphaned exams removed' : 'Drive file link removed',
+        'success',
+        orphanedIds.length > 0
+          ? `${course.title} · ${orphanedIds.length} exam(s) deleted`
+          : course.title
+      );
     } catch (err) {
       showToast(
         'Failed to remove Drive link',
@@ -983,6 +996,78 @@ export function ExamsHierarchyView({
     } finally {
       setBusyId(null);
     }
+  };
+
+  const handleRemoveDriveFileFromCourse = async (
+    course: ExamCourseCatalogItem,
+    targetFileId: string
+  ) => {
+    if (!user?.email || !user?.uid) return;
+    const getEffectiveFileId = (item: { driveFileId?: string; sourceUrl?: string }) =>
+      item.driveFileId?.trim() ||
+      (item.sourceUrl && !item.sourceUrl.includes('/drive/folders/')
+        ? (extractDriveFileId(item.sourceUrl) ?? '')
+        : '');
+
+    const remainingFiles = (course.sourceFiles ?? []).filter(
+      (sf) => getEffectiveFileId(sf) !== targetFileId
+    );
+    const primaryFid = getEffectiveFileId(course);
+    const nextPrimary =
+      primaryFid === targetFileId
+        ? remainingFiles[0]
+        : {
+            driveFileId: primaryFid,
+            sourceUrl: course.sourceUrl,
+            fileName: course.fileName,
+          };
+    const updatedCourse: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'> = {
+      ...course,
+      sourceUrl: nextPrimary?.sourceUrl ?? '',
+      driveFileId: nextPrimary?.driveFileId || undefined,
+      fileName: nextPrimary?.fileName || undefined,
+      sourceFiles: remainingFiles,
+    };
+
+    const remainingFileIds = new Set<string>(
+      remainingFiles.map((sf) => getEffectiveFileId(sf)).filter(Boolean)
+    );
+    if (nextPrimary?.driveFileId?.trim()) {
+      remainingFileIds.add(nextPrimary.driveFileId.trim());
+    }
+    const otherCoursesKeepingFile = new Set<string>(
+      courses
+        .filter((other) => other.courseId !== course.courseId)
+        .filter((other) => {
+          const otherIds = new Set<string>();
+          const op = getEffectiveFileId(other);
+          if (op) otherIds.add(op);
+          (other.sourceFiles ?? []).forEach((sf) => {
+            const fid = getEffectiveFileId(sf);
+            if (fid) otherIds.add(fid);
+          });
+          return otherIds.has(targetFileId);
+        })
+        .map((other) => other.courseId)
+    );
+
+    const orphanedExams = examControls.filter((ex) => {
+      if (!examBelongsToCourse(ex, course.courseId)) return false;
+      const exFid = getEffectiveFileId(ex);
+      if (!exFid || exFid !== targetFileId || remainingFileIds.has(exFid)) return false;
+      // Preserve shared exams still backed by another course that keeps this Drive file
+      const stillBackedElsewhere = Array.from(otherCoursesKeepingFile).some((otherCid) =>
+        examBelongsToCourse(ex, otherCid)
+      );
+      return !stillBackedElsewhere;
+    });
+
+    if (orphanedExams.length > 0) {
+      setPendingDriveFileRemoval({ course, targetFileId, updatedCourse, orphanedExams });
+      return;
+    }
+
+    await executeRemoveDriveFileFromCourse({ course, updatedCourse, orphanedExams: [] });
   };
 
   const handleToggleCoursePublished = async (course: ExamCourseCatalogItem) => {
@@ -1123,8 +1208,17 @@ export function ExamsHierarchyView({
 
     setSavingControl(true);
     try {
+      const existingExam = examControls.find((c) => c.examId === sanitizedExam);
+      const prevDate = existingExam
+        ? normalizeIsoDate(existingExam.runningDate || existingExam.examDate)
+        : '';
       const cleanDate = normalizeIsoDate(controlForm.runningDate || controlForm.examDate);
-      const keepOverride = controlForm.adminScheduleOverride !== false;
+      const dateExplicitlyCleared = Boolean(prevDate && !cleanDate);
+      const hasExplicitDate = Boolean(cleanDate) || dateExplicitlyCleared;
+      const keepOverride =
+        controlForm.adminScheduleOverride !== undefined
+          ? Boolean(controlForm.adminScheduleOverride)
+          : hasExplicitDate;
       const { examId: savedId, status: savedStatus, runningDate: savedDate, nextVersion } =
         await saveExamControl(
           {
@@ -1134,12 +1228,15 @@ export function ExamsHierarchyView({
             instruction: controlForm.instruction?.trim() || undefined,
             runningDate: cleanDate,
             examDate: cleanDate,
+            hasExplicitDate,
             adminScheduleOverride: keepOverride,
             excelRunningDate: controlForm.excelRunningDate || undefined,
           },
           user.email,
-          user.uid
+          user.uid,
+          { dateExplicitlyCleared }
         );
+      const effectiveLocalDate = cleanDate || dateExplicitlyCleared ? savedDate : prevDate;
       const nextItem: ExamControlItem = {
         ...controlForm,
         examId: savedId,
@@ -1149,15 +1246,15 @@ export function ExamsHierarchyView({
         subject: controlForm.subject.trim() || 'General',
         status: savedStatus,
         storedStatus: savedStatus,
-        runningDate: savedDate,
-        examDate: savedDate,
+        runningDate: effectiveLocalDate,
+        examDate: effectiveLocalDate,
+        hasExplicitDate,
         adminScheduleOverride: keepOverride,
         excelRunningDate: controlForm.excelRunningDate || undefined,
         syllabus: controlForm.syllabus.trim(),
         instruction: controlForm.instruction?.trim() || undefined,
         updatedBy: user.email,
       };
-      const existingExam = examControls.find((c) => c.examId === savedId);
       const exists = Boolean(existingExam);
       const updated = exists
         ? examControls.map((c) => (c.examId === savedId ? nextItem : c))
@@ -1407,7 +1504,10 @@ export function ExamsHierarchyView({
     if (!user?.email || !user?.uid) return;
     setBusyId(item.examId);
     try {
+      const prevDate = normalizeIsoDate(item.runningDate || item.examDate);
       const cleanDate = normalizeIsoDate(inlineDraft.runningDate);
+      const dateExplicitlyCleared = Boolean(prevDate && !cleanDate);
+      const hasExplicitDate = Boolean(cleanDate) || dateExplicitlyCleared;
       const nextStatus = resolveExamStatusByDate(
         inlineDraft.markArchive ? 'Archive' : 'Upcoming',
         cleanDate
@@ -1421,6 +1521,7 @@ export function ExamsHierarchyView({
         status: nextStatus,
         runningDate: cleanDate,
         examDate: cleanDate,
+        hasExplicitDate,
         excelRunningDate: item.excelRunningDate,
         adminScheduleOverride: keepOverride,
         isPublished: item.isPublished,
@@ -1442,8 +1543,10 @@ export function ExamsHierarchyView({
       const { status: savedStatus, runningDate: savedDate, nextVersion } = await saveExamControl(
         updatedInput,
         user.email,
-        user.uid
+        user.uid,
+        { dateExplicitlyCleared }
       );
+      const effectiveLocalDate = cleanDate || dateExplicitlyCleared ? savedDate : prevDate;
       onExamControlsChange(
         examControls
           .map((c) =>
@@ -1453,8 +1556,9 @@ export function ExamsHierarchyView({
                   ...updatedInput,
                   status: savedStatus,
                   storedStatus: savedStatus,
-                  runningDate: savedDate,
-                  examDate: savedDate,
+                  runningDate: effectiveLocalDate,
+                  examDate: effectiveLocalDate,
+                  hasExplicitDate,
                   adminScheduleOverride: keepOverride,
                 }
               : c
@@ -3677,7 +3781,20 @@ export function ExamsHierarchyView({
                 {syncValidationWarnings
                   .filter((w) => w.kind === 'duplicate_id')
                   .reduce((a, w) => a + w.count, 0)}{' '}
-                duplicate ID)
+                duplicate ID
+                {(() => {
+                  const missingCidCount = syncValidationWarnings
+                    .filter((w) => w.kind === 'missing_course_id')
+                    .reduce((a, w) => a + w.count, 0);
+                  return missingCidCount > 0 ? ` · ${missingCidCount} missing CourseID` : '';
+                })()}
+                {(() => {
+                  const dateFlipCount = syncValidationWarnings
+                    .filter((w) => w.kind === 'date_inversion')
+                    .reduce((a, w) => a + w.count, 0);
+                  return dateFlipCount > 0 ? ` · ${dateFlipCount} date flip` : '';
+                })()}
+                )
               </span>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
@@ -3706,12 +3823,16 @@ export function ExamsHierarchyView({
             <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto border-t border-amber-200/80 pt-2 text-[11px] dark:border-amber-900/50">
               {syncValidationWarnings.map((w, idx) => (
                 <li key={`${w.examId}-${w.kind}-${idx}`} className="flex items-start gap-1.5">
-                  <span className="mt-0.5 rounded bg-amber-200/80 px-1 py-0.5 text-[9px] font-semibold uppercase text-amber-950 dark:bg-amber-900/70 dark:text-amber-100">
+                  <span className="mt-0.5 shrink-0 rounded bg-amber-200/80 px-1 py-0.5 text-[9px] font-semibold uppercase text-amber-950 dark:bg-amber-900/70 dark:text-amber-100">
                     {w.kind === 'invalid_answer'
                       ? 'Ans'
                       : w.kind === 'missing_explanation'
                         ? 'Expl'
-                        : 'Dup ID'}
+                        : w.kind === 'missing_course_id'
+                          ? 'CourseID'
+                          : w.kind === 'date_inversion'
+                            ? 'Date'
+                            : 'Dup ID'}
                   </span>
                   <span>
                     {w.message}
@@ -4399,7 +4520,11 @@ export function ExamsHierarchyView({
                               ? 'Ans'
                               : w.kind === 'missing_explanation'
                                 ? 'Expl'
-                                : 'Dup ID'}
+                                : w.kind === 'missing_course_id'
+                                  ? 'CourseID'
+                                  : w.kind === 'date_inversion'
+                                    ? 'Date'
+                                    : 'Dup ID'}
                           </span>
                           <span>{w.message}</span>
                         </li>
@@ -5470,6 +5595,29 @@ export function ExamsHierarchyView({
         loading={Boolean(deletingCourse && busyId === deletingCourse.courseId)}
         onConfirm={handleConfirmDeleteCourse}
         onCancel={() => setDeletingCourse(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingDriveFileRemoval)}
+        title="Remove Drive file & orphaned exams?"
+        description={
+          pendingDriveFileRemoval
+            ? `Remove this Google Drive file from "${pendingDriveFileRemoval.course.title}" and delete ${pendingDriveFileRemoval.orphanedExams.length} exam(s) backed only by this file (${pendingDriveFileRemoval.orphanedExams
+                .slice(0, 5)
+                .map((e) => e.title)
+                .join(', ')}${pendingDriveFileRemoval.orphanedExams.length > 5 ? ', …' : ''})?`
+            : ''
+        }
+        confirmLabel="Remove Link & Exams"
+        loading={Boolean(
+          pendingDriveFileRemoval && busyId === pendingDriveFileRemoval.course.courseId
+        )}
+        onConfirm={() => {
+          if (pendingDriveFileRemoval) {
+            void executeRemoveDriveFileFromCourse(pendingDriveFileRemoval);
+          }
+        }}
+        onCancel={() => setPendingDriveFileRemoval(null)}
       />
 
       <ConfirmDialog

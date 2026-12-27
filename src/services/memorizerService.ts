@@ -2376,7 +2376,8 @@ export async function fetchExamControls(): Promise<ExamControlItem[]> {
 export async function saveExamControl(
   input: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'>,
   adminEmail: string,
-  adminUid: string
+  adminUid: string,
+  options?: { dateExplicitlyCleared?: boolean }
 ): Promise<{ examId: string; status: ExamStatus; runningDate: string; nextVersion: number | null }> {
   const firestore = requireDb();
   const docId = sanitizeDocId(input.examId);
@@ -2394,13 +2395,15 @@ export async function saveExamControl(
   }
   const cleanSubject = input.subject.trim() || 'General';
   const cleanRunningDate = normalizeIsoDate(input.runningDate || input.examDate);
+  const dateExplicitlyCleared = Boolean(
+    options?.dateExplicitlyCleared || (input.hasExplicitDate === true && !cleanRunningDate)
+  );
+  const hasExplicitDate = Boolean(cleanRunningDate) || dateExplicitlyCleared;
   const computedStatus = resolveExamStatusByDate(input.status, cleanRunningDate);
   const adminScheduleOverride =
-    input.adminScheduleOverride !== undefined ? Boolean(input.adminScheduleOverride) : true;
-  const hasExplicitDate =
-    input.hasExplicitDate !== undefined
-      ? Boolean(input.hasExplicitDate)
-      : Boolean(adminScheduleOverride || cleanRunningDate);
+    input.adminScheduleOverride !== undefined
+      ? Boolean(input.adminScheduleOverride)
+      : hasExplicitDate;
   const negativeMarkValue =
     typeof input.negativeMark === 'number' && Number.isFinite(input.negativeMark)
       ? input.negativeMark
@@ -2419,8 +2422,12 @@ export async function saveExamControl(
     subgroup: cleanSubject,
     serialNumber: Number.isFinite(input.serialNumber) ? input.serialNumber : 1,
     status: computedStatus,
-    runningDate: cleanRunningDate,
-    examDate: cleanRunningDate,
+    ...(cleanRunningDate || dateExplicitlyCleared
+      ? {
+          runningDate: cleanRunningDate,
+          examDate: cleanRunningDate,
+        }
+      : {}),
     hasExplicitDate,
     adminScheduleOverride,
     ...(input.excelRunningDate?.trim()
@@ -2611,7 +2618,7 @@ export async function bulkUpdateExamControls(params: {
     const hasExplicitDate =
       params.updates.runningDate !== undefined
         ? true
-        : Boolean(ex.adminScheduleOverride || ex.runningDate);
+        : Boolean(ex.hasExplicitDate || ex.runningDate);
     const fields: Record<string, unknown> = {
       id: docId,
       examId: docId,
@@ -3000,7 +3007,7 @@ export async function importParsedExamWorkbook(
       const hasExplicitDate =
         exam.hasExplicitDate !== undefined
           ? Boolean(exam.hasExplicitDate)
-          : Boolean(exam.adminScheduleOverride || cleanRunningDate);
+          : Boolean(cleanRunningDate);
       writes.push({
         col: 'examControls',
         docId: eid,

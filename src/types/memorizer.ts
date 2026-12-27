@@ -227,7 +227,8 @@ export type ExamWorkbookWarningKind =
   | 'invalid_answer'
   | 'missing_explanation'
   | 'duplicate_id'
-  | 'date_inversion';
+  | 'date_inversion'
+  | 'missing_course_id';
 
 export interface ExamWorkbookValidationWarning {
   kind: ExamWorkbookWarningKind;

@@ -1132,6 +1132,25 @@ export function parseExamWorkbookBuffer(
       const groups = new Map<string, SingleSheetExamGroup>();
       let lastCourseRaw = '';
       let lastSerialKey = '';
+      const distinctSheet1Courses = new Set<string>();
+      rawRows.forEach((raw) => {
+        const n = normalizeRowKeys(raw);
+        const cidRaw =
+          pickStr(n, 'courseid', 'cid', 'coursecode', 'examcourseid') ||
+          pickStr(n, 'course', 'coursetitle', 'coursename', 'coursetittle', 'group');
+        if (!cidRaw) return;
+        cidRaw
+          .split(',')
+          .map((tok) => tok.trim())
+          .filter(Boolean)
+          .forEach((tok) => {
+            const resolved = resolveSheet1CourseId(tok) || toAndroidExamCourseId(tok);
+            if (resolved) distinctSheet1Courses.add(resolved);
+          });
+      });
+      const isMultiCourseSheet1 = courses.length > 1 || distinctSheet1Courses.size > 1;
+      const blankCourseSheet1Samples: string[] = [];
+      let blankCourseSheet1Count = 0;
 
       rawRows.forEach((raw, idx) => {
         const n = normalizeRowKeys(raw);
@@ -1171,6 +1190,8 @@ export function parseExamWorkbookBuffer(
           return;
         }
 
+        const missingCourseOnRow =
+          !explicitCourseId && !explicitCourseName && !lastCourseRaw;
         const effectiveCourseRaw =
           explicitCourseId ||
           explicitCourseName ||
@@ -1197,6 +1218,12 @@ export function parseExamWorkbookBuffer(
           resolvedCourseIdsList[0] ||
           courses[0]?.courseId ||
           'exam_course_general_exams';
+        if (missingCourseOnRow && isMultiCourseSheet1 && (rowTitle || explicitExamId)) {
+          blankCourseSheet1Count += 1;
+          if (blankCourseSheet1Samples.length < 8) {
+            blankCourseSheet1Samples.push(`Row ${idx + 2}: ${rowTitle || explicitExamId}`);
+          }
+        }
         const courseIds =
           resolvedCourseIdsList.length > 0 ? resolvedCourseIdsList : [courseId];
 
@@ -1376,9 +1403,51 @@ export function parseExamWorkbookBuffer(
           isPublished: pickGroupBool(true, 'ispublished', 'published', 'active', 'isactive'),
         });
       });
+
+      if (blankCourseSheet1Count > 0) {
+        const fallbackLabel =
+          courses[0]?.title || courses[0]?.courseId || stripFileExtension(fileName || '') || 'first course';
+        warningsByKey.set(`missing_course_id::${fileName || resolvedDriveId || targetExamSheet}`, {
+          kind: 'missing_course_id',
+          examId: 'missing_course_id',
+          examTitle: targetExamSheet || 'Exams Sheet',
+          sheetName: targetExamSheet,
+          ...(fileName ? { fileName } : {}),
+          count: blankCourseSheet1Count,
+          sampleQuestionIds: blankCourseSheet1Samples,
+          message: `${fileName || 'Workbook'} (${targetExamSheet}): ${blankCourseSheet1Count} exam row(s) had a blank CourseID in a multi-course workbook and fell back to "${fallbackLabel}" (${blankCourseSheet1Samples.join(', ')}). Fill CourseID on each row to avoid importing into the wrong course.`,
+        });
+      }
     } else {
       const seenExamIds = new Set<string>();
       const singleSheetQuestionsByExam = new Map<string, Record<string, unknown>[]>();
+      const distinctExamsSheetCourses = new Set<string>();
+      rawRows.forEach((raw) => {
+        const n = normalizeRowKeys(raw);
+        const cidRaw = pickStr(
+          n,
+          'courseid',
+          'cid',
+          'coursecode',
+          'examcourseid',
+          'course',
+          'group',
+          'coursetitle',
+          'coursename'
+        );
+        if (!cidRaw) return;
+        cidRaw
+          .split(',')
+          .map((tok) => tok.trim())
+          .filter(Boolean)
+          .forEach((tok) => {
+            const resolved = resolveSheet1CourseId(tok) || toAndroidExamCourseId(tok);
+            if (resolved) distinctExamsSheetCourses.add(resolved);
+          });
+      });
+      const isMultiCourseExamsSheet = courses.length > 1 || distinctExamsSheetCourses.size > 1;
+      const blankCourseExamSamples: string[] = [];
+      let blankCourseExamCount = 0;
 
       rawRows.forEach((raw, idx) => {
         const n = normalizeRowKeys(raw);
@@ -1429,6 +1498,14 @@ export function parseExamWorkbookBuffer(
               .filter(Boolean)
           )
         );
+        if (isMultiCourseExamsSheet && rawCourseTokens.length === 0 && (title || explicitExamId || sheetTabName)) {
+          blankCourseExamCount += 1;
+          if (blankCourseExamSamples.length < 8) {
+            blankCourseExamSamples.push(
+              `Row ${idx + 2}: ${title || sheetTabName || explicitExamId}`
+            );
+          }
+        }
         const courseId =
           resolvedCourseIdsList[0] ||
           courses[0]?.courseId ||
@@ -1535,6 +1612,21 @@ export function parseExamWorkbookBuffer(
           parsedValidation
         );
       });
+
+      if (blankCourseExamCount > 0) {
+        const fallbackLabel =
+          courses[0]?.title || courses[0]?.courseId || 'exam_course_general_exams';
+        warningsByKey.set(`missing_course_id::${fileName || resolvedDriveId || targetExamSheet}`, {
+          kind: 'missing_course_id',
+          examId: 'missing_course_id',
+          examTitle: targetExamSheet || 'Exams Sheet',
+          sheetName: targetExamSheet,
+          ...(fileName ? { fileName } : {}),
+          count: blankCourseExamCount,
+          sampleQuestionIds: blankCourseExamSamples,
+          message: `${fileName || 'Workbook'} (${targetExamSheet}): ${blankCourseExamCount} exam row(s) had a blank CourseID in a multi-course workbook and fell back to "${fallbackLabel}" (${blankCourseExamSamples.join(', ')}). Fill CourseID on each row to avoid importing into the wrong course.`,
+        });
+      }
     }
   }
 
