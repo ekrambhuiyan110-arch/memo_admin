@@ -200,6 +200,7 @@ export interface ExamCourseSourceFile {
 
 export interface ExamCourseCatalogItem {
   courseId: string;
+  excelCourseId?: string;
   title: string;
   subtitle: string;
   description: string;
@@ -208,11 +209,15 @@ export interface ExamCourseCatalogItem {
   fileName?: string;
   sourceFiles?: ExamCourseSourceFile[];
   isPublished: boolean;
+  isActive?: boolean;
   defaultEnrolled: boolean;
   examCount?: number;
   linkedBookIds?: string[];
   linkedBookTitles?: string[];
   theme?: CourseTheme;
+  themeAccentHex?: string;
+  revision?: number;
+  contentHash?: string;
   sortOrder: number;
   updatedBy?: string;
   updatedAt?: FirestoreDateValue;
@@ -221,7 +226,8 @@ export interface ExamCourseCatalogItem {
 export type ExamWorkbookWarningKind =
   | 'invalid_answer'
   | 'missing_explanation'
-  | 'duplicate_id';
+  | 'duplicate_id'
+  | 'date_inversion';
 
 export interface ExamWorkbookValidationWarning {
   kind: ExamWorkbookWarningKind;
@@ -255,6 +261,7 @@ export interface ExamControlItem {
   storedStatus?: ExamStatus;
   runningDate: string; // YYYY-MM-DD (primary date field synced to Firestore & Android)
   examDate: string; // YYYY-MM-DD (kept in sync with runningDate for compatibility)
+  hasExplicitDate?: boolean; // True when Admin explicitly sets or clears examDate (honored by Android)
   excelRunningDate?: string; // Last RunningDate parsed from Excel/Drive sheet
   adminScheduleOverride?: boolean; // When true, Admin Panel date/status wins over Excel RunningDate on Sync
   startTime: string; // HH:mm
@@ -262,6 +269,7 @@ export interface ExamControlItem {
   durationMinutes?: number;
   marksPerQuestion?: number;
   negativeMark?: number;
+  negativeMarkPerWrong?: number;
   sheetName?: string;
   questionCount?: number;
   sourceUrl?: string;
@@ -270,6 +278,7 @@ export interface ExamControlItem {
   syllabus: string;
   instruction?: string;
   isPublished: boolean;
+  isActive?: boolean;
   updatedBy?: string;
   updatedAt?: FirestoreDateValue;
 }

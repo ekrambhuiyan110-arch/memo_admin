@@ -651,6 +651,15 @@ export function TemplatesGuideView({
             </div>
           </div>
 
+          <div className="rounded-xl border border-amber-200 bg-amber-50/80 p-3.5 text-xs leading-relaxed text-amber-950 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-100">
+            <p className="font-semibold">
+              Google Sheets-এ তারিখ উল্টে যাওয়া ঠেকান (dd/MM/yyyy বনাম MM/dd/yyyy):
+            </p>
+            <p className="mt-1 text-amber-900/90 dark:text-amber-200/90">
+              US লোকেলের কারণে <code>01/01/2027</code>–<code>12/01/2027</code> তারিখগুলো <code>1 Feb</code>, <code>1 Mar</code> হয়ে যেতে পারে। Sheets-এ <strong>File → Settings → Locale → United Kingdom</strong> দিন অথবা <code>RunningDate</code> কলাম সিলেক্ট করে <strong>Format → Number → Plain text</strong> করে <code>dd/MM/yyyy</code> লিখুন—সবচেয়ে নিরাপদ হলো সরাসরি <strong>YYYY-MM-DD</strong> ফরম্যাট ব্যবহার করা।
+            </p>
+          </div>
+
           <AiPromptStudio
             sectionIds={['exam_single', 'exam_multi']}
             defaultSectionId="exam_single"

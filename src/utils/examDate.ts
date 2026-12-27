@@ -85,6 +85,54 @@ export function isIsoDateString(value: string): boolean {
 }
 
 /**
+ * Detects the classic Google Sheets US-locale flip where dd/MM/yyyy dates
+ * (e.g. 01/01/2027..12/01/2027) get silently stored as MM/dd/yyyy
+ * (2027-01-01, 2027-02-01, 2027-03-01, ...).
+ * Returns affected ISO date strings grouped by year when >= 3 distinct months
+ * in the same year all fall on day "01" (including >= 2 consecutive months).
+ */
+export function detectInvertedMonthlyDates(
+  dates: Array<string | undefined | null>
+): { suspicious: boolean; year: string | null; sampleDates: string[] } {
+  const byYear = new Map<string, Set<string>>();
+  dates.forEach((raw) => {
+    const clean = normalizeIsoDate(raw);
+    const match = clean.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!match) return;
+    const [, y, m, d] = match;
+    if (d !== '01') return;
+    const set = byYear.get(y) ?? new Set<string>();
+    set.add(`${y}-${m}-01`);
+    byYear.set(y, set);
+  });
+
+  for (const [year, isoSet] of byYear.entries()) {
+    if (isoSet.size < 3) continue;
+    const sorted = Array.from(isoSet).sort();
+    const months = sorted.map((s) => Number(s.slice(5, 7)));
+    let maxRun = 1;
+    let run = 1;
+    for (let i = 1; i < months.length; i += 1) {
+      if (months[i] === months[i - 1] + 1) {
+        run += 1;
+        if (run > maxRun) maxRun = run;
+      } else {
+        run = 1;
+      }
+    }
+    if (maxRun >= 2) {
+      return {
+        suspicious: true,
+        year,
+        sampleDates: sorted.slice(0, 6),
+      };
+    }
+  }
+
+  return { suspicious: false, year: null, sampleDates: [] };
+}
+
+/**
  * Auto-calculates ExamStatus from RunningDate & explicit status:
  * 1. Explicit status === 'Archive' -> 'Archive'
  * 2. Valid runningDate (YYYY-MM-DD):
@@ -103,7 +151,10 @@ export function resolveExamStatusByDate(
     normalizedExplicit === 'archive' ||
     normalizedExplicit === 'archived' ||
     normalizedExplicit === 'past' ||
-    normalizedExplicit === 'completed'
+    normalizedExplicit === 'completed' ||
+    normalizedExplicit === 'ended' ||
+    normalizedExplicit === 'closed' ||
+    normalizedExplicit === 'finished'
   ) {
     return 'Archive';
   }

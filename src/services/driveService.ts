@@ -7,7 +7,11 @@ import type {
   ExamWorkbookValidationWarning,
   ParsedExamQuestion,
 } from '../types/memorizer';
-import { normalizeIsoDate, resolveExamStatusByDate } from '../utils/examDate';
+import {
+  detectInvertedMonthlyDates,
+  normalizeIsoDate,
+  resolveExamStatusByDate,
+} from '../utils/examDate';
 import { sanitizeDocId } from '../utils/firestore';
 
 export class DriveAuthError extends Error {
@@ -622,10 +626,15 @@ function readWorksheetSmart(ws: XLSX.WorkSheet | undefined): {
 
 export function resolveCourseIdMatch(
   rawCourseRef: string,
-  courses: Array<{ courseId: string; title: string }>
+  courses: Array<{ courseId: string; title: string; excelCourseId?: string }>
 ): string | undefined {
   const trimmed = rawCourseRef.trim();
   if (!trimmed || courses.length === 0) return undefined;
+
+  const exactExcel = courses.find(
+    (c) => c.excelCourseId && c.excelCourseId.trim().toLowerCase() === trimmed.toLowerCase()
+  );
+  if (exactExcel) return exactExcel.courseId;
 
   const exact = courses.find((c) => c.courseId === trimmed);
   if (exact) return exact.courseId;
@@ -650,6 +659,9 @@ export function resolveCourseIdMatch(
     );
   };
 
+  courses.forEach((c) => {
+    if (c.excelCourseId) addTokens(c.excelCourseId, c.courseId);
+  });
   courses.forEach((c) => addTokens(c.courseId, c.courseId));
   courses.forEach((c) => addTokens(c.title, c.courseId));
 
@@ -1042,6 +1054,7 @@ export function parseExamWorkbookBuffer(
 
       courses.push({
         courseId,
+        excelCourseId: rawId || undefined,
         title: title || rawId,
         subtitle: pickStr(n, 'subtitle', 'tagline', 'summary'),
         description: pickStr(n, 'description', 'details', 'desc'),
@@ -1574,6 +1587,20 @@ export function parseExamWorkbookBuffer(
           parsedValidation
         );
       }
+    });
+  }
+
+  // Detect potential US-locale Google Sheets date inversion (e.g. 01/01/2027..12/01/2027 -> Jan 1, Feb 1, Mar 1...)
+  const dateFlip = detectInvertedMonthlyDates(exams.map((ex) => ex.runningDate));
+  if (dateFlip.suspicious) {
+    warningsByKey.set(`date_inversion::${fileName || resolvedDriveId || 'workbook'}`, {
+      kind: 'date_inversion',
+      examId: 'date_inversion',
+      examTitle: fileName || 'Workbook RunningDate',
+      ...(fileName ? { fileName } : {}),
+      count: dateFlip.sampleDates.length,
+      sampleQuestionIds: dateFlip.sampleDates,
+      message: `${fileName || 'Sheet'}: Possible US-locale date flip (${dateFlip.sampleDates.join(', ')}). In Google Sheets set File → Settings → Locale → United Kingdom, format RunningDate as Plain text, or use YYYY-MM-DD.`,
     });
   }
 

@@ -1775,6 +1775,45 @@ function serializeExamSourceFiles(files: ExamCourseSourceFile[]): Array<Record<s
   }));
 }
 
+function deriveCourseContentHash(
+  explicitHash: string | undefined,
+  sourceFiles: ExamCourseSourceFile[]
+): string | undefined {
+  const cleanExplicit = explicitHash?.trim();
+  if (cleanExplicit) return cleanExplicit;
+  const hashes = Array.from(
+    new Set(sourceFiles.map((f) => f.contentHash?.trim() || '').filter(Boolean))
+  ).sort();
+  if (hashes.length === 0) return undefined;
+  if (hashes.length === 1) return hashes[0];
+  const joined = hashes.join('|');
+  let h1 = 0x811c9dc5;
+  for (let i = 0; i < joined.length; i += 1) {
+    h1 ^= joined.charCodeAt(i);
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+  }
+  return `multi_${hashes.length}_${h1.toString(16).padStart(8, '0')}`;
+}
+
+async function getNextExamCourseRevision(docId: string, hintRevision?: number): Promise<number> {
+  if (typeof hintRevision === 'number' && Number.isFinite(hintRevision) && hintRevision >= 0) {
+    return Math.floor(hintRevision) + 1;
+  }
+  try {
+    const firestore = requireDb();
+    const snap = await getDoc(doc(firestore, 'examCourseCatalog', docId));
+    if (snap.exists()) {
+      const cur = snap.data()?.revision;
+      if (typeof cur === 'number' && Number.isFinite(cur) && cur >= 0) {
+        return Math.floor(cur) + 1;
+      }
+    }
+  } catch {
+    // Default to revision 1 if existing doc cannot be read
+  }
+  return 1;
+}
+
 export async function fetchExamCourseCatalog(): Promise<ExamCourseCatalogItem[]> {
   const firestore = requireDb();
   const path = 'examCourseCatalog';
@@ -1808,8 +1847,32 @@ export async function fetchExamCourseCatalog(): Promise<ExamCourseCatalogItem[]>
                 },
               ]
             : undefined;
+      const excelCourseId =
+        typeof data.excelCourseId === 'string' && data.excelCourseId.trim()
+          ? data.excelCourseId.trim()
+          : undefined;
+      const resolvedTheme = parseStoredCourseTheme(data.theme);
+      const themeAccentHex =
+        typeof data.themeAccentHex === 'string' && data.themeAccentHex.trim()
+          ? data.themeAccentHex.trim()
+          : resolvedTheme?.accent;
+      const isPublished =
+        typeof data.isPublished === 'boolean'
+          ? data.isPublished
+          : typeof data.isActive === 'boolean'
+            ? data.isActive
+            : true;
+      const revision =
+        typeof data.revision === 'number' && Number.isFinite(data.revision)
+          ? Math.max(0, Math.floor(data.revision))
+          : undefined;
+      const contentHash =
+        typeof data.contentHash === 'string' && data.contentHash.trim()
+          ? data.contentHash.trim()
+          : undefined;
       return {
-        courseId: String(data.courseId ?? d.id),
+        courseId: String(data.courseId ?? data.id ?? d.id),
+        ...(excelCourseId ? { excelCourseId } : {}),
         title: String(data.title ?? ''),
         subtitle: String(data.subtitle ?? ''),
         description: String(data.description ?? ''),
@@ -1817,7 +1880,8 @@ export async function fetchExamCourseCatalog(): Promise<ExamCourseCatalogItem[]>
         driveFileId,
         fileName,
         sourceFiles,
-        isPublished: Boolean(data.isPublished),
+        isPublished,
+        isActive: typeof data.isActive === 'boolean' ? data.isActive : isPublished,
         defaultEnrolled: false,
         examCount:
           typeof data.examCount === 'number' && Number.isFinite(data.examCount)
@@ -1841,7 +1905,10 @@ export async function fetchExamCourseCatalog(): Promise<ExamCourseCatalogItem[]>
               )
             )
           : undefined,
-        theme: parseStoredCourseTheme(data.theme),
+        theme: resolvedTheme,
+        ...(themeAccentHex ? { themeAccentHex } : {}),
+        ...(revision !== undefined ? { revision } : {}),
+        ...(contentHash ? { contentHash } : {}),
         sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : 0,
         updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
         updatedAt: data.updatedAt ?? null,
@@ -1864,9 +1931,9 @@ export async function saveExamCourse(
     throw new Error('Course ID is required.');
   }
   const cleanUrl = input.sourceUrl.trim();
-  const driveFileId =
-    input.driveFileId?.trim() ||
-    (cleanUrl && !cleanUrl.includes('/drive/folders/') ? (extractDriveFileId(cleanUrl) ?? '') : '');
+  const urlExtractedFileId =
+    cleanUrl && !cleanUrl.includes('/drive/folders/') ? (extractDriveFileId(cleanUrl) ?? '') : '';
+  const driveFileId = cleanUrl ? (urlExtractedFileId || input.driveFileId?.trim() || '') : '';
   const baseSourceFiles = sanitizeExamSourceFiles(input.sourceFiles);
   if (driveFileId || cleanUrl) {
     const existingIdx = baseSourceFiles.findIndex(
@@ -1890,9 +1957,14 @@ export async function saveExamCourse(
     ? Array.from(new Set(input.linkedBookTitles.map((t) => t.trim()).filter(Boolean)))
     : [];
   const resolvedTheme = resolveCourseTheme(input.theme);
+  const nextRevision = await getNextExamCourseRevision(docId, input.revision);
+  const derivedHash = deriveCourseContentHash(input.contentHash, baseSourceFiles);
+  const isActive = Boolean(input.isPublished);
   const path = `examCourseCatalog/${docId}`;
   const courseFields: Record<string, unknown> = {
+    id: docId,
     courseId: docId,
+    excelCourseId: input.excelCourseId?.trim() || null,
     title: input.title.trim(),
     subtitle: input.subtitle.trim(),
     description: input.description.trim(),
@@ -1900,7 +1972,8 @@ export async function saveExamCourse(
     driveFileId: driveFileId || null,
     fileName: input.fileName?.trim() || null,
     sourceFiles: serializeExamSourceFiles(baseSourceFiles),
-    isPublished: Boolean(input.isPublished),
+    isPublished: isActive,
+    isActive,
     defaultEnrolled: false,
     ...(typeof input.examCount === 'number' && Number.isFinite(input.examCount)
       ? { examCount: Math.max(0, Math.round(input.examCount)) }
@@ -1911,6 +1984,9 @@ export async function saveExamCourse(
       accent: resolvedTheme.accent,
       tint: resolvedTheme.tint,
     },
+    themeAccentHex: resolvedTheme.accent,
+    revision: nextRevision,
+    ...(derivedHash ? { contentHash: derivedHash } : {}),
     sortOrder: Number.isFinite(input.sortOrder) ? input.sortOrder : 0,
     updatedBy: adminEmail,
   };
@@ -1955,12 +2031,16 @@ export async function updateExamCourseTheme(
   }
   const theme = buildCourseTheme(accentHex);
   const path = `examCourseCatalog/${docId}`;
+  const nextRevision = await getNextExamCourseRevision(docId);
   const themeFields: Record<string, unknown> = {
+    id: docId,
     courseId: docId,
     theme: {
       accent: theme.accent,
       tint: theme.tint,
     },
+    themeAccentHex: theme.accent,
+    revision: nextRevision,
     updatedBy: adminEmail,
   };
   try {
@@ -2014,11 +2094,13 @@ export async function initializeDefaultExamCourseThemes(
       .map((docId) => ({
         docPath: `examCourseCatalog/${docId}`,
         fields: {
+          id: docId,
           courseId: docId,
           theme: {
             accent: DEFAULT_COURSE_THEME.accent,
             tint: DEFAULT_COURSE_THEME.tint,
           },
+          themeAccentHex: DEFAULT_COURSE_THEME.accent,
           updatedBy: adminEmail,
         },
         merge: true,
@@ -2037,11 +2119,13 @@ export async function initializeDefaultExamCourseThemes(
             batch.set(
               doc(firestore, 'examCourseCatalog', docId),
               {
+                id: docId,
                 courseId: docId,
                 theme: {
                   accent: DEFAULT_COURSE_THEME.accent,
                   tint: DEFAULT_COURSE_THEME.tint,
                 },
+                themeAccentHex: DEFAULT_COURSE_THEME.accent,
                 updatedBy: adminEmail,
                 updatedAt: serverTimestamp(),
               },
@@ -2074,19 +2158,23 @@ export async function toggleCoursePublished(
   const firestore = requireDb();
   const docId = sanitizeDocId(courseId);
   const path = `examCourseCatalog/${docId}`;
+  const nextRevision = await getNextExamCourseRevision(docId);
   try {
     await runResilientWrite(
       'Updating course status',
       () =>
         updateDoc(doc(firestore, 'examCourseCatalog', docId), {
+          id: docId,
           isPublished,
+          isActive: isPublished,
+          revision: nextRevision,
           updatedBy: adminEmail,
           updatedAt: serverTimestamp(),
         }),
       [
         {
           docPath: path,
-          fields: { isPublished, updatedBy: adminEmail },
+          fields: { id: docId, isPublished, isActive: isPublished, revision: nextRevision, updatedBy: adminEmail },
           merge: true,
           serverTimestampFields: ['updatedAt'],
         },
@@ -2214,8 +2302,20 @@ export async function fetchExamControls(): Promise<ExamControlItem[]> {
         typeof data.sourceUrl === 'string' && data.sourceUrl.trim()
           ? data.sourceUrl.trim()
           : undefined;
+      const negativeMarkValue =
+        typeof data.negativeMark === 'number'
+          ? data.negativeMark
+          : typeof data.negativeMarkPerWrong === 'number'
+            ? data.negativeMarkPerWrong
+            : undefined;
+      const isPublished =
+        typeof data.isPublished === 'boolean'
+          ? data.isPublished
+          : typeof data.isActive === 'boolean'
+            ? data.isActive
+            : true;
       return {
-        examId: String(data.examId ?? d.id),
+        examId: String(data.examId ?? data.id ?? d.id),
         courseId: primaryCourseId || courseIds[0] || '',
         courseIds: courseIds.length > 0 ? courseIds : undefined,
         title: String(data.title ?? ''),
@@ -2225,6 +2325,8 @@ export async function fetchExamControls(): Promise<ExamControlItem[]> {
         storedStatus,
         runningDate,
         examDate,
+        hasExplicitDate:
+          typeof data.hasExplicitDate === 'boolean' ? data.hasExplicitDate : Boolean(runningDate),
         ...(typeof data.excelRunningDate === 'string' && data.excelRunningDate.trim()
           ? { excelRunningDate: normalizeIsoDate(data.excelRunningDate) }
           : {}),
@@ -2239,7 +2341,8 @@ export async function fetchExamControls(): Promise<ExamControlItem[]> {
               : undefined,
         marksPerQuestion:
           typeof data.marksPerQuestion === 'number' ? data.marksPerQuestion : undefined,
-        negativeMark: typeof data.negativeMark === 'number' ? data.negativeMark : undefined,
+        negativeMark: negativeMarkValue,
+        negativeMarkPerWrong: negativeMarkValue,
         sheetName:
           typeof data.sheetName === 'string' && data.sheetName.trim()
             ? data.sheetName.trim()
@@ -2256,7 +2359,8 @@ export async function fetchExamControls(): Promise<ExamControlItem[]> {
             : undefined,
         syllabus: String(data.syllabus ?? ''),
         instruction: typeof data.instruction === 'string' ? data.instruction : '',
-        isPublished: typeof data.isPublished === 'boolean' ? data.isPublished : true,
+        isPublished,
+        isActive: typeof data.isActive === 'boolean' ? data.isActive : isPublished,
         updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
         updatedAt: data.updatedAt ?? null,
       };
@@ -2291,8 +2395,22 @@ export async function saveExamControl(
   const cleanSubject = input.subject.trim() || 'General';
   const cleanRunningDate = normalizeIsoDate(input.runningDate || input.examDate);
   const computedStatus = resolveExamStatusByDate(input.status, cleanRunningDate);
+  const adminScheduleOverride =
+    input.adminScheduleOverride !== undefined ? Boolean(input.adminScheduleOverride) : true;
+  const hasExplicitDate =
+    input.hasExplicitDate !== undefined
+      ? Boolean(input.hasExplicitDate)
+      : Boolean(adminScheduleOverride || cleanRunningDate);
+  const negativeMarkValue =
+    typeof input.negativeMark === 'number' && Number.isFinite(input.negativeMark)
+      ? input.negativeMark
+      : typeof input.negativeMarkPerWrong === 'number' && Number.isFinite(input.negativeMarkPerWrong)
+        ? input.negativeMarkPerWrong
+        : 0;
+  const isActive = Boolean(input.isPublished);
   const path = `examControls/${docId}`;
   const payloadFields: Record<string, unknown> = {
+    id: docId,
     examId: docId,
     courseId: sanitizedCourseId || sanitizedCourseIds[0] || '',
     courseIds: sanitizedCourseIds,
@@ -2303,8 +2421,8 @@ export async function saveExamControl(
     status: computedStatus,
     runningDate: cleanRunningDate,
     examDate: cleanRunningDate,
-    adminScheduleOverride:
-      input.adminScheduleOverride !== undefined ? Boolean(input.adminScheduleOverride) : true,
+    hasExplicitDate,
+    adminScheduleOverride,
     ...(input.excelRunningDate?.trim()
       ? { excelRunningDate: normalizeIsoDate(input.excelRunningDate) }
       : {}),
@@ -2322,10 +2440,8 @@ export async function saveExamControl(
       typeof input.marksPerQuestion === 'number' && Number.isFinite(input.marksPerQuestion)
         ? input.marksPerQuestion
         : 1,
-    negativeMark:
-      typeof input.negativeMark === 'number' && Number.isFinite(input.negativeMark)
-        ? input.negativeMark
-        : 0,
+    negativeMark: negativeMarkValue,
+    negativeMarkPerWrong: negativeMarkValue,
     sheetName: input.sheetName?.trim() || null,
     questionCount:
       typeof input.questionCount === 'number' && Number.isFinite(input.questionCount)
@@ -2336,7 +2452,8 @@ export async function saveExamControl(
     ...(input.fileName?.trim() ? { fileName: input.fileName.trim() } : {}),
     syllabus: input.syllabus.trim(),
     instruction: (input.instruction ?? '').trim(),
-    isPublished: Boolean(input.isPublished),
+    isPublished: isActive,
+    isActive,
     updatedBy: adminEmail,
   };
   try {
@@ -2381,6 +2498,7 @@ export async function updateExamStatus(
       'Update exam status',
       () =>
         updateDoc(doc(firestore, 'examControls', docId), {
+          id: docId,
           status,
           adminScheduleOverride: true,
           updatedBy: adminEmail,
@@ -2389,7 +2507,7 @@ export async function updateExamStatus(
       [
         {
           docPath: path,
-          fields: { status, adminScheduleOverride: true, updatedBy: adminEmail },
+          fields: { id: docId, status, adminScheduleOverride: true, updatedBy: adminEmail },
           merge: true,
           serverTimestampFields: ['updatedAt'],
         },
@@ -2488,15 +2606,26 @@ export async function bulkUpdateExamControls(params: {
 
   const writes = updatedExams.map((ex) => {
     const docId = sanitizeDocId(ex.examId);
+    const negVal = ex.negativeMark ?? 0;
+    const isActive = Boolean(ex.isPublished);
+    const hasExplicitDate =
+      params.updates.runningDate !== undefined
+        ? true
+        : Boolean(ex.adminScheduleOverride || ex.runningDate);
     const fields: Record<string, unknown> = {
+      id: docId,
+      examId: docId,
       runningDate: ex.runningDate,
       examDate: ex.examDate,
+      hasExplicitDate,
       status: ex.status,
       durationMinutes: ex.durationMinutes ?? 30,
       duration: ex.durationMinutes ?? 30,
       marksPerQuestion: ex.marksPerQuestion ?? 1,
-      negativeMark: ex.negativeMark ?? 0,
-      isPublished: Boolean(ex.isPublished),
+      negativeMark: negVal,
+      negativeMarkPerWrong: negVal,
+      isPublished: isActive,
+      isActive,
       adminScheduleOverride: Boolean(ex.adminScheduleOverride),
       updatedBy: params.adminEmail,
     };
@@ -2552,6 +2681,7 @@ export async function syncDailyExamStatuses(
     return {
       docId,
       fields: {
+        id: docId,
         status: ex.status,
         runningDate: cleanRunningDate,
         examDate: cleanRunningDate,
@@ -2601,14 +2731,16 @@ export async function toggleExamControlPublished(
       'Toggle exam visibility',
       () =>
         updateDoc(doc(firestore, 'examControls', docId), {
+          id: docId,
           isPublished,
+          isActive: isPublished,
           updatedBy: adminEmail,
           updatedAt: serverTimestamp(),
         }),
       [
         {
           docPath: path,
-          fields: { isPublished, updatedBy: adminEmail },
+          fields: { id: docId, isPublished, isActive: isPublished, updatedBy: adminEmail },
           merge: true,
           serverTimestampFields: ['updatedAt'],
         },
@@ -2657,6 +2789,13 @@ export async function syncExamCourseCounts(
     courseLookup.set(c.courseId.toLowerCase(), c.courseId);
     const nk = normalizeKey(c.courseId);
     if (nk) courseLookup.set(nk, c.courseId);
+    if (c.excelCourseId?.trim()) {
+      const exId = c.excelCourseId.trim();
+      courseLookup.set(exId, c.courseId);
+      courseLookup.set(exId.toLowerCase(), c.courseId);
+      const ne = normalizeKey(exId);
+      if (ne) courseLookup.set(ne, c.courseId);
+    }
     const nt = normalizeKey(c.title);
     if (nt && !courseLookup.has(nt)) courseLookup.set(nt, c.courseId);
   });
@@ -2751,6 +2890,24 @@ export async function importParsedExamWorkbook(
       });
     });
 
+    const existingRevisions = new Map<string, number>();
+    const missingHintIds = parsedCourses
+      .map((c) => sanitizeDocId(c.courseId))
+      .filter((cid) => cid && typeof parsedCourses.find((pc) => sanitizeDocId(pc.courseId) === cid)?.revision !== 'number');
+    if (missingHintIds.length > 0) {
+      try {
+        const existingSnap = await getDocs(collection(firestore, 'examCourseCatalog'));
+        existingSnap.docs.forEach((d) => {
+          const rev = d.data()?.revision;
+          if (typeof rev === 'number' && Number.isFinite(rev) && rev >= 0) {
+            existingRevisions.set(d.id, Math.floor(rev));
+          }
+        });
+      } catch {
+        // Fallback to revision 1 if listing existing docs fails
+      }
+    }
+
     parsedCourses.forEach((course) => {
       const cid = sanitizeDocId(course.courseId);
       if (!cid) return;
@@ -2774,11 +2931,22 @@ export async function importParsedExamWorkbook(
         }
       }
       const computedCount = examCountsByCourse?.get(cid) ?? fallbackCounts.get(cid);
+      const isActive = Boolean(course.isPublished);
+      const resolvedCourseTheme = course.theme ? resolveCourseTheme(course.theme) : undefined;
+      const themeAccentHex = resolvedCourseTheme?.accent ?? course.themeAccentHex?.trim();
+      const baseRevision =
+        typeof course.revision === 'number' && Number.isFinite(course.revision) && course.revision >= 0
+          ? Math.floor(course.revision)
+          : (existingRevisions.get(cid) ?? 0);
+      const nextRevision = baseRevision + 1;
+      const contentHash = deriveCourseContentHash(course.contentHash, normalizedSourceFiles);
       writes.push({
         col: 'examCourseCatalog',
         docId: cid,
         data: {
+          id: cid,
           courseId: cid,
+          ...(course.excelCourseId?.trim() ? { excelCourseId: course.excelCourseId.trim() } : {}),
           title: course.title.trim(),
           subtitle: course.subtitle.trim(),
           description: course.description.trim(),
@@ -2786,17 +2954,21 @@ export async function importParsedExamWorkbook(
           driveFileId: driveFileId || null,
           fileName: course.fileName?.trim() || null,
           sourceFiles: serializeExamSourceFiles(normalizedSourceFiles),
-          isPublished: Boolean(course.isPublished),
+          isPublished: isActive,
+          isActive,
           defaultEnrolled: false,
           ...(typeof computedCount === 'number' ? { examCount: computedCount } : {}),
-          ...(course.theme
+          ...(resolvedCourseTheme
             ? {
                 theme: {
-                  accent: resolveCourseTheme(course.theme).accent,
-                  tint: resolveCourseTheme(course.theme).tint,
+                  accent: resolvedCourseTheme.accent,
+                  tint: resolvedCourseTheme.tint,
                 },
               }
             : {}),
+          ...(themeAccentHex ? { themeAccentHex } : {}),
+          revision: nextRevision,
+          ...(contentHash ? { contentHash } : {}),
           sortOrder: Number.isFinite(course.sortOrder) ? course.sortOrder : 1,
           updatedBy: adminEmail,
         },
@@ -2818,10 +2990,22 @@ export async function importParsedExamWorkbook(
       const cleanSubject = exam.subject.trim() || 'General';
       const cleanRunningDate = normalizeIsoDate(exam.runningDate || exam.examDate);
       const computedStatus = resolveExamStatusByDate(exam.status, cleanRunningDate);
+      const negativeMarkValue =
+        typeof exam.negativeMark === 'number' && Number.isFinite(exam.negativeMark)
+          ? exam.negativeMark
+          : typeof exam.negativeMarkPerWrong === 'number' && Number.isFinite(exam.negativeMarkPerWrong)
+            ? exam.negativeMarkPerWrong
+            : 0;
+      const isActive = Boolean(exam.isPublished);
+      const hasExplicitDate =
+        exam.hasExplicitDate !== undefined
+          ? Boolean(exam.hasExplicitDate)
+          : Boolean(exam.adminScheduleOverride || cleanRunningDate);
       writes.push({
         col: 'examControls',
         docId: eid,
         data: {
+          id: eid,
           examId: eid,
           courseId: cid || courseIds[0] || '',
           courseIds,
@@ -2832,6 +3016,7 @@ export async function importParsedExamWorkbook(
           status: computedStatus,
           runningDate: cleanRunningDate,
           examDate: cleanRunningDate,
+          hasExplicitDate,
           adminScheduleOverride: Boolean(exam.adminScheduleOverride),
           ...(exam.excelRunningDate?.trim()
             ? { excelRunningDate: normalizeIsoDate(exam.excelRunningDate) }
@@ -2850,10 +3035,8 @@ export async function importParsedExamWorkbook(
             typeof exam.marksPerQuestion === 'number' && Number.isFinite(exam.marksPerQuestion)
               ? exam.marksPerQuestion
               : 1,
-          negativeMark:
-            typeof exam.negativeMark === 'number' && Number.isFinite(exam.negativeMark)
-              ? exam.negativeMark
-              : 0,
+          negativeMark: negativeMarkValue,
+          negativeMarkPerWrong: negativeMarkValue,
           sheetName: exam.sheetName?.trim() || null,
           questionCount:
             typeof exam.questionCount === 'number' && Number.isFinite(exam.questionCount)
@@ -2864,7 +3047,8 @@ export async function importParsedExamWorkbook(
           ...(exam.fileName?.trim() ? { fileName: exam.fileName.trim() } : {}),
           syllabus: exam.syllabus.trim(),
           instruction: (exam.instruction ?? '').trim(),
-          isPublished: Boolean(exam.isPublished),
+          isPublished: isActive,
+          isActive,
           updatedBy: adminEmail,
         },
       });

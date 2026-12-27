@@ -88,6 +88,7 @@ import {
   resolveCourseTheme,
 } from '../../utils/courseTheme';
 import {
+  detectInvertedMonthlyDates,
   getTodayDateString,
   normalizeIsoDate,
   resolveExamStatusByDate,
@@ -132,6 +133,7 @@ interface ExamsHierarchyViewProps {
 
 const EMPTY_COURSE_FORM: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'> = {
   courseId: '',
+  excelCourseId: '',
   title: '',
   subtitle: '',
   description: '',
@@ -143,6 +145,26 @@ const EMPTY_COURSE_FORM: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'> 
   theme: { ...DEFAULT_COURSE_THEME },
   sortOrder: 1,
 };
+
+const EXAM_COL_WIDTH_STORAGE_KEY = 'memorizer_exam_col_width_px_v1';
+const DEFAULT_EXAM_COL_WIDTH = 240;
+const MIN_EXAM_COL_WIDTH = 140;
+const MAX_EXAM_COL_WIDTH = 520;
+const FIXED_OTHER_COLS_WIDTH = 34 + 42 + 72 + 102 + 56 + 96 + 118 + 176 + 58 + 256;
+
+function readInitialExamColWidth(): number {
+  if (typeof window === 'undefined') return DEFAULT_EXAM_COL_WIDTH;
+  try {
+    const raw = window.localStorage.getItem(EXAM_COL_WIDTH_STORAGE_KEY);
+    const num = raw ? Number(raw) : NaN;
+    if (Number.isFinite(num)) {
+      return Math.min(MAX_EXAM_COL_WIDTH, Math.max(MIN_EXAM_COL_WIDTH, Math.round(num)));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return DEFAULT_EXAM_COL_WIDTH;
+}
 
 const EMPTY_CONTROL_FORM: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
   examId: '',
@@ -218,6 +240,7 @@ function hasCourseDocChanged(
   next: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'>
 ): boolean {
   if (!prev) return true;
+  if ((prev.excelCourseId ?? '').trim() !== (next.excelCourseId ?? '').trim()) return true;
   if (prev.title.trim() !== next.title.trim()) return true;
   if (prev.subtitle.trim() !== next.subtitle.trim()) return true;
   if (prev.description.trim() !== next.description.trim()) return true;
@@ -302,6 +325,55 @@ export function ExamsHierarchyView({
   const [syllabusModalExam, setSyllabusModalExam] = useState<ExamControlItem | null>(null);
   const [collapsedSubgroups, setCollapsedSubgroups] = useState<Set<string>>(new Set());
   const [subgroupFilterByCourse, setSubgroupFilterByCourse] = useState<Record<string, string>>({});
+  const [examColWidth, setExamColWidth] = useState<number>(() => readInitialExamColWidth());
+  const [isResizingExamCol, setIsResizingExamCol] = useState(false);
+
+  const persistExamColWidth = (nextWidth: number) => {
+    try {
+      window.localStorage.setItem(EXAM_COL_WIDTH_STORAGE_KEY, String(nextWidth));
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const handleStartExamColResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const startX = event.clientX;
+    const startWidth = examColWidth;
+    setIsResizingExamCol(true);
+    let latestWidth = startWidth;
+
+    const handleMove = (moveEvent: PointerEvent) => {
+      const delta = moveEvent.clientX - startX;
+      latestWidth = Math.min(
+        MAX_EXAM_COL_WIDTH,
+        Math.max(MIN_EXAM_COL_WIDTH, Math.round(startWidth + delta))
+      );
+      setExamColWidth(latestWidth);
+    };
+
+    const handleUp = () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleUp);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      setIsResizingExamCol(false);
+      persistExamColWidth(latestWidth);
+    };
+
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleUp);
+  };
+
+  const handleResetExamColWidth = () => {
+    setExamColWidth(DEFAULT_EXAM_COL_WIDTH);
+    persistExamColWidth(DEFAULT_EXAM_COL_WIDTH);
+  };
 
   // Course modal
   const [courseModalOpen, setCourseModalOpen] = useState(false);
@@ -620,6 +692,60 @@ export function ExamsHierarchyView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [examControls, resolveExamCourseId]);
 
+  // Detect same Drive file linked across 2+ distinct courses (common accidental copy/sync mistake)
+  const duplicateCourseDriveLinks = useMemo(() => {
+    const fileMap = new Map<
+      string,
+      { fileId: string; fileName: string; courses: ExamCourseCatalogItem[] }
+    >();
+    courses.forEach((course) => {
+      const seenForCourse = new Set<string>();
+      const registerFile = (rawId: string | undefined, rawUrl: string | undefined, rawName?: string) => {
+        const cleanUrl = (rawUrl ?? '').trim();
+        if (cleanUrl && cleanUrl.includes('/drive/folders/')) return;
+        const fid = (rawId ?? '').trim() || (cleanUrl ? extractDriveFileId(cleanUrl) ?? '' : '');
+        if (!fid || seenForCourse.has(fid)) return;
+        seenForCourse.add(fid);
+        const existing = fileMap.get(fid) ?? {
+          fileId: fid,
+          fileName: (rawName ?? '').trim() || fid,
+          courses: [],
+        };
+        if (existing.fileName === fid && rawName?.trim()) {
+          existing.fileName = rawName.trim();
+        }
+        existing.courses.push(course);
+        fileMap.set(fid, existing);
+      };
+      registerFile(course.driveFileId, course.sourceUrl, course.fileName);
+      (course.sourceFiles ?? []).forEach((sf) => registerFile(sf.driveFileId, sf.sourceUrl, sf.fileName));
+    });
+    return Array.from(fileMap.values()).filter((entry) => entry.courses.length >= 2);
+  }, [courses]);
+
+  // Detect courses with likely US-locale Sheets date flips (e.g. 01/01/2027..12/01/2027 -> Jan 1, Feb 1, Mar 1)
+  const dateFlipAlerts = useMemo(() => {
+    const alerts: Array<{ courseId: string; title: string; sampleDates: string[] }> = [];
+    courses.forEach((course) => {
+      const courseExams = examControls.filter((ex) =>
+        getExamCourseIdsList(ex).some((cid) => resolveExamCourseId(cid) === course.courseId)
+      );
+      if (courseExams.length < 3) return;
+      const result = detectInvertedMonthlyDates(
+        courseExams.map((ex) => ex.runningDate || ex.examDate)
+      );
+      if (result.suspicious) {
+        alerts.push({
+          courseId: course.courseId,
+          title: course.title,
+          sampleDates: result.sampleDates,
+        });
+      }
+    });
+    return alerts;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [courses, examControls, resolveExamCourseId]);
+
   useEffect(() => {
     if (courses.length === 0) {
       if (orphanExams.length > 0) {
@@ -665,6 +791,7 @@ export function ExamsHierarchyView({
     setCourseThemeHexDraft(resolvedTheme.accent);
     setCourseForm({
       courseId: c.courseId,
+      excelCourseId: c.excelCourseId ?? '',
       title: c.title,
       subtitle: c.subtitle,
       description: c.description,
@@ -747,9 +874,11 @@ export function ExamsHierarchyView({
       const cleanLinkedBookIds = (courseForm.linkedBookIds ?? []).filter(Boolean);
       const cleanLinkedBookTitles = (courseForm.linkedBookTitles ?? []).filter(Boolean);
       const resolvedTheme = resolveCourseTheme(courseForm.theme);
+      const cleanExcelCourseId = courseForm.excelCourseId?.trim() || undefined;
       const { courseId: savedId, nextVersion } = await saveExamCourse(
         {
           ...courseForm,
+          excelCourseId: cleanExcelCourseId,
           defaultEnrolled: false,
           linkedBookIds: cleanLinkedBookIds,
           linkedBookTitles: cleanLinkedBookTitles,
@@ -759,14 +888,21 @@ export function ExamsHierarchyView({
         user.email,
         user.uid
       );
+      const nextUrl = courseForm.sourceUrl.trim();
+      const nextDriveId = nextUrl
+        ? (nextUrl.includes('/drive/folders/') ? '' : (extractDriveFileId(nextUrl) ?? '')) ||
+          courseForm.driveFileId
+        : undefined;
       const nextItem: ExamCourseCatalogItem = {
         ...courseForm,
         courseId: savedId,
+        excelCourseId: cleanExcelCourseId,
         defaultEnrolled: false,
         title: courseForm.title.trim(),
         subtitle: courseForm.subtitle.trim(),
         description: courseForm.description.trim(),
-        sourceUrl: courseForm.sourceUrl.trim(),
+        sourceUrl: nextUrl,
+        driveFileId: nextDriveId,
         linkedBookIds: cleanLinkedBookIds,
         linkedBookTitles: cleanLinkedBookTitles,
         theme: resolvedTheme,
@@ -788,6 +924,64 @@ export function ExamsHierarchyView({
       showToast('Save failed', 'error', err instanceof Error ? err.message : undefined);
     } finally {
       setSavingCourse(false);
+    }
+  };
+
+  const handleRemoveDriveFileFromCourse = async (
+    course: ExamCourseCatalogItem,
+    targetFileId: string
+  ) => {
+    if (!user?.email || !user?.uid) return;
+    const adminEmail = user.email;
+    const adminUid = user.uid;
+    setBusyId(course.courseId);
+    try {
+      const remainingFiles = (course.sourceFiles ?? []).filter((sf) => {
+        const fid =
+          sf.driveFileId?.trim() ||
+          (sf.sourceUrl && !sf.sourceUrl.includes('/drive/folders/')
+            ? (extractDriveFileId(sf.sourceUrl) ?? '')
+            : '');
+        return fid !== targetFileId;
+      });
+      const primaryFid =
+        course.driveFileId?.trim() ||
+        (course.sourceUrl && !course.sourceUrl.includes('/drive/folders/')
+          ? (extractDriveFileId(course.sourceUrl) ?? '')
+          : '');
+      const nextPrimary =
+        primaryFid === targetFileId
+          ? remainingFiles[0]
+          : {
+              driveFileId: primaryFid,
+              sourceUrl: course.sourceUrl,
+              fileName: course.fileName,
+            };
+      const updatedCourse: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'> = {
+        ...course,
+        sourceUrl: nextPrimary?.sourceUrl ?? '',
+        driveFileId: nextPrimary?.driveFileId || undefined,
+        fileName: nextPrimary?.fileName || undefined,
+        sourceFiles: remainingFiles,
+      };
+      const { nextVersion } = await saveExamCourse(updatedCourse, adminEmail, adminUid);
+      onCoursesChange(
+        courses.map((c) =>
+          c.courseId === course.courseId
+            ? { ...updatedCourse, updatedBy: adminEmail, updatedAt: c.updatedAt }
+            : c
+        )
+      );
+      onCatalogVersionBumped(nextVersion);
+      showToast('Drive file link removed', 'success', course.title);
+    } catch (err) {
+      showToast(
+        'Failed to remove Drive link',
+        'error',
+        err instanceof Error ? err.message : undefined
+      );
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -1744,6 +1938,8 @@ export function ExamsHierarchyView({
             linkedBookIds: existingCourse?.linkedBookIds,
             linkedBookTitles: existingCourse?.linkedBookTitles,
             theme: existingCourse?.theme ?? { ...DEFAULT_COURSE_THEME },
+            revision: existingCourse?.revision,
+            contentHash: existingCourse?.contentHash,
             updatedBy: user.email!,
             updatedAt: existingCourse?.updatedAt,
           };
@@ -2579,10 +2775,26 @@ export function ExamsHierarchyView({
 
     return (
       <div className="overflow-x-auto">
-        <table className={EXCEL_TABLE}>
+        <table
+          className={`${EXCEL_TABLE} table-fixed`}
+          style={{ minWidth: `${FIXED_OTHER_COLS_WIDTH + examColWidth}px` }}
+        >
+          <colgroup>
+            <col style={{ width: '34px' }} />
+            <col style={{ width: '42px' }} />
+            <col style={{ width: `${examColWidth}px` }} />
+            <col style={{ width: '72px' }} />
+            <col style={{ width: '102px' }} />
+            <col style={{ width: '56px' }} />
+            <col style={{ width: '96px' }} />
+            <col style={{ width: '118px' }} />
+            <col style={{ width: '176px' }} />
+            <col style={{ width: '58px' }} />
+            <col style={{ width: '256px' }} />
+          </colgroup>
           <thead>
             <tr className={EXCEL_THEAD_ROW}>
-              <th className="w-8 border-b border-r border-slate-200/80 px-2 py-2 text-center dark:border-slate-800">
+              <th className="w-[34px] border-b border-r border-slate-200/80 px-2 py-2 text-center dark:border-slate-800">
                 <input
                   type="checkbox"
                   checked={allInListSelected}
@@ -2592,7 +2804,28 @@ export function ExamsHierarchyView({
                 />
               </th>
               <th className={EXCEL_TH_INDEX}>#</th>
-              <th className={EXCEL_TH}>Exam</th>
+              <th className={`${EXCEL_TH} relative select-none overflow-hidden`}>
+                <span className="block truncate pr-2">Exam</span>
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="Resize Exam column width"
+                  title={`Drag to resize Exam column (${examColWidth}px · double-click to reset)`}
+                  onPointerDown={handleStartExamColResize}
+                  onDoubleClick={handleResetExamColWidth}
+                  className={`group absolute inset-y-0 right-0 z-10 flex w-2.5 cursor-col-resize items-center justify-center transition-colors hover:bg-indigo-500/20 ${
+                    isResizingExamCol ? 'bg-indigo-500/25' : ''
+                  }`}
+                >
+                  <span
+                    className={`h-4 w-[2px] rounded-full transition-colors ${
+                      isResizingExamCol
+                        ? 'bg-indigo-600 dark:bg-indigo-400'
+                        : 'bg-slate-300/90 group-hover:bg-indigo-500 dark:bg-slate-700 dark:group-hover:bg-indigo-400'
+                    }`}
+                  />
+                </div>
+              </th>
               <th className={`${EXCEL_TH} text-center`}>Syllabus</th>
               <th className={EXCEL_TH}>RunningDate</th>
               <th className={EXCEL_TH}>Dur</th>
@@ -2629,11 +2862,12 @@ export function ExamsHierarchyView({
                     />
                   </td>
                   <td className={EXCEL_TD_INDEX}>{item.serialNumber}</td>
-                  <td className={EXCEL_TD}>
+                  <td className={`${EXCEL_TD} overflow-hidden`}>
                     <button
                       type="button"
                       onClick={() => setAnalyticsTarget({ kind: 'exam', exam: item })}
-                      className="min-w-0 text-left font-medium text-zinc-900 hover:text-indigo-600 dark:text-zinc-100 dark:hover:text-indigo-400"
+                      title={item.title}
+                      className="block w-full max-w-full overflow-hidden text-left font-medium text-zinc-900 hover:text-indigo-600 dark:text-zinc-100 dark:hover:text-indigo-400"
                     >
                       <span className="block truncate">
                         {item.title}
@@ -2689,7 +2923,8 @@ export function ExamsHierarchyView({
                     +{item.marksPerQuestion ?? 1} / -{item.negativeMark ?? 0}
                   </td>
                   <td
-                    className={`${EXCEL_TD} text-[11px] text-zinc-600 tabular-nums whitespace-nowrap dark:text-zinc-400`}
+                    title={`${item.sheetName || '—'}${item.questionCount ? ` (${item.questionCount}Q)` : ''}`}
+                    className={`${EXCEL_TD} overflow-hidden text-ellipsis text-[11px] text-zinc-600 tabular-nums whitespace-nowrap dark:text-zinc-400`}
                   >
                     {item.sheetName || '—'}
                     {item.questionCount ? ` (${item.questionCount}Q)` : ''}
@@ -3341,6 +3576,71 @@ export function ExamsHierarchyView({
           </div>
         )}
 
+      {duplicateCourseDriveLinks.length > 0 && (
+        <div className="space-y-2 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-950 dark:border-rose-900/60 dark:bg-rose-950/35 dark:text-rose-100">
+          <div className="flex items-center gap-2 font-semibold">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+            <span>
+              Same Google Drive file is linked to multiple courses ({duplicateCourseDriveLinks.length}) — remove any incorrect link:
+            </span>
+          </div>
+          <div className="space-y-1.5 pl-5">
+            {duplicateCourseDriveLinks.map((entry) => (
+              <div
+                key={entry.fileId}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-200/80 bg-white/80 px-2.5 py-1.5 dark:border-rose-900/50 dark:bg-zinc-900/70"
+              >
+                <div className="min-w-0">
+                  <span className="font-medium text-zinc-900 dark:text-zinc-100">
+                    {entry.fileName}
+                  </span>
+                  <span className="ml-1.5 font-mono text-[10px] text-zinc-500">
+                    ({entry.fileId.slice(0, 12)}…)
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {entry.courses.map((c) => (
+                    <button
+                      key={`${entry.fileId}_${c.courseId}`}
+                      type="button"
+                      disabled={busyId === c.courseId}
+                      onClick={() => handleRemoveDriveFileFromCourse(c, entry.fileId)}
+                      className="inline-flex items-center gap-1 rounded border border-rose-300 bg-white px-2 py-0.5 text-[11px] font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:border-rose-800 dark:bg-zinc-950 dark:text-rose-300 dark:hover:bg-rose-950/60"
+                    >
+                      <X className="h-3 w-3" />
+                      Remove from {c.title}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {dateFlipAlerts.length > 0 && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 dark:border-amber-900/50 dark:bg-amber-950/35 dark:text-amber-100">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-400" />
+            <div className="space-y-1">
+              <p className="font-semibold">
+                Possible US-locale date flip detected in RunningDate (dd/MM/yyyy read as MM/dd/yyyy):
+              </p>
+              <ul className="space-y-0.5 text-[11px] text-amber-900/90 dark:text-amber-200/90">
+                {dateFlipAlerts.map((a) => (
+                  <li key={a.courseId}>
+                    <strong>{a.title}:</strong> {a.sampleDates.join(', ')}
+                  </li>
+                ))}
+              </ul>
+              <p className="text-[11px] text-amber-800 dark:text-amber-300">
+                Fix in Google Sheets: <strong>File → Settings → Locale → United Kingdom</strong> (or format RunningDate as <strong>Plain text</strong> / use <strong>YYYY-MM-DD</strong>), re-enter affected dates, then Sync again.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
       {staleStatusCount > 0 && (
         <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 dark:border-amber-900/50 dark:bg-amber-950/35">
           <p className="text-xs font-medium text-amber-950 dark:text-amber-200">
@@ -3679,6 +3979,14 @@ export function ExamsHierarchyView({
                               tone={course.isPublished ? 'published' : 'archive'}
                               label={course.isPublished ? 'Active' : 'Inactive'}
                             />
+                            {course.excelCourseId && (
+                              <span
+                                data-tip="excelCourseId matched during sync"
+                                className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-700 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300"
+                              >
+                                {course.excelCourseId}
+                              </span>
+                            )}
                             <span className="text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
                               {courseExams.length === totalCourseExamsCount
                                 ? `${totalCourseExamsCount} exam(s)`
@@ -4207,15 +4515,98 @@ export function ExamsHierarchyView({
 
               <div>
                 <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                  Excel Course ID (<span className="font-mono">excelCourseId</span>)
+                </label>
+                <input
+                  type="text"
+                  value={courseForm.excelCourseId ?? ''}
+                  onChange={(e) => setCourseForm({ ...courseForm, excelCourseId: e.target.value })}
+                  placeholder="e.g. bcs-prev-full or bcs-model"
+                  className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                />
+                <p className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">
+                  Matches the <span className="font-mono">CourseID</span> column in Excel/Sheets (e.g. <span className="font-mono">bcs-prev-full</span>, <span className="font-mono">bcs-model</span>).
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
                   Excel / Google Sheet Source URL
                 </label>
                 <input
                   type="url"
                   value={courseForm.sourceUrl}
-                  onChange={(e) => setCourseForm({ ...courseForm, sourceUrl: e.target.value })}
+                  onChange={(e) => {
+                    const nextUrl = e.target.value;
+                    const nextFid =
+                      nextUrl.trim() && !nextUrl.includes('/drive/folders/')
+                        ? (extractDriveFileId(nextUrl) ?? undefined)
+                        : undefined;
+                    setCourseForm({
+                      ...courseForm,
+                      sourceUrl: nextUrl,
+                      driveFileId: nextFid,
+                    });
+                  }}
                   className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                 />
               </div>
+
+              {(courseForm.sourceFiles?.length ?? 0) > 0 && (
+                <div className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-2.5 dark:border-zinc-800 dark:bg-zinc-950/60">
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-300">
+                      Linked Drive Files ({courseForm.sourceFiles?.length ?? 0})
+                    </span>
+                  </div>
+                  <div className="space-y-1">
+                    {(courseForm.sourceFiles ?? []).map((sf, idx) => {
+                      const label = sf.fileName || sf.driveFileId || sf.sourceUrl;
+                      return (
+                        <div
+                          key={`${sf.driveFileId}_${sf.sourceUrl}_${idx}`}
+                          className="flex items-center justify-between gap-2 rounded border border-zinc-200 bg-white px-2 py-1 text-[11px] dark:border-zinc-800 dark:bg-zinc-900"
+                        >
+                          <span className="truncate font-mono text-zinc-700 dark:text-zinc-300">
+                            {label}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextFiles = (courseForm.sourceFiles ?? []).filter(
+                                (_, i) => i !== idx
+                              );
+                              const removedFid =
+                                sf.driveFileId ||
+                                (sf.sourceUrl ? (extractDriveFileId(sf.sourceUrl) ?? '') : '');
+                              const currentFid =
+                                courseForm.driveFileId ||
+                                (courseForm.sourceUrl
+                                  ? (extractDriveFileId(courseForm.sourceUrl) ?? '')
+                                  : '');
+                              if (removedFid && removedFid === currentFid) {
+                                const fallback = nextFiles[0];
+                                setCourseForm({
+                                  ...courseForm,
+                                  sourceFiles: nextFiles,
+                                  sourceUrl: fallback?.sourceUrl ?? '',
+                                  driveFileId: fallback?.driveFileId || undefined,
+                                  fileName: fallback?.fileName || undefined,
+                                });
+                              } else {
+                                setCourseForm({ ...courseForm, sourceFiles: nextFiles });
+                              }
+                            }}
+                            className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/50"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               <div>
                 <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
