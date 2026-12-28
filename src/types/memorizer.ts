@@ -251,6 +251,18 @@ export interface ParsedExamQuestion {
   subject?: string;
 }
 
+export interface ExamDefaultsConfig {
+  durationMinutes: number;
+  marksPerQuestion: number;
+  negativeMark: number;
+}
+
+export const DEFAULT_EXAM_DEFAULTS: ExamDefaultsConfig = {
+  durationMinutes: 30,
+  marksPerQuestion: 1,
+  negativeMark: 0.25,
+};
+
 export interface ExamControlItem {
   examId: string;
   courseId: string;
@@ -260,11 +272,12 @@ export interface ExamControlItem {
   serialNumber: number;
   status: ExamStatus;
   storedStatus?: ExamStatus;
-  runningDate: string; // YYYY-MM-DD (primary date field synced to Firestore & Android)
+  runningDate: string; // YYYY-MM-DD (active/effective date derived from runningDates)
   examDate: string; // YYYY-MM-DD (kept in sync with runningDate for compatibility)
+  runningDates?: string[]; // Sorted unique YYYY-MM-DD dates supporting multiple/re-run schedules
   hasExplicitDate?: boolean; // True when Admin explicitly sets or clears examDate (honored by Android)
-  excelRunningDate?: string; // Last RunningDate parsed from Excel/Drive sheet
-  adminScheduleOverride?: boolean; // When true, Admin Panel date/status wins over Excel RunningDate on Sync
+  excelRunningDate?: string; // Legacy field (Excel RunningDate is now ignored)
+  adminScheduleOverride?: boolean; // Legacy override flag (all schedule/marking is now Admin-controlled)
   startTime: string; // HH:mm
   endTime: string; // HH:mm
   durationMinutes?: number;

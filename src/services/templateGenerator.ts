@@ -213,10 +213,6 @@ export const EXAM_ROUTINE_HEADERS = [
   'Serial',
   'ExamTitle',
   'Subject',
-  'RunningDate',
-  'Duration',
-  'MarksPerQuestion',
-  'NegativeMark',
   'SheetName',
   'Syllabus',
   'instruction',
@@ -244,8 +240,6 @@ export const EXAM_CSV_HEADERS = [
   'Serial',
   'ExamTitle',
   'Subject',
-  'RunningDate',
-  'Duration',
   'Syllabus',
   'Question',
   'Opt1',
@@ -256,14 +250,9 @@ export const EXAM_CSV_HEADERS = [
   'Answer',
   'Explanation',
   'Stem',
-  'Marks',
-  'NegMarks',
 ];
 
 export function downloadExamMultiSheetTemplate() {
-  const today = getTodayDateString();
-  const upcomingDate = addDaysToDateString(today, 2);
-
   const routineRows = [
     {
       ExamID: 'bcs47_eng_001',
@@ -272,13 +261,9 @@ export function downloadExamMultiSheetTemplate() {
       Serial: 1,
       ExamTitle: 'BCS 47 English Grammar Test 01',
       Subject: 'English',
-      RunningDate: today,
-      Duration: 30,
-      MarksPerQuestion: 1,
-      NegativeMark: 0.25,
       SheetName: 'BCS_Eng_01',
       Syllabus: 'Parts of Speech, Clauses, Voice, Narration, Idioms',
-      instruction: '৩টি প্রশ্ন, ৩০ মিনিট, প্রতিটি সঠিক উত্তরে ১ নম্বর, ভুল উত্তরে ০.২৫ কাটা যাবে।',
+      instruction: 'প্রতিটি সঠিক উত্তরে ১ নম্বর, ভুল উত্তরে ০.২৫ কাটা যাবে। তারিখ, সময় ও নম্বর Admin Panel থেকে নির্ধারিত হবে।',
     },
     {
       ExamID: 'bcs47_ban_001',
@@ -287,10 +272,6 @@ export function downloadExamMultiSheetTemplate() {
       Serial: 2,
       ExamTitle: 'Common Bangla & Literature Model Test 01',
       Subject: 'Bangla',
-      RunningDate: upcomingDate,
-      Duration: 30,
-      MarksPerQuestion: 1,
-      NegativeMark: 0.25,
       SheetName: 'BCS_Ban_01',
       Syllabus: 'সমাস, কারক, বাংলা বাগধারা ও বানান শুদ্ধি',
       instruction: 'Use comma-separated CourseIDs (e.g. bcs_47_preliminary, bank_combined) to show an exam in multiple courses.',
@@ -376,8 +357,6 @@ export function downloadExamMultiSheetTemplate() {
 }
 
 function buildSingleSheetSampleWorksheet() {
-  const today = getTodayDateString();
-  const upcomingDate = addDaysToDateString(today, 2);
   const rows = [
     {
       ExamID: 'bcs47_quick_01',
@@ -387,8 +366,6 @@ function buildSingleSheetSampleWorksheet() {
       Serial: 1,
       ExamTitle: 'BCS 47 Quick Practice 01',
       Subject: 'English',
-      RunningDate: today,
-      Duration: 20,
       Syllabus: 'Prepositions & Reading Comprehension',
       Question: 'He is proficient ___ English.',
       Opt1: 'at',
@@ -399,8 +376,6 @@ function buildSingleSheetSampleWorksheet() {
       Answer: 'B',
       Explanation: 'Use "proficient in" a subject or skill.',
       Stem: 'Passage1: Proficiency in English requires consistent reading and practice of grammar structures.',
-      Marks: 1,
-      NegMarks: 0.25,
     },
     {
       ExamID: 'bcs47_quick_01',
@@ -410,8 +385,6 @@ function buildSingleSheetSampleWorksheet() {
       Serial: 1,
       ExamTitle: 'BCS 47 Quick Practice 01',
       Subject: 'English',
-      RunningDate: today,
-      Duration: 20,
       Syllabus: 'Prepositions & Reading Comprehension',
       Question: 'According to the passage, what builds proficiency in English?',
       Opt1: 'Consistent reading and grammar practice',
@@ -422,8 +395,6 @@ function buildSingleSheetSampleWorksheet() {
       Answer: 'A',
       Explanation: 'The passage highlights consistent reading and grammar practice.',
       Stem: 'Passage1',
-      Marks: 1,
-      NegMarks: 0.25,
     },
     {
       ExamID: 'bcs47_ban_02',
@@ -433,8 +404,6 @@ function buildSingleSheetSampleWorksheet() {
       Serial: 2,
       ExamTitle: 'BCS 47 Bangla Practice 02',
       Subject: 'Bangla',
-      RunningDate: upcomingDate,
-      Duration: 25,
       Syllabus: 'সমার্থক শব্দ ও বাগধারা',
       Question: '"কপোল" শব্দের অর্থ কী?',
       Opt1: 'কপাল',
@@ -445,8 +414,6 @@ function buildSingleSheetSampleWorksheet() {
       Answer: 'B',
       Explanation: 'কপোল অর্থ গাল বা গণ্ডদেশ।',
       Stem: '',
-      Marks: 1,
-      NegMarks: 0.25,
     },
   ];
 

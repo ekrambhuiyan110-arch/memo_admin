@@ -82,7 +82,7 @@ export const AI_PROMPT_SECTIONS: AiPromptSectionSpec[] = [
     shortLabel: 'Exam (Single-Sheet)',
     sheetRuleTitle: 'Single-Sheet (.csv বা .xlsx — শুধুমাত্র ১টি শিট)',
     sheetRuleDetail:
-      'প্রতিটি প্রশ্নের সারিতে ExamID বাধ্যতামূলক এবং ExamID অনুযায়ীই প্রতিটি Exam তৈরি হবে (Serial শুধু দেখানোর ক্রম/সর্টিংয়ের জন্য)। Id ও Opt5 ঐচ্ছিক। instruction শুধু মাল্টি-শিট Sheet 1-এ সাপোর্টেড। Status কলাম থাকবে না—RunningDate থেকেই অটো Status নির্ধারিত হবে।',
+      'প্রতিটি প্রশ্নের সারিতে ExamID বাধ্যতামূলক এবং ExamID অনুযায়ীই প্রতিটি Exam তৈরি হবে (Serial শুধু দেখানোর ক্রম/সর্টিংয়ের জন্য)। Id ও Opt5 ঐচ্ছিক। instruction শুধু মাল্টি-শিট Sheet 1-এ সাপোর্টেড। RunningDate, Duration, Marks ও NegMarks কলাম আর প্রয়োজন নেই—সব Admin Panel থেকে নিয়ন্ত্রিত হয়।',
     fileFormats: '.csv / .xlsx (1 Sheet)',
     columns: [
       'ExamID',
@@ -92,8 +92,6 @@ export const AI_PROMPT_SECTIONS: AiPromptSectionSpec[] = [
       'Serial',
       'ExamTitle',
       'Subject',
-      'RunningDate',
-      'Duration',
       'Syllabus',
       'Question',
       'Opt1',
@@ -104,11 +102,9 @@ export const AI_PROMPT_SECTIONS: AiPromptSectionSpec[] = [
       'Answer',
       'Explanation',
       'Stem',
-      'Marks',
-      'NegMarks',
     ],
     showCourseInputs: true,
-    showDateInput: true,
+    showDateInput: false,
     defaultCountHint: '২টি এক্সাম (প্রতিটিতে ২০টি প্রশ্ন)',
     topicHint: 'যেমন: BCS 47 Model Test (English & Bangla)',
   },
@@ -118,14 +114,14 @@ export const AI_PROMPT_SECTIONS: AiPromptSectionSpec[] = [
     shortLabel: 'Exam (Multi-Sheet)',
     sheetRuleTitle: 'Multi-Sheet (.xlsx — একাধিক শিট: Exams + প্রতিটি পরীক্ষার আলাদা শিট)',
     sheetRuleDetail:
-      'Sheet 1-এর নাম হবে "Exams" (Course ও Serial ঐচ্ছিক; নতুন CourseID-তে Course না দিলে CourseID-ই কোর্সের নাম হবে; প্রতিটি পরীক্ষার ExamID ইউনিক হতে হবে)। Sheet 2, 3... হবে প্রতিটি পরীক্ষার প্রশ্নের শিট, যার ট্যাব নাম Sheet 1-এর "SheetName" কলামের সাথে হুবহু মিলবে।',
+      'Sheet 1-এর নাম হবে "Exams" (Course ও Serial ঐচ্ছিক; নতুন CourseID-তে Course না দিলে CourseID-ই কোর্সের নাম হবে; প্রতিটি পরীক্ষার ExamID ইউনিক হতে হবে; RunningDate, Duration, MarksPerQuestion ও NegativeMark Admin Panel থেকে সেট হবে)। Sheet 2, 3... হবে প্রতিটি পরীক্ষার প্রশ্নের শিট, যার ট্যাব নাম Sheet 1-এর "SheetName" কলামের সাথে হুবহু মিলবে।',
     fileFormats: '.xlsx (Multi-Sheet)',
     columns: [
-      'Sheet 1 (Exams): ExamID, CourseID, Course, Serial, ExamTitle, Subject, RunningDate, Duration, MarksPerQuestion, NegativeMark, SheetName, Syllabus, instruction',
+      'Sheet 1 (Exams): ExamID, CourseID, Course, Serial, ExamTitle, Subject, SheetName, Syllabus, instruction',
       'Sheet 2+ (<SheetName>): Id, Question, Opt1, Opt2, Opt3, Opt4, Opt5, Ans, Explanation, Stem, Subject',
     ],
     showCourseInputs: true,
-    showDateInput: true,
+    showDateInput: false,
     defaultCountHint: '২টি এক্সাম (প্রতিটিতে ২৫টি প্রশ্ন)',
     topicHint: 'যেমন: BCS Preliminary English / Bank Combined Model Test',
   },
@@ -288,29 +284,25 @@ ${unicodeAndExportRule}`;
     const schemaBlock = `Single-Sheet Exam (CSV / Excel) শিট ও কলাম স্ট্রাকচার (অবশ্যই হুবহু অনুসরণ করবে):
 1. শিটের সংখ্যা: শুধুমাত্র ১টি শিট (Single-Sheet .csv বা .xlsx)। আলাদা Courses শিট বা আলাদা প্রশ্নের শিট তৈরি করবে না।
 2. জরুরি নিয়ম:
-   - "Status" নামে কোনো কলাম থাকবে না! RunningDate থেকেই সিস্টেম স্বয়ংক্রিয়ভাবে Upcoming / Running (কমপক্ষে ১টি প্রশ্ন থাকলে; ০ প্রশ্ন হলে Upcoming) / Archive নির্ধারণ করবে।
+   - "Status", "RunningDate", "Duration", "Marks" বা "NegMarks" কলাম রাখবে না! তারিখ (একাধিক রি-রান তারিখসহ), সময়, নম্বর ও নেগেটিভ মার্ক সব Admin Panel থেকে নির্ধারিত হয়।
    - প্রতিটি প্রশ্নের রো-তে "ExamID" বাধ্যতামূলক এবং ExamID অনুযায়ীই প্রতিটি Exam নির্ধারিত হবে (যেমন bcs_01 ও exam_bcs_01 উভয়ই exam_bcs_01 হিসেবে নরমালাইজ হয়)। "Serial" শুধু দেখানোর ক্রম/সর্টিংয়ের জন্য—ExamID ছাড়া কোনো রো গ্রহণযোগ্য নয়।
    - "CourseID" অন্য কোনো ফাইলের courseId-এর সাথে মিললে এক্সামগুলো সেই বিদ্যমান কোর্সে যুক্ত হবে; না মিললে "Course" (বা না থাকলে "CourseID") অনুযায়ী নতুন Exam Course তৈরি হবে।
    - "instruction" কলামটি বর্তমানে শুধুমাত্র Multi-Sheet Sheet 1-এ সাপোর্টেড।
-3. কলামের নাম (Row 1-এ হুবহু এই ২১টি কলাম থাকবে; Id ও Opt5 ঐচ্ছিক):
-   ExamID | Id | CourseID | Course | Serial | ExamTitle | Subject | RunningDate | Duration | Syllabus | Question | Opt1 | Opt2 | Opt3 | Opt4 | Opt5 | Answer | Explanation | Stem | Marks | NegMarks
+3. কলামের নাম (Row 1-এ হুবহু এই ১৭টি কলাম থাকবে; Id ও Opt5 ঐচ্ছিক):
+   ExamID | Id | CourseID | Course | Serial | ExamTitle | Subject | Syllabus | Question | Opt1 | Opt2 | Opt3 | Opt4 | Opt5 | Answer | Explanation | Stem
 4. প্রতিটি কলামের নিয়ম:
    - ExamID: বাধ্যতামূলক স্থায়ী ইউনিক আইডি (যেমন: bcs47_eng_01)
    - Id (ঐচ্ছিক): প্রতিটি এক্সামের ভেতর প্রশ্নের ক্রমিক নম্বর (1, 2, 3...)
    - CourseID: ছোট হাতের ইংরেজি স্লাগ (যেমন: ${courseId})
    - Course (ঐচ্ছিক): কোর্সের শিরোনাম (যেমন: ${courseName})
-   - Serial (ঐচ্ছিক): 1, 2, 3... (শুধু দেখানোর ক্রম/সর্টিংয়ের জন্য)
+   - Serial (ঐচ্ছিক): 1, 2, 3... (শুধু দেখানোর ক্রম/সর্টিংয়ের জন্য; Admin Panel থেকেও পরিবর্তনযোগ্য)
    - ExamTitle: পরীক্ষার নাম (যেমন: Model Test 01)
    - Subject: বিষয় (যেমন: English, Bangla, Full Syllabus)
-   - RunningDate: অবশ্যই YYYY-MM-DD Text ফরম্যাটে (যেমন: ${runningDate})
-   - Duration: পরীক্ষার মোট সময় মিনিটে শুধু সংখ্যা (যেমন: 30)
    - Syllabus: ওই পরীক্ষার সিলেবাস
    - Question, Opt1, Opt2, Opt3, Opt4, Opt5: প্রশ্ন ও ৪টি অপশন (Opt5 শুধু ৫-অপশনের প্রশ্নে, নাহলে ফাঁকা রাখো)
    - Answer: অবশ্যই A/B/C/D/E, 1–5 অথবা অপশনের হুবহু টেক্সট (বাংলা ক/খ/গ/ঘ এড়িয়ে চলো)
    - Explanation: প্রতিটি প্রশ্নের সঠিক উত্তরের বিস্তারিত ব্যাখ্যা
-   - Stem: প্যাসেজ/উদ্দীপক থাকলে ১ম প্রশ্নে "Passage1: <মূল প্যাসেজ>" এবং একই প্যাসেজের পরের প্রশ্নগুলোতে শুধু "Passage1"; নাহলে ফাঁকা
-   - Marks: প্রতিটি প্রশ্নের পজিটিভ নম্বর (যেমন: 1)
-   - NegMarks: প্রতিটি ভুল উত্তরের নেগেটিভ মার্কিং (যেমন: 0.25 বা 0.5 বা 0)`;
+   - Stem: প্যাসেজ/উদ্দীপক থাকলে ১ম প্রশ্নে "Passage1: <মূল প্যাসেজ>" এবং একই প্যাসেজের পরের প্রশ্নগুলোতে শুধু "Passage1"; নাহলে ফাঁকা`;
 
     if (mode === 'with_resource') {
       return `আমি নিচে / সংযুক্ত ফাইলে আমার পরীক্ষার প্রশ্নপত্র / রিসোর্স (PDF, টেক্সট, ডকুমেন্ট বা ছবি) শেয়ার করছি।
@@ -320,11 +312,10 @@ ${unicodeAndExportRule}`;
 CourseID: ${courseId}
 টপিক / বিষয়: ${topic}
 প্রত্যাশিত এক্সাম ও প্রশ্ন সংখ্যা: ${count}
-RunningDate (YYYY-MM-DD): ${runningDate}
 
 রিসোর্স ব্যবহারের নির্দেশনা:
 - প্রদত্ত রিসোর্স থেকে প্রশ্ন, অপশন ও সঠিক উত্তর নির্ভুলভাবে নিয়ে আসো।
-- রিসোর্সটিকে প্রয়োজন অনুযায়ী ১ বা একাধিক Serial-এ ভাগ করে একেকটি Exam বানাও, প্রতিটি প্রশ্নের জন্য নির্ভরযোগ্য Explanation যোগ করো, এবং উপযুক্ত Syllabus লিখে দাও।
+- রিসোর্সটিকে প্রয়োজন অনুযায়ী ১ বা একাধিক ইউনিক ExamID-তে ভাগ করে একেকটি Exam বানাও, প্রতিটি প্রশ্নের জন্য নির্ভরযোগ্য Explanation যোগ করো, এবং উপযুক্ত Syllabus লিখে দাও।
 
 ${schemaBlock}
 ${unicodeAndExportRule}
@@ -338,11 +329,10 @@ ${unicodeAndExportRule}
 CourseID: ${courseId}
 বিষয় / সিলেবাস: ${topic}
 এক্সাম ও প্রশ্নের সংখ্যা: ${count}
-RunningDate (YYYY-MM-DD): ${runningDate}
 
 প্রশ্ন প্রণয়নের নির্দেশনা:
 - পরীক্ষার প্রশ্নগুলো যেন প্রতিযোগিতামূলক পরীক্ষার মানের হয়, ৪টি যুক্তিসঙ্গত অপশন থাকে এবং Explanation কলামে স্পষ্ট ব্যাখ্যা থাকে।
-- প্রতিটি এক্সামের উপযোগী ExamTitle, Subject ও বিস্তারিত Syllabus পূরণ করো।
+- প্রতিটি এক্সামের উপযোগী ExamID, ExamTitle, Subject ও বিস্তারিত Syllabus পূরণ করো।
 
 ${schemaBlock}
 ${unicodeAndExportRule}`;
@@ -353,21 +343,17 @@ ${unicodeAndExportRule}`;
 1. শিটের সংখ্যা: একাধিক শিট (Multi-Sheet .xlsx) — ন্যূনতম ২টি শিট (১টি রুটিন শিট + প্রতিটি পরীক্ষার জন্য ১টি করে প্রশ্নের শিট):
    - Sheet 1-এর নাম অবশ্যই "Exams" হবে (আলাদা "Courses" শিট তৈরির দরকার নেই)।
    - Sheet 2, 3, 4... হবে প্রতিটি পরীক্ষার আলাদা প্রশ্নের শিট। প্রতিটি প্রশ্নের শিটের ট্যাব নাম শুধুমাত্র ইংরেজি অক্ষর, সংখ্যা ও "_" (সর্বোচ্চ ৩১ ক্যারেক্টার, যেমন: "Eng_Test_01") হতে হবে এবং Sheet 1-এর "SheetName" কলামের সাথে হুবহু মিলতে হবে।
-2. Sheet 1 ("Exams") এর কলাম (Row 1-এ এই ১৩টি কলাম থাকবে; Course ও Serial ঐচ্ছিক; Status কলাম লাগবে না):
-   ExamID | CourseID | Course | Serial | ExamTitle | Subject | RunningDate | Duration | MarksPerQuestion | NegativeMark | SheetName | Syllabus | instruction
+2. Sheet 1 ("Exams") এর কলাম (Row 1-এ এই ৯টি কলাম থাকবে; Course ও Serial ঐচ্ছিক; Status, RunningDate, Duration, MarksPerQuestion ও NegativeMark লাগবে না — সব Admin Panel থেকে নির্ধারিত হয়):
+   ExamID | CourseID | Course | Serial | ExamTitle | Subject | SheetName | Syllabus | instruction
    - ExamID: স্থায়ী ইউনিক আইডি (যেমন: bcs47_eng_001) — ওভারল্যাপ এড়াতে প্রতিটি পরীক্ষার আইডি ইউনিক হবে এবং শিরোনাম বদলালেও আইডি বদলাবে না
    - CourseID: ছোট হাতের ইংরেজি স্লাগ (যেমন: ${courseId}; একাধিক কোর্সে দেখাতে চাইলে কমা দিয়ে: id_1, id_2)
    - Course (ঐচ্ছিক): কোর্সের নাম (নতুন CourseID হলে ও Course ফাঁকা থাকলে CourseID-টিই কোর্সের নাম হিসেবে ব্যবহৃত হবে)
-   - Serial (ঐচ্ছিক): দেখানোর ক্রম/সর্টিং নম্বর (1, 2, 3...)
+   - Serial (ঐচ্ছিক): দেখানোর ক্রম/সর্টিং নম্বর (1, 2, 3...; Admin Panel থেকেও পরিবর্তনযোগ্য)
    - ExamTitle: পরীক্ষার স্পষ্ট নাম
    - Subject: বিষয় (সব জায়গায় একই বানান রাখবে)
-   - RunningDate: অবশ্যই YYYY-MM-DD Text ফরম্যাটে (যেমন: ${runningDate})
-   - Duration: প্রশ্নসংখ্যা × ১ মিনিট (যেমন: ২৫টি প্রশ্ন হলে 25)
-   - MarksPerQuestion: প্রশ্নপ্রতি নম্বর (ডিফল্ট 1)
-   - NegativeMark: ভুল উত্তরের কাটা নম্বর, শতাংশ নয় (ডিফল্ট 0.25)
    - SheetName: সংশ্লিষ্ট প্রশ্নের শিটের হুবহু নাম (যেমন: Eng_Test_01)
    - Syllabus: পরীক্ষার বাস্তবসম্মত সিলেবাস
-   - instruction: প্রশ্নসংখ্যা, সময় ও নেগেটিভ মার্ক উল্লেখসহ নির্দেশাবলি
+   - instruction: পরীক্ষার সাধারণ নির্দেশাবলি (তারিখ, সময় ও নম্বর Admin Panel থেকে নির্ধারিত হবে)
 3. Sheet 2+ (প্রতিটি "<SheetName>" প্রশ্নের শিট) এর কলাম (এখানে আলাদা ExamID লাগবে না):
    Id | Question | Opt1 | Opt2 | Opt3 | Opt4 | Opt5 | Ans | Explanation | Stem | Subject
    - Id: প্রতিটি শিটের ভেতর 1, 2, 3... (প্রকাশের পর বদলাবে না)
@@ -384,11 +370,10 @@ ${unicodeAndExportRule}`;
 CourseID: ${courseId}
 বিষয় / টপিক: ${topic}
 প্রত্যাশিত পরীক্ষা ও প্রশ্ন সংখ্যা: ${count}
-RunningDate (YYYY-MM-DD): ${runningDate}
 
 রিসোর্স ব্যবহারের নির্দেশনা:
 - প্রদত্ত রিসোর্সের প্রশ্নগুলোকে প্রয়োজন অনুযায়ী এক বা একাধিক পরীক্ষায় ভাগ করো।
-- Sheet 1 ("Exams")-এ সব পরীক্ষার রুটিন দাও এবং প্রতিটি পরীক্ষার জন্য আলাদা শিট ট্যাব তৈরি করে SheetName দিয়ে লিঙ্ক করো।
+- Sheet 1 ("Exams")-এ সব পরীক্ষার তালিকা দাও এবং প্রতিটি পরীক্ষার জন্য আলাদা শিট ট্যাব তৈরি করে SheetName দিয়ে লিঙ্ক করো।
 - রিসোর্সে ব্যাখ্যা না থাকলে নির্ভুল Explanation তৈরি করে দাও।
 
 ${schemaBlock}
@@ -402,7 +387,6 @@ ${unicodeAndExportRule}
 CourseID: ${courseId}
 বিষয় / সিলেবাস: ${topic}
 প্রত্যাশিত পরীক্ষা ও প্রশ্ন সংখ্যা: ${count}
-RunningDate (YYYY-MM-DD): ${runningDate}
 
 প্রশ্ন প্রণয়নের নির্দেশনা:
 - Sheet 1 ("Exams")-এ প্রতিটি পরীক্ষার আকর্ষণীয় ExamTitle, স্পষ্ট Syllabus ও বাস্তবসম্মত instruction লিখে দাও।

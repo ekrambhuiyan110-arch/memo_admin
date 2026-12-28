@@ -27,6 +27,7 @@ import {
   RefreshCw,
   Search,
   Share2,
+  SlidersHorizontal,
   Smartphone,
   Trash2,
   Trophy,
@@ -51,10 +52,12 @@ import {
   bulkUpdateExamControls,
   deleteExamControl,
   deleteExamCourse,
+  fetchExamDefaults,
   importParsedExamWorkbook,
   pruneMissingDriveExamData,
   saveExamControl,
   saveExamCourse,
+  saveExamDefaults,
   saveWebExamSnapshots,
   syncDailyExamStatuses,
   syncExamCourseCounts,
@@ -68,17 +71,19 @@ import {
   downloadExamMultiSheetTemplate,
   downloadExamSingleSheetCsvTemplate,
 } from '../../services/templateGenerator';
-import type {
-  ContentCatalogItem,
-  DriveFileItem,
-  ExamControlItem,
-  ExamCourseCatalogItem,
-  ExamCourseSourceFile,
-  ExamStatus,
-  ExamWorkbookValidationWarning,
-  FirestoreDateValue,
-  PackageItem,
-  UserProfile,
+import {
+  DEFAULT_EXAM_DEFAULTS,
+  type ContentCatalogItem,
+  type DriveFileItem,
+  type ExamControlItem,
+  type ExamCourseCatalogItem,
+  type ExamCourseSourceFile,
+  type ExamDefaultsConfig,
+  type ExamStatus,
+  type ExamWorkbookValidationWarning,
+  type FirestoreDateValue,
+  type PackageItem,
+  type UserProfile,
 } from '../../types/memorizer';
 import {
   buildCourseTheme,
@@ -88,10 +93,13 @@ import {
   resolveCourseTheme,
 } from '../../utils/courseTheme';
 import {
-  detectInvertedMonthlyDates,
+  addDaysToDateString,
   getTodayDateString,
   normalizeIsoDate,
+  normalizeRunningDates,
   resolveExamStatusByDate,
+  resolveExamStatusByDates,
+  resolvePrimaryRunningDate,
 } from '../../utils/examDate';
 import {
   EXCEL_TABLE,
@@ -173,16 +181,16 @@ const EMPTY_CONTROL_FORM: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
   title: '',
   subject: 'General',
   serialNumber: 1,
-  status: 'Running',
-  runningDate: getTodayDateString(),
-  examDate: getTodayDateString(),
-  excelRunningDate: '',
+  status: 'Upcoming',
+  runningDate: '',
+  examDate: '',
+  runningDates: [],
   adminScheduleOverride: true,
   startTime: '10:00',
   endTime: '11:00',
-  durationMinutes: 30,
-  marksPerQuestion: 1,
-  negativeMark: 0,
+  durationMinutes: DEFAULT_EXAM_DEFAULTS.durationMinutes,
+  marksPerQuestion: DEFAULT_EXAM_DEFAULTS.marksPerQuestion,
+  negativeMark: DEFAULT_EXAM_DEFAULTS.negativeMark,
   sheetName: '',
   questionCount: 0,
   syllabus: '',
@@ -272,13 +280,29 @@ function hasExamDocChanged(
   if (prev.status !== next.status) return true;
   if ((prev.runningDate || prev.examDate || '') !== (next.runningDate || next.examDate || ''))
     return true;
-  if ((prev.excelRunningDate ?? '') !== (next.excelRunningDate ?? '')) return true;
+  if (
+    normalizeRunningDates(prev.runningDates, prev.runningDate || prev.examDate).join(',') !==
+    normalizeRunningDates(next.runningDates, next.runningDate || next.examDate).join(',')
+  )
+    return true;
   if (Boolean(prev.adminScheduleOverride) !== Boolean(next.adminScheduleOverride)) return true;
   if (prev.startTime.trim() !== next.startTime.trim()) return true;
   if (prev.endTime.trim() !== next.endTime.trim()) return true;
-  if ((prev.durationMinutes ?? 30) !== (next.durationMinutes ?? 30)) return true;
-  if ((prev.marksPerQuestion ?? 1) !== (next.marksPerQuestion ?? 1)) return true;
-  if ((prev.negativeMark ?? 0) !== (next.negativeMark ?? 0)) return true;
+  if (
+    (prev.durationMinutes ?? DEFAULT_EXAM_DEFAULTS.durationMinutes) !==
+    (next.durationMinutes ?? DEFAULT_EXAM_DEFAULTS.durationMinutes)
+  )
+    return true;
+  if (
+    (prev.marksPerQuestion ?? DEFAULT_EXAM_DEFAULTS.marksPerQuestion) !==
+    (next.marksPerQuestion ?? DEFAULT_EXAM_DEFAULTS.marksPerQuestion)
+  )
+    return true;
+  if (
+    (prev.negativeMark ?? DEFAULT_EXAM_DEFAULTS.negativeMark) !==
+    (next.negativeMark ?? DEFAULT_EXAM_DEFAULTS.negativeMark)
+  )
+    return true;
   if ((prev.sheetName?.trim() ?? '') !== (next.sheetName?.trim() ?? '')) return true;
   if ((prev.questionCount ?? null) !== (next.questionCount ?? null)) return true;
   if ((prev.sourceUrl?.trim() ?? '') !== (next.sourceUrl?.trim() ?? '')) return true;
@@ -384,24 +408,37 @@ export function ExamsHierarchyView({
   const [savingCourse, setSavingCourse] = useState(false);
   const [deletingCourse, setDeletingCourse] = useState<ExamCourseCatalogItem | null>(null);
 
+  // Global Exam Defaults (Duration, Marks, Negative Mark) stored at appConfig/examDefaults
+  const [examDefaults, setExamDefaults] = useState<ExamDefaultsConfig>({
+    ...DEFAULT_EXAM_DEFAULTS,
+  });
+  const [defaultsModalOpen, setDefaultsModalOpen] = useState(false);
+  const [defaultsDraft, setDefaultsDraft] = useState<ExamDefaultsConfig>({
+    ...DEFAULT_EXAM_DEFAULTS,
+  });
+  const [savingDefaults, setSavingDefaults] = useState(false);
+
   // Exam modal
   const [controlModalOpen, setControlModalOpen] = useState(false);
   const [controlForm, setControlForm] = useState(EMPTY_CONTROL_FORM);
+  const [controlDateInput, setControlDateInput] = useState('');
   const [editingExamId, setEditingExamId] = useState<string | null>(null);
   const [savingControl, setSavingControl] = useState(false);
   const [deletingControl, setDeletingControl] = useState<ExamControlItem | null>(null);
 
   // Inline routine editor
   const [inlineEditId, setInlineEditId] = useState<string | null>(null);
+  const [inlineDateInput, setInlineDateInput] = useState('');
   const [inlineDraft, setInlineDraft] = useState({
     serialNumber: 1,
     subject: 'General',
     runningDate: '',
+    runningDates: [] as string[],
     startTime: '',
     endTime: '',
-    durationMinutes: 30,
-    marksPerQuestion: 1,
-    negativeMark: 0,
+    durationMinutes: DEFAULT_EXAM_DEFAULTS.durationMinutes,
+    marksPerQuestion: DEFAULT_EXAM_DEFAULTS.marksPerQuestion,
+    negativeMark: DEFAULT_EXAM_DEFAULTS.negativeMark,
     sheetName: '',
     syllabus: '',
     instruction: '',
@@ -433,19 +470,39 @@ export function ExamsHierarchyView({
   const [bulkSaving, setBulkSaving] = useState(false);
   const [bulkDraft, setBulkDraft] = useState({
     applyRunningDate: false,
+    runningDateMode: 'same' as 'same' | 'step',
     runningDate: getTodayDateString(),
+    stepDays: 1,
+    appendRunningDate: false,
+    clearRunningDates: false,
+    applyAutoSerial: false,
+    autoSerialStart: 1,
     applyStatus: false,
     status: 'Running' as ExamStatus,
     applyDuration: false,
-    durationMinutes: 30,
+    durationMinutes: DEFAULT_EXAM_DEFAULTS.durationMinutes,
     applyMarksPerQuestion: false,
-    marksPerQuestion: 1,
+    marksPerQuestion: DEFAULT_EXAM_DEFAULTS.marksPerQuestion,
     applyNegativeMark: false,
-    negativeMark: 0,
+    negativeMark: DEFAULT_EXAM_DEFAULTS.negativeMark,
     applyPublished: false,
     isPublished: true,
     adminScheduleOverride: true,
   });
+
+  useEffect(() => {
+    let active = true;
+    void fetchExamDefaults()
+      .then((cfg) => {
+        if (active) setExamDefaults(cfg);
+      })
+      .catch(() => {
+        // Keep built-in defaults
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const [missingFromDrive, setMissingFromDrive] = useState<{
     courseIds: string[];
@@ -729,28 +786,7 @@ export function ExamsHierarchyView({
     return Array.from(fileMap.values()).filter((entry) => entry.courses.length >= 2);
   }, [courses]);
 
-  // Detect courses with likely US-locale Sheets date flips (e.g. 01/01/2027..12/01/2027 -> Jan 1, Feb 1, Mar 1)
-  const dateFlipAlerts = useMemo(() => {
-    const alerts: Array<{ courseId: string; title: string; sampleDates: string[] }> = [];
-    courses.forEach((course) => {
-      const courseExams = examControls.filter((ex) =>
-        getExamCourseIdsList(ex).some((cid) => resolveExamCourseId(cid) === course.courseId)
-      );
-      if (courseExams.length < 3) return;
-      const result = detectInvertedMonthlyDates(
-        courseExams.map((ex) => ex.runningDate || ex.examDate)
-      );
-      if (result.suspicious) {
-        alerts.push({
-          courseId: course.courseId,
-          title: course.title,
-          sampleDates: result.sampleDates,
-        });
-      }
-    });
-    return alerts;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [courses, examControls, resolveExamCourseId]);
+  // Excel RunningDate is ignored; dates are strictly managed in the Admin Panel.
 
   useEffect(() => {
     if (courses.length === 0) {
@@ -1140,12 +1176,44 @@ export function ExamsHierarchyView({
     }
   };
 
+  /* ---- Exam Defaults Handlers ---- */
+  const openDefaultsModal = () => {
+    setDefaultsDraft({ ...examDefaults });
+    setDefaultsModalOpen(true);
+  };
+
+  const handleSaveDefaults = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user?.email || !user?.uid) return;
+    setSavingDefaults(true);
+    try {
+      const { saved, nextVersion } = await saveExamDefaults(
+        defaultsDraft,
+        user.email,
+        user.uid
+      );
+      setExamDefaults(saved);
+      onCatalogVersionBumped(nextVersion);
+      setDefaultsModalOpen(false);
+      showToast(
+        'Exam defaults saved',
+        'success',
+        `${saved.durationMinutes}m · +${saved.marksPerQuestion} / -${saved.negativeMark}`
+      );
+    } catch (err) {
+      showToast('Failed to save defaults', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSavingDefaults(false);
+    }
+  };
+
   /* ---- Exam Handlers ---- */
   const openAddControl = (defaultCourseId = '') => {
     setEditingExamId(null);
     const targetCourse = defaultCourseId || courses[0]?.courseId || '';
     const countInCourse = examControls.filter((e) => examBelongsToCourse(e, targetCourse)).length;
     const today = getTodayDateString();
+    setControlDateInput('');
     setControlForm({
       ...EMPTY_CONTROL_FORM,
       courseId: targetCourse,
@@ -1153,6 +1221,10 @@ export function ExamsHierarchyView({
       serialNumber: countInCourse + 1,
       runningDate: today,
       examDate: today,
+      runningDates: [today],
+      durationMinutes: examDefaults.durationMinutes,
+      marksPerQuestion: examDefaults.marksPerQuestion,
+      negativeMark: examDefaults.negativeMark,
       status: 'Running',
     });
     setControlModalOpen(true);
@@ -1160,8 +1232,10 @@ export function ExamsHierarchyView({
 
   const openEditControl = (item: ExamControlItem) => {
     setEditingExamId(item.examId);
-    const dateVal = normalizeIsoDate(item.runningDate || item.examDate);
+    const dates = normalizeRunningDates(item.runningDates, item.runningDate || item.examDate);
+    const primaryDate = resolvePrimaryRunningDate(dates);
     const allCids = getExamCourseIdsList(item);
+    setControlDateInput('');
     setControlForm({
       examId: item.examId,
       courseId: allCids.join(', '),
@@ -1170,15 +1244,15 @@ export function ExamsHierarchyView({
       subject: item.subject || 'General',
       serialNumber: item.serialNumber,
       status: item.status,
-      runningDate: dateVal,
-      examDate: dateVal,
-      excelRunningDate: item.excelRunningDate || '',
-      adminScheduleOverride: item.adminScheduleOverride ?? true,
+      runningDate: primaryDate,
+      examDate: primaryDate,
+      runningDates: dates,
+      adminScheduleOverride: true,
       startTime: item.startTime,
       endTime: item.endTime,
-      durationMinutes: item.durationMinutes ?? 30,
-      marksPerQuestion: item.marksPerQuestion ?? 1,
-      negativeMark: item.negativeMark ?? 0,
+      durationMinutes: item.durationMinutes ?? examDefaults.durationMinutes,
+      marksPerQuestion: item.marksPerQuestion ?? examDefaults.marksPerQuestion,
+      negativeMark: item.negativeMark ?? examDefaults.negativeMark,
       sheetName: item.sheetName ?? '',
       questionCount: item.questionCount ?? 0,
       syllabus: item.syllabus,
@@ -1209,34 +1283,44 @@ export function ExamsHierarchyView({
     setSavingControl(true);
     try {
       const existingExam = examControls.find((c) => c.examId === sanitizedExam);
-      const prevDate = existingExam
-        ? normalizeIsoDate(existingExam.runningDate || existingExam.examDate)
-        : '';
-      const cleanDate = normalizeIsoDate(controlForm.runningDate || controlForm.examDate);
-      const dateExplicitlyCleared = Boolean(prevDate && !cleanDate);
-      const hasExplicitDate = Boolean(cleanDate) || dateExplicitlyCleared;
-      const keepOverride =
-        controlForm.adminScheduleOverride !== undefined
-          ? Boolean(controlForm.adminScheduleOverride)
-          : hasExplicitDate;
-      const { examId: savedId, status: savedStatus, runningDate: savedDate, nextVersion } =
-        await saveExamControl(
-          {
-            ...controlForm,
-            courseId: sanitizedCourse,
-            courseIds: parsedCourseIds,
-            instruction: controlForm.instruction?.trim() || undefined,
-            runningDate: cleanDate,
-            examDate: cleanDate,
-            hasExplicitDate,
-            adminScheduleOverride: keepOverride,
-            excelRunningDate: controlForm.excelRunningDate || undefined,
-          },
-          user.email,
-          user.uid,
-          { dateExplicitlyCleared }
-        );
-      const effectiveLocalDate = cleanDate || dateExplicitlyCleared ? savedDate : prevDate;
+      const prevDates = existingExam
+        ? normalizeRunningDates(
+            existingExam.runningDates,
+            existingExam.runningDate || existingExam.examDate
+          )
+        : [];
+      const pendingDate = normalizeIsoDate(controlDateInput);
+      const nextDates = normalizeRunningDates(
+        pendingDate
+          ? [...(controlForm.runningDates ?? []), pendingDate]
+          : controlForm.runningDates ?? [],
+        controlForm.runningDate || controlForm.examDate
+      );
+      const primaryDate = resolvePrimaryRunningDate(nextDates);
+      const dateExplicitlyCleared = prevDates.length > 0 && nextDates.length === 0;
+      const hasExplicitDate = nextDates.length > 0 || dateExplicitlyCleared;
+      const {
+        examId: savedId,
+        status: savedStatus,
+        runningDate: savedDate,
+        runningDates: savedDates,
+        nextVersion,
+      } = await saveExamControl(
+        {
+          ...controlForm,
+          courseId: sanitizedCourse,
+          courseIds: parsedCourseIds,
+          instruction: controlForm.instruction?.trim() || undefined,
+          runningDates: nextDates,
+          runningDate: primaryDate,
+          examDate: primaryDate,
+          hasExplicitDate,
+          adminScheduleOverride: true,
+        },
+        user.email,
+        user.uid,
+        { dateExplicitlyCleared }
+      );
       const nextItem: ExamControlItem = {
         ...controlForm,
         examId: savedId,
@@ -1246,11 +1330,11 @@ export function ExamsHierarchyView({
         subject: controlForm.subject.trim() || 'General',
         status: savedStatus,
         storedStatus: savedStatus,
-        runningDate: effectiveLocalDate,
-        examDate: effectiveLocalDate,
+        runningDate: savedDate,
+        examDate: savedDate,
+        runningDates: savedDates,
         hasExplicitDate,
-        adminScheduleOverride: keepOverride,
-        excelRunningDate: controlForm.excelRunningDate || undefined,
+        adminScheduleOverride: true,
         syllabus: controlForm.syllabus.trim(),
         instruction: controlForm.instruction?.trim() || undefined,
         updatedBy: user.email,
@@ -1310,6 +1394,11 @@ export function ExamsHierarchyView({
     if (nextStatus === 'Running') {
       setBusyId(item.examId);
       try {
+        const existingDates = normalizeRunningDates(
+          item.runningDates,
+          item.runningDate || item.examDate
+        );
+        const mergedDates = normalizeRunningDates([...existingDates, today]);
         const payload: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
           examId: item.examId,
           courseId: item.courseId,
@@ -1318,15 +1407,16 @@ export function ExamsHierarchyView({
           subject: item.subject,
           serialNumber: item.serialNumber,
           status: 'Running',
+          runningDates: mergedDates,
           runningDate: today,
           examDate: today,
-          excelRunningDate: item.excelRunningDate,
+          hasExplicitDate: true,
           adminScheduleOverride: true,
           startTime: item.startTime,
           endTime: item.endTime,
-          durationMinutes: item.durationMinutes,
-          marksPerQuestion: item.marksPerQuestion,
-          negativeMark: item.negativeMark,
+          durationMinutes: item.durationMinutes ?? examDefaults.durationMinutes,
+          marksPerQuestion: item.marksPerQuestion ?? examDefaults.marksPerQuestion,
+          negativeMark: item.negativeMark ?? examDefaults.negativeMark,
           sheetName: item.sheetName,
           questionCount: item.questionCount,
           sourceUrl: item.sourceUrl,
@@ -1344,15 +1434,23 @@ export function ExamsHierarchyView({
                   ...c,
                   status: 'Running',
                   storedStatus: 'Running',
+                  runningDates: mergedDates,
                   runningDate: today,
                   examDate: today,
+                  hasExplicitDate: true,
                   adminScheduleOverride: true,
                 }
               : c
           )
         );
         onCatalogVersionBumped(nextVersion);
-        showToast('Exam set to Running', 'success', `RunningDate: ${today}`);
+        showToast(
+          'Exam set to Running',
+          'success',
+          mergedDates.length > 1
+            ? `RunningDate: ${today} (${mergedDates.length} dates scheduled)`
+            : `RunningDate: ${today}`
+        );
       } catch (err) {
         showToast('Update failed', 'error', err instanceof Error ? err.message : undefined);
       } finally {
@@ -1361,9 +1459,13 @@ export function ExamsHierarchyView({
       return;
     }
 
-    // Upcoming: only valid when RunningDate is in the future (today < runningDate)
-    const currentDate = normalizeIsoDate(item.runningDate || item.examDate);
-    if (!currentDate || today >= currentDate) {
+    // Upcoming: only valid when a future RunningDate is scheduled (today < date)
+    const existingDates = normalizeRunningDates(
+      item.runningDates,
+      item.runningDate || item.examDate
+    );
+    const futureDate = existingDates.find((d) => d > today);
+    if (!futureDate) {
       openInlineRoutine(item);
       showToast(
         'Set a future RunningDate',
@@ -1383,15 +1485,16 @@ export function ExamsHierarchyView({
         subject: item.subject,
         serialNumber: item.serialNumber,
         status: 'Upcoming',
-        runningDate: currentDate,
-        examDate: currentDate,
-        excelRunningDate: item.excelRunningDate,
+        runningDates: existingDates,
+        runningDate: futureDate,
+        examDate: futureDate,
+        hasExplicitDate: true,
         adminScheduleOverride: true,
         startTime: item.startTime,
         endTime: item.endTime,
-        durationMinutes: item.durationMinutes,
-        marksPerQuestion: item.marksPerQuestion,
-        negativeMark: item.negativeMark,
+        durationMinutes: item.durationMinutes ?? examDefaults.durationMinutes,
+        marksPerQuestion: item.marksPerQuestion ?? examDefaults.marksPerQuestion,
+        negativeMark: item.negativeMark ?? examDefaults.negativeMark,
         sheetName: item.sheetName,
         questionCount: item.questionCount,
         sourceUrl: item.sourceUrl,
@@ -1409,13 +1512,16 @@ export function ExamsHierarchyView({
                 ...c,
                 status: 'Upcoming',
                 storedStatus: 'Upcoming',
+                runningDate: futureDate,
+                examDate: futureDate,
+                runningDates: existingDates,
                 adminScheduleOverride: true,
               }
             : c
         )
       );
       onCatalogVersionBumped(nextVersion);
-      showToast('Exam set to Upcoming', 'success', `RunningDate: ${currentDate}`);
+      showToast('Exam set to Upcoming', 'success', `RunningDate: ${futureDate}`);
     } catch (err) {
       showToast('Update failed', 'error', err instanceof Error ? err.message : undefined);
     } finally {
@@ -1481,22 +1587,25 @@ export function ExamsHierarchyView({
   };
 
   const openInlineRoutine = (item: ExamControlItem) => {
-    const cleanDate = normalizeIsoDate(item.runningDate || item.examDate);
+    const dates = normalizeRunningDates(item.runningDates, item.runningDate || item.examDate);
+    const primaryDate = resolvePrimaryRunningDate(dates);
+    setInlineDateInput('');
     setInlineEditId(item.examId);
     setInlineDraft({
       serialNumber: item.serialNumber,
       subject: item.subject || 'General',
-      runningDate: cleanDate,
+      runningDate: primaryDate,
+      runningDates: dates,
       startTime: item.startTime,
       endTime: item.endTime,
-      durationMinutes: item.durationMinutes ?? 30,
-      marksPerQuestion: item.marksPerQuestion ?? 1,
-      negativeMark: item.negativeMark ?? 0,
+      durationMinutes: item.durationMinutes ?? examDefaults.durationMinutes,
+      marksPerQuestion: item.marksPerQuestion ?? examDefaults.marksPerQuestion,
+      negativeMark: item.negativeMark ?? examDefaults.negativeMark,
       sheetName: item.sheetName ?? '',
       syllabus: item.syllabus,
       instruction: item.instruction ?? '',
-      markArchive: item.status === 'Archive' && (!cleanDate || getTodayDateString() <= cleanDate),
-      adminScheduleOverride: item.adminScheduleOverride ?? true,
+      markArchive: item.status === 'Archive' && (!primaryDate || getTodayDateString() <= primaryDate),
+      adminScheduleOverride: true,
     });
   };
 
@@ -1504,34 +1613,56 @@ export function ExamsHierarchyView({
     if (!user?.email || !user?.uid) return;
     setBusyId(item.examId);
     try {
-      const prevDate = normalizeIsoDate(item.runningDate || item.examDate);
-      const cleanDate = normalizeIsoDate(inlineDraft.runningDate);
-      const dateExplicitlyCleared = Boolean(prevDate && !cleanDate);
-      const hasExplicitDate = Boolean(cleanDate) || dateExplicitlyCleared;
-      const nextStatus = resolveExamStatusByDate(
-        inlineDraft.markArchive ? 'Archive' : 'Upcoming',
-        cleanDate
+      const prevDates = normalizeRunningDates(
+        item.runningDates,
+        item.runningDate || item.examDate
       );
-      const keepOverride = Boolean(inlineDraft.adminScheduleOverride);
+      const pendingDate = normalizeIsoDate(inlineDateInput);
+      const nextDates = normalizeRunningDates(
+        pendingDate ? [...inlineDraft.runningDates, pendingDate] : inlineDraft.runningDates,
+        inlineDraft.runningDate
+      );
+      const primaryDate = resolvePrimaryRunningDate(nextDates);
+      const dateExplicitlyCleared = prevDates.length > 0 && nextDates.length === 0;
+      const hasExplicitDate = nextDates.length > 0 || dateExplicitlyCleared;
+      const nextStatus = resolveExamStatusByDates(
+        inlineDraft.markArchive ? 'Archive' : 'Upcoming',
+        nextDates,
+        undefined,
+        item.questionCount
+      );
       const updatedInput: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
         examId: item.examId,
         courseId: item.courseId,
         courseIds: item.courseIds,
         title: item.title,
         status: nextStatus,
-        runningDate: cleanDate,
-        examDate: cleanDate,
+        runningDates: nextDates,
+        runningDate: primaryDate,
+        examDate: primaryDate,
         hasExplicitDate,
-        excelRunningDate: item.excelRunningDate,
-        adminScheduleOverride: keepOverride,
+        adminScheduleOverride: true,
         isPublished: item.isPublished,
-        serialNumber: inlineDraft.serialNumber,
+        serialNumber: Math.max(1, Number(inlineDraft.serialNumber) || 1),
         subject: inlineDraft.subject.trim() || 'General',
         startTime: inlineDraft.startTime,
         endTime: inlineDraft.endTime,
-        durationMinutes: Number(inlineDraft.durationMinutes) || 30,
-        marksPerQuestion: Number(inlineDraft.marksPerQuestion) || 1,
-        negativeMark: Number(inlineDraft.negativeMark) || 0,
+        durationMinutes: Math.max(
+          1,
+          Number(inlineDraft.durationMinutes) || examDefaults.durationMinutes
+        ),
+        marksPerQuestion: Math.max(
+          0,
+          Number.isFinite(Number(inlineDraft.marksPerQuestion))
+            ? Number(inlineDraft.marksPerQuestion)
+            : examDefaults.marksPerQuestion
+        ),
+        negativeMark: Math.max(
+          0,
+          Number.isFinite(Number(inlineDraft.negativeMark))
+            ? Number(inlineDraft.negativeMark)
+            : examDefaults.negativeMark
+        ),
         sheetName: inlineDraft.sheetName.trim() || undefined,
         questionCount: item.questionCount,
         sourceUrl: item.sourceUrl,
@@ -1540,13 +1671,12 @@ export function ExamsHierarchyView({
         syllabus: inlineDraft.syllabus,
         instruction: inlineDraft.instruction.trim() || undefined,
       };
-      const { status: savedStatus, runningDate: savedDate, nextVersion } = await saveExamControl(
-        updatedInput,
-        user.email,
-        user.uid,
-        { dateExplicitlyCleared }
-      );
-      const effectiveLocalDate = cleanDate || dateExplicitlyCleared ? savedDate : prevDate;
+      const {
+        status: savedStatus,
+        runningDate: savedDate,
+        runningDates: savedDates,
+        nextVersion,
+      } = await saveExamControl(updatedInput, user.email, user.uid, { dateExplicitlyCleared });
       onExamControlsChange(
         examControls
           .map((c) =>
@@ -1556,10 +1686,11 @@ export function ExamsHierarchyView({
                   ...updatedInput,
                   status: savedStatus,
                   storedStatus: savedStatus,
-                  runningDate: effectiveLocalDate,
-                  examDate: effectiveLocalDate,
+                  runningDate: savedDate,
+                  examDate: savedDate,
+                  runningDates: savedDates,
                   hasExplicitDate,
-                  adminScheduleOverride: keepOverride,
+                  adminScheduleOverride: true,
                 }
               : c
           )
@@ -1567,6 +1698,7 @@ export function ExamsHierarchyView({
       );
       onCatalogVersionBumped(nextVersion);
       setInlineEditId(null);
+      setInlineDateInput('');
       showToast('Routine saved', 'success', `${item.title} (${savedStatus})`);
     } catch (err) {
       showToast('Save failed', 'error', err instanceof Error ? err.message : undefined);
@@ -1626,15 +1758,21 @@ export function ExamsHierarchyView({
     if (selectedExamIds.size === 0) return;
     setBulkDraft({
       applyRunningDate: false,
+      runningDateMode: 'same',
       runningDate: getTodayDateString(),
+      stepDays: 1,
+      appendRunningDate: false,
+      clearRunningDates: false,
+      applyAutoSerial: false,
+      autoSerialStart: 1,
       applyStatus: false,
       status: 'Running',
       applyDuration: false,
-      durationMinutes: 30,
+      durationMinutes: examDefaults.durationMinutes,
       applyMarksPerQuestion: false,
-      marksPerQuestion: 1,
+      marksPerQuestion: examDefaults.marksPerQuestion,
       applyNegativeMark: false,
-      negativeMark: 0,
+      negativeMark: examDefaults.negativeMark,
       applyPublished: false,
       isPublished: true,
       adminScheduleOverride: true,
@@ -1648,25 +1786,48 @@ export function ExamsHierarchyView({
 
     const updates: BulkExamControlUpdates = {};
     if (bulkDraft.applyRunningDate) {
-      updates.runningDate = normalizeIsoDate(bulkDraft.runningDate);
+      if (bulkDraft.clearRunningDates) {
+        updates.clearRunningDates = true;
+      } else {
+        updates.runningDate = normalizeIsoDate(bulkDraft.runningDate);
+        updates.runningDateMode = bulkDraft.runningDateMode;
+        updates.stepDays = Math.max(0, Math.floor(Number(bulkDraft.stepDays) || 0));
+        updates.appendRunningDate = bulkDraft.appendRunningDate;
+      }
+    }
+    if (bulkDraft.applyAutoSerial) {
+      updates.autoSerialStart = Math.max(1, Math.floor(Number(bulkDraft.autoSerialStart) || 1));
     }
     if (bulkDraft.applyStatus) {
       updates.status = bulkDraft.status;
     }
     if (bulkDraft.applyDuration) {
-      updates.durationMinutes = Math.max(1, Number(bulkDraft.durationMinutes) || 30);
+      updates.durationMinutes = Math.max(
+        1,
+        Number(bulkDraft.durationMinutes) || examDefaults.durationMinutes
+      );
     }
     if (bulkDraft.applyMarksPerQuestion) {
-      updates.marksPerQuestion = Math.max(0, Number(bulkDraft.marksPerQuestion) || 0);
+      updates.marksPerQuestion = Math.max(
+        0,
+        Number.isFinite(Number(bulkDraft.marksPerQuestion))
+          ? Number(bulkDraft.marksPerQuestion)
+          : examDefaults.marksPerQuestion
+      );
     }
     if (bulkDraft.applyNegativeMark) {
-      updates.negativeMark = Math.max(0, Number(bulkDraft.negativeMark) || 0);
+      updates.negativeMark = Math.max(
+        0,
+        Number.isFinite(Number(bulkDraft.negativeMark))
+          ? Number(bulkDraft.negativeMark)
+          : examDefaults.negativeMark
+      );
     }
     if (bulkDraft.applyPublished) {
       updates.isPublished = bulkDraft.isPublished;
     }
     if (bulkDraft.applyRunningDate || bulkDraft.applyStatus) {
-      updates.adminScheduleOverride = bulkDraft.adminScheduleOverride;
+      updates.adminScheduleOverride = true;
     }
 
     if (Object.keys(updates).length === 0) {
@@ -1674,7 +1835,15 @@ export function ExamsHierarchyView({
       return;
     }
 
-    const targetExams = examControls.filter((ex) => selectedExamIds.has(ex.examId));
+    // Sort consistently by courseId -> serialNumber -> examId so step dates & auto-serial follow table order
+    const targetExams = examControls
+      .filter((ex) => selectedExamIds.has(ex.examId))
+      .sort(
+        (a, b) =>
+          a.courseId.localeCompare(b.courseId) ||
+          a.serialNumber - b.serialNumber ||
+          a.examId.localeCompare(b.examId)
+      );
     if (targetExams.length === 0) return;
 
     setBulkSaving(true);
@@ -1687,7 +1856,14 @@ export function ExamsHierarchyView({
       });
 
       const updatedById = new Map(updatedExams.map((ex) => [ex.examId, ex]));
-      const nextExams = examControls.map((ex) => updatedById.get(ex.examId) ?? ex);
+      const nextExams = examControls
+        .map((ex) => updatedById.get(ex.examId) ?? ex)
+        .sort(
+          (a, b) =>
+            a.courseId.localeCompare(b.courseId) ||
+            a.serialNumber - b.serialNumber ||
+            a.examId.localeCompare(b.examId)
+        );
       onExamControlsChange(nextExams);
 
       const affectedCourseIds = Array.from(
@@ -2102,28 +2278,41 @@ export function ExamsHierarchyView({
 
           claimedExamIds.add(resolvedEid);
           const prevExam = mergedExamsMap.get(resolvedEid);
-          const preserveAdminSchedule = Boolean(prevExam?.adminScheduleOverride);
-          const effectiveRunningDate = preserveAdminSchedule
-            ? normalizeIsoDate(prevExam!.runningDate || prevExam!.examDate) || rawEx.runningDate
-            : rawEx.runningDate;
-          const effectiveStatus = preserveAdminSchedule
-            ? prevExam!.status === 'Archive'
-              ? 'Archive'
-              : resolveExamStatusByDate(
-                  prevExam!.storedStatus || prevExam!.status,
-                  effectiveRunningDate
-                )
-            : rawEx.status;
+          // Admin owns RunningDate(s), Status, Serial, Duration, Marks & NegativeMark; preserve existing values on sync
+          const preservedDates = prevExam
+            ? normalizeRunningDates(
+                prevExam.runningDates,
+                prevExam.runningDate || prevExam.examDate
+              )
+            : [];
+          const preservedPrimaryDate = resolvePrimaryRunningDate(preservedDates);
+          const preservedStatus = prevExam
+            ? resolveExamStatusByDates(
+                prevExam.storedStatus || prevExam.status,
+                preservedDates,
+                undefined,
+                rawEx.questionCount ?? prevExam.questionCount
+              )
+            : 'Upcoming';
           const finalExam: ExamControlItem = {
             ...rawEx,
             examId: resolvedEid,
             courseId: resolvedCid,
             courseIds: resolvedCourseIds,
-            runningDate: effectiveRunningDate,
-            examDate: effectiveRunningDate,
-            status: effectiveStatus,
-            excelRunningDate: rawEx.runningDate || undefined,
-            adminScheduleOverride: preserveAdminSchedule,
+            serialNumber: prevExam ? prevExam.serialNumber : rawEx.serialNumber,
+            runningDates: preservedDates,
+            runningDate: preservedPrimaryDate,
+            examDate: preservedPrimaryDate,
+            hasExplicitDate: prevExam
+              ? Boolean(prevExam.hasExplicitDate || preservedDates.length > 0)
+              : false,
+            status: preservedStatus,
+            storedStatus: prevExam?.storedStatus ?? preservedStatus,
+            durationMinutes: prevExam?.durationMinutes ?? examDefaults.durationMinutes,
+            marksPerQuestion: prevExam?.marksPerQuestion ?? examDefaults.marksPerQuestion,
+            negativeMark: prevExam?.negativeMark ?? examDefaults.negativeMark,
+            negativeMarkPerWrong: prevExam?.negativeMark ?? examDefaults.negativeMark,
+            adminScheduleOverride: true,
             updatedBy: user.email!,
             updatedAt: prevExam?.updatedAt,
           };
@@ -2714,28 +2903,41 @@ export function ExamsHierarchyView({
 
         claimedImportIds.add(resolvedEid);
         const prevExam = examMap.get(resolvedEid);
-        const preserveAdminSchedule = Boolean(prevExam?.adminScheduleOverride);
-        const effectiveRunningDate = preserveAdminSchedule
-          ? normalizeIsoDate(prevExam!.runningDate || prevExam!.examDate) || rawEx.runningDate
-          : rawEx.runningDate;
-        const effectiveStatus = preserveAdminSchedule
-          ? prevExam!.status === 'Archive'
-            ? 'Archive'
-            : resolveExamStatusByDate(
-                prevExam!.storedStatus || prevExam!.status,
-                effectiveRunningDate
-              )
-          : rawEx.status;
+        // Admin owns RunningDate(s), Status, Serial, Duration, Marks & NegativeMark; preserve existing values on import
+        const preservedDates = prevExam
+          ? normalizeRunningDates(
+              prevExam.runningDates,
+              prevExam.runningDate || prevExam.examDate
+            )
+          : [];
+        const preservedPrimaryDate = resolvePrimaryRunningDate(preservedDates);
+        const preservedStatus = prevExam
+          ? resolveExamStatusByDates(
+              prevExam.storedStatus || prevExam.status,
+              preservedDates,
+              undefined,
+              rawEx.questionCount ?? prevExam.questionCount
+            )
+          : 'Upcoming';
         const finalExam: ExamControlItem = {
           ...rawEx,
           examId: resolvedEid,
           courseId: resolvedCid,
           courseIds: resolvedCourseIds,
-          runningDate: effectiveRunningDate,
-          examDate: effectiveRunningDate,
-          status: effectiveStatus,
-          excelRunningDate: rawEx.runningDate || undefined,
-          adminScheduleOverride: preserveAdminSchedule,
+          serialNumber: prevExam ? prevExam.serialNumber : rawEx.serialNumber,
+          runningDates: preservedDates,
+          runningDate: preservedPrimaryDate,
+          examDate: preservedPrimaryDate,
+          hasExplicitDate: prevExam
+            ? Boolean(prevExam.hasExplicitDate || preservedDates.length > 0)
+            : false,
+          status: preservedStatus,
+          storedStatus: prevExam?.storedStatus ?? preservedStatus,
+          durationMinutes: prevExam?.durationMinutes ?? examDefaults.durationMinutes,
+          marksPerQuestion: prevExam?.marksPerQuestion ?? examDefaults.marksPerQuestion,
+          negativeMark: prevExam?.negativeMark ?? examDefaults.negativeMark,
+          negativeMarkPerWrong: prevExam?.negativeMark ?? examDefaults.negativeMark,
+          adminScheduleOverride: true,
           updatedBy: user.email!,
           updatedAt: prevExam?.updatedAt,
         };
@@ -3002,29 +3204,44 @@ export function ExamsHierarchyView({
                       <FileText className="h-3.5 w-3.5" />
                     </button>
                   </td>
+                  {(() => {
+                    const allDates = normalizeRunningDates(
+                      item.runningDates,
+                      item.runningDate || item.examDate
+                    );
+                    const primary = item.runningDate || item.examDate || '—';
+                    return (
+                      <td
+                        title={
+                          allDates.length > 1
+                            ? `Scheduled dates (${allDates.length}): ${allDates.join(', ')}`
+                            : allDates.length === 1
+                              ? `Scheduled: ${allDates[0]}`
+                              : 'No RunningDate scheduled'
+                        }
+                        className={`${EXCEL_TD} text-[11px] text-zinc-700 tabular-nums whitespace-nowrap dark:text-zinc-300`}
+                      >
+                        <span className="inline-flex items-center gap-1">
+                          <span>{primary}</span>
+                          {allDates.length > 1 && (
+                            <span className="rounded bg-indigo-100 px-1 py-0.5 text-[9px] font-semibold text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-300">
+                              +{allDates.length - 1}
+                            </span>
+                          )}
+                        </span>
+                      </td>
+                    );
+                  })()}
                   <td
-                    title={
-                      item.adminScheduleOverride
-                        ? `Admin Panel Date Lock active${
-                            item.excelRunningDate && item.excelRunningDate !== item.runningDate
-                              ? ` (Excel: ${item.excelRunningDate})`
-                              : ''
-                          }`
-                        : undefined
-                    }
                     className={`${EXCEL_TD} text-[11px] text-zinc-700 tabular-nums whitespace-nowrap dark:text-zinc-300`}
                   >
-                    {item.runningDate || item.examDate || '—'}
+                    {item.durationMinutes ?? examDefaults.durationMinutes}m
                   </td>
                   <td
                     className={`${EXCEL_TD} text-[11px] text-zinc-700 tabular-nums whitespace-nowrap dark:text-zinc-300`}
                   >
-                    {item.durationMinutes ?? 30}m
-                  </td>
-                  <td
-                    className={`${EXCEL_TD} text-[11px] text-zinc-700 tabular-nums whitespace-nowrap dark:text-zinc-300`}
-                  >
-                    +{item.marksPerQuestion ?? 1} / -{item.negativeMark ?? 0}
+                    +{item.marksPerQuestion ?? examDefaults.marksPerQuestion} / -
+                    {item.negativeMark ?? examDefaults.negativeMark}
                   </td>
                   <td
                     title={`${item.sheetName || '—'}${item.questionCount ? ` (${item.questionCount}Q)` : ''}`}
@@ -3218,22 +3435,70 @@ export function ExamsHierarchyView({
                               className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                             />
                           </div>
-                          <div>
+                          <div className="sm:col-span-2">
                             <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
-                              RunningDate
+                              RunningDates (re-run supported)
                             </label>
-                            <input
-                              type="date"
-                              value={inlineDraft.runningDate}
-                              onChange={(e) =>
-                                setInlineDraft((d) => ({
-                                  ...d,
-                                  runningDate: e.target.value,
-                                  markArchive: false,
-                                }))
-                              }
-                              className="mt-1 h-7 w-full rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-                            />
+                            <div className="mt-1 flex items-center gap-1">
+                              <input
+                                type="date"
+                                value={inlineDateInput}
+                                onChange={(e) => setInlineDateInput(e.target.value)}
+                                className="h-7 min-w-0 flex-1 rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const clean = normalizeIsoDate(inlineDateInput);
+                                  if (!clean) return;
+                                  setInlineDraft((d) => {
+                                    const nextDates = normalizeRunningDates([
+                                      ...d.runningDates,
+                                      clean,
+                                    ]);
+                                    return {
+                                      ...d,
+                                      runningDates: nextDates,
+                                      runningDate: resolvePrimaryRunningDate(nextDates),
+                                      markArchive: false,
+                                    };
+                                  });
+                                  setInlineDateInput('');
+                                }}
+                                className="h-7 shrink-0 rounded border border-indigo-200 bg-indigo-50 px-2 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300"
+                              >
+                                Add
+                              </button>
+                            </div>
+                            {inlineDraft.runningDates.length > 0 && (
+                              <div className="mt-1.5 flex flex-wrap gap-1">
+                                {inlineDraft.runningDates.map((dt) => (
+                                  <span
+                                    key={dt}
+                                    className="inline-flex items-center gap-1 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 tabular-nums dark:bg-indigo-950/60 dark:text-indigo-300"
+                                  >
+                                    {dt}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setInlineDraft((d) => {
+                                          const nextDates = d.runningDates.filter((x) => x !== dt);
+                                          return {
+                                            ...d,
+                                            runningDates: nextDates,
+                                            runningDate: resolvePrimaryRunningDate(nextDates),
+                                          };
+                                        })
+                                      }
+                                      aria-label={`Remove date ${dt}`}
+                                      className="text-indigo-500 hover:text-red-600 dark:hover:text-red-400"
+                                    >
+                                      <X className="h-2.5 w-2.5" />
+                                    </button>
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                           </div>
                           <div>
                             <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
@@ -3364,9 +3629,11 @@ export function ExamsHierarchyView({
                             <span>
                               Auto:{' '}
                               <strong className="text-zinc-900 dark:text-zinc-100">
-                                {resolveExamStatusByDate(
+                                {resolveExamStatusByDates(
                                   inlineDraft.markArchive ? 'Archive' : 'Upcoming',
-                                  inlineDraft.runningDate
+                                  inlineDraft.runningDates,
+                                  undefined,
+                                  item.questionCount
                                 )}
                               </strong>
                             </span>
@@ -3384,20 +3651,6 @@ export function ExamsHierarchyView({
                                 className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 dark:border-zinc-700 dark:bg-zinc-950"
                               />
                               Manual Archive
-                            </label>
-                            <label className="inline-flex cursor-pointer items-center gap-1.5">
-                              <input
-                                type="checkbox"
-                                checked={inlineDraft.adminScheduleOverride}
-                                onChange={(e) =>
-                                  setInlineDraft((d) => ({
-                                    ...d,
-                                    adminScheduleOverride: e.target.checked,
-                                  }))
-                                }
-                                className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 dark:border-zinc-700 dark:bg-zinc-950"
-                              />
-                              Keep date on Excel sync
                             </label>
                           </div>
                           <div className="flex gap-1.5">
@@ -3499,6 +3752,15 @@ export function ExamsHierarchyView({
                 <Smartphone className="h-3.5 w-3.5" />
               </button>
             )}
+            <button
+              type="button"
+              onClick={openDefaultsModal}
+              data-tip={`Exam Defaults (${examDefaults.durationMinutes}m · +${examDefaults.marksPerQuestion} / -${examDefaults.negativeMark})`}
+              aria-label="Exam Defaults"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -3718,29 +3980,6 @@ export function ExamsHierarchyView({
                 </div>
               </div>
             ))}
-          </div>
-        </div>
-      )}
-
-      {dateFlipAlerts.length > 0 && (
-        <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 dark:border-amber-900/50 dark:bg-amber-950/35 dark:text-amber-100">
-          <div className="flex items-start gap-2">
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-400" />
-            <div className="space-y-1">
-              <p className="font-semibold">
-                Possible US-locale date flip detected in RunningDate (dd/MM/yyyy read as MM/dd/yyyy):
-              </p>
-              <ul className="space-y-0.5 text-[11px] text-amber-900/90 dark:text-amber-200/90">
-                {dateFlipAlerts.map((a) => (
-                  <li key={a.courseId}>
-                    <strong>{a.title}:</strong> {a.sampleDates.join(', ')}
-                  </li>
-                ))}
-              </ul>
-              <p className="text-[11px] text-amber-800 dark:text-amber-300">
-                Fix in Google Sheets: <strong>File → Settings → Locale → United Kingdom</strong> (or format RunningDate as <strong>Plain text</strong> / use <strong>YYYY-MM-DD</strong>), re-enter affected dates, then Sync again.
-              </p>
-            </div>
           </div>
         </div>
       )}
@@ -5063,7 +5302,12 @@ export function ExamsHierarchyView({
                       if (chosen === 'Archive') {
                         setControlForm({ ...controlForm, status: 'Archive' });
                       } else {
-                        const autoFromDate = resolveExamStatusByDate(chosen, controlForm.runningDate);
+                        const autoFromDate = resolveExamStatusByDates(
+                          chosen,
+                          controlForm.runningDates ?? [],
+                          undefined,
+                          controlForm.questionCount
+                        );
                         setControlForm({ ...controlForm, status: autoFromDate });
                       }
                     }}
@@ -5076,30 +5320,108 @@ export function ExamsHierarchyView({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div>
+              <div className="rounded-md border border-zinc-200 bg-zinc-50/70 p-2.5 dark:border-zinc-800 dark:bg-zinc-950/40">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
-                    RunningDate (YYYY-MM-DD)
+                    RunningDates (YYYY-MM-DD — একাধিক তারিখ দিয়ে রি-রান করা যাবে)
                   </label>
-                  <input
-                    type="date"
-                    value={controlForm.runningDate}
-                    onChange={(e) => {
-                      const nextDate = e.target.value;
-                      const nextStatus = resolveExamStatusByDate(
-                        controlForm.status === 'Archive' ? undefined : controlForm.status,
-                        nextDate
-                      );
-                      setControlForm({
-                        ...controlForm,
-                        runningDate: nextDate,
-                        examDate: nextDate,
-                        status: nextStatus,
-                      });
-                    }}
-                    className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-                  />
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="date"
+                      value={controlDateInput}
+                      onChange={(e) => setControlDateInput(e.target.value)}
+                      className="h-7 rounded-md border border-zinc-200 bg-white px-2 text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const clean = normalizeIsoDate(controlDateInput);
+                        if (!clean) return;
+                        setControlForm((prev) => {
+                          const nextDates = normalizeRunningDates([
+                            ...(prev.runningDates ?? []),
+                            clean,
+                          ]);
+                          const primaryDate = resolvePrimaryRunningDate(nextDates);
+                          const nextStatus = resolveExamStatusByDates(
+                            prev.status === 'Archive' ? undefined : prev.status,
+                            nextDates,
+                            undefined,
+                            prev.questionCount
+                          );
+                          return {
+                            ...prev,
+                            runningDates: nextDates,
+                            runningDate: primaryDate,
+                            examDate: primaryDate,
+                            status: nextStatus,
+                          };
+                        });
+                        setControlDateInput('');
+                      }}
+                      className="h-7 rounded-md bg-indigo-600 px-2.5 text-[11px] font-semibold text-white hover:bg-indigo-700"
+                    >
+                      Add Date
+                    </button>
+                  </div>
                 </div>
+                {(controlForm.runningDates ?? []).length > 0 ? (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {(controlForm.runningDates ?? []).map((dt) => {
+                      const isPrimary = dt === controlForm.runningDate;
+                      return (
+                        <span
+                          key={dt}
+                          className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium tabular-nums ${
+                            isPrimary
+                              ? 'border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-200'
+                              : 'border-zinc-200 bg-white text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300'
+                          }`}
+                        >
+                          {dt}
+                          {isPrimary && (
+                            <span className="text-[9px] font-semibold uppercase tracking-wide opacity-75">
+                              active
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setControlForm((prev) => {
+                                const nextDates = (prev.runningDates ?? []).filter((d) => d !== dt);
+                                const primaryDate = resolvePrimaryRunningDate(nextDates);
+                                const nextStatus = resolveExamStatusByDates(
+                                  prev.status === 'Archive' ? undefined : 'Upcoming',
+                                  nextDates,
+                                  undefined,
+                                  prev.questionCount
+                                );
+                                return {
+                                  ...prev,
+                                  runningDates: nextDates,
+                                  runningDate: primaryDate,
+                                  examDate: primaryDate,
+                                  status: nextStatus,
+                                };
+                              })
+                            }
+                            aria-label={`Remove ${dt}`}
+                            className="text-zinc-400 hover:text-red-600 dark:hover:text-red-400"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </span>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                    কোনো তারিখ সেট করা নেই (Upcoming থাকবে)।
+                  </p>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
                     Start Time
@@ -5219,7 +5541,7 @@ export function ExamsHierarchyView({
                 />
               </div>
 
-              <div className="flex flex-wrap items-center gap-4">
+              <div className="flex flex-wrap items-center justify-between gap-4">
                 <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
                   <input
                     type="checkbox"
@@ -5231,17 +5553,9 @@ export function ExamsHierarchyView({
                   />
                   Active in App
                 </label>
-                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
-                  <input
-                    type="checkbox"
-                    checked={controlForm.adminScheduleOverride !== false}
-                    onChange={(e) =>
-                      setControlForm({ ...controlForm, adminScheduleOverride: e.target.checked })
-                    }
-                    className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 dark:border-zinc-700 dark:bg-zinc-950"
-                  />
-                  Keep Admin RunningDate &amp; Status on Excel Sync
-                </label>
+                <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  Date, Serial, Duration, Marks &amp; Neg Mark are preserved across Excel sync.
+                </span>
               </div>
             </div>
 
@@ -5381,29 +5695,178 @@ export function ExamsHierarchyView({
             </div>
 
             <div className="mt-4 space-y-3">
-              {/* RunningDate */}
+              {/* RunningDate Scheduling (Same / Step / Clear + Re-run) */}
+              <div className="space-y-2.5 rounded-md border border-zinc-200 p-2.5 dark:border-zinc-800">
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                  <input
+                    type="checkbox"
+                    checked={bulkDraft.applyRunningDate}
+                    onChange={(e) =>
+                      setBulkDraft((d) => ({ ...d, applyRunningDate: e.target.checked }))
+                    }
+                    className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 dark:border-zinc-700"
+                  />
+                  Update RunningDate(s)
+                </label>
+
+                {bulkDraft.applyRunningDate && (
+                  <div className="space-y-2 border-t border-zinc-100 pt-2 dark:border-zinc-800">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          { id: 'same' as const, label: 'Same date' },
+                          { id: 'step' as const, label: 'Step schedule' },
+                          { id: 'clear' as const, label: 'Clear dates' },
+                        ] as const
+                      ).map((modeOpt) => {
+                        const active =
+                          modeOpt.id === 'clear'
+                            ? bulkDraft.clearRunningDates
+                            : !bulkDraft.clearRunningDates &&
+                              bulkDraft.runningDateMode === modeOpt.id;
+                        return (
+                          <button
+                            key={modeOpt.id}
+                            type="button"
+                            onClick={() =>
+                              setBulkDraft((d) => ({
+                                ...d,
+                                clearRunningDates: modeOpt.id === 'clear',
+                                runningDateMode:
+                                  modeOpt.id === 'step' ? 'step' : 'same',
+                              }))
+                            }
+                            className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+                              active
+                                ? 'border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-200'
+                                : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300'
+                            }`}
+                          >
+                            {modeOpt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {!bulkDraft.clearRunningDates && (
+                      <>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label className="text-[11px] text-zinc-600 dark:text-zinc-400">
+                            {bulkDraft.runningDateMode === 'step' ? 'Start date:' : 'Date:'}
+                          </label>
+                          <input
+                            type="date"
+                            value={bulkDraft.runningDate}
+                            onChange={(e) =>
+                              setBulkDraft((d) => ({ ...d, runningDate: e.target.value }))
+                            }
+                            className="h-7 rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 tabular-nums dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                          />
+                          {bulkDraft.runningDateMode === 'step' && (
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span className="text-[11px] text-zinc-600 dark:text-zinc-400">
+                                Every
+                              </span>
+                              <input
+                                type="number"
+                                min={1}
+                                value={bulkDraft.stepDays}
+                                onChange={(e) =>
+                                  setBulkDraft((d) => ({
+                                    ...d,
+                                    stepDays: Math.max(1, Number(e.target.value) || 1),
+                                  }))
+                                }
+                                className="h-7 w-14 rounded border border-zinc-200 bg-white px-1.5 text-xs text-zinc-900 tabular-nums dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                              />
+                              <span className="text-[11px] text-zinc-600 dark:text-zinc-400">
+                                day(s)
+                              </span>
+                              {[1, 2, 3, 4].map((preset) => (
+                                <button
+                                  key={preset}
+                                  type="button"
+                                  onClick={() =>
+                                    setBulkDraft((d) => ({ ...d, stepDays: preset }))
+                                  }
+                                  className={`h-6 rounded border px-1.5 text-[10px] font-semibold tabular-nums ${
+                                    bulkDraft.stepDays === preset
+                                      ? 'border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-200'
+                                      : 'border-zinc-200 bg-white text-zinc-600 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400'
+                                  }`}
+                                >
+                                  +{preset}d
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {bulkDraft.runningDateMode === 'step' && bulkDraft.runningDate && (
+                          <p className="text-[11px] text-indigo-700 tabular-nums dark:text-indigo-300">
+                            Preview:{' '}
+                            {Array.from({ length: Math.min(4, selectedExamIds.size) })
+                              .map((_, i) =>
+                                addDaysToDateString(
+                                  bulkDraft.runningDate,
+                                  i * Math.max(1, bulkDraft.stepDays)
+                                )
+                              )
+                              .join(' → ')}
+                            {selectedExamIds.size > 4 ? ` → … (${selectedExamIds.size} total)` : ''}
+                          </p>
+                        )}
+
+                        <label className="inline-flex cursor-pointer items-center gap-2 text-[11px] text-zinc-700 dark:text-zinc-300">
+                          <input
+                            type="checkbox"
+                            checked={bulkDraft.appendRunningDate}
+                            onChange={(e) =>
+                              setBulkDraft((d) => ({
+                                ...d,
+                                appendRunningDate: e.target.checked,
+                              }))
+                            }
+                            className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 dark:border-zinc-700"
+                          />
+                          Add as re-run date (keep existing dates)
+                        </label>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Auto-number Serial */}
               <div className="rounded-md border border-zinc-200 p-2.5 dark:border-zinc-800">
                 <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium text-zinc-800 dark:text-zinc-200">
                   <span className="flex items-center gap-2">
                     <input
                       type="checkbox"
-                      checked={bulkDraft.applyRunningDate}
+                      checked={bulkDraft.applyAutoSerial}
                       onChange={(e) =>
-                        setBulkDraft((d) => ({ ...d, applyRunningDate: e.target.checked }))
+                        setBulkDraft((d) => ({ ...d, applyAutoSerial: e.target.checked }))
                       }
                       className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 dark:border-zinc-700"
                     />
-                    Update RunningDate
+                    Auto-number Serial
                   </span>
-                  <input
-                    type="date"
-                    disabled={!bulkDraft.applyRunningDate}
-                    value={bulkDraft.runningDate}
-                    onChange={(e) =>
-                      setBulkDraft((d) => ({ ...d, runningDate: e.target.value }))
-                    }
-                    className="h-7 rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 tabular-nums disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-                  />
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-normal text-zinc-500">Start from</span>
+                    <input
+                      type="number"
+                      min={1}
+                      disabled={!bulkDraft.applyAutoSerial}
+                      value={bulkDraft.autoSerialStart}
+                      onChange={(e) =>
+                        setBulkDraft((d) => ({
+                          ...d,
+                          autoSerialStart: Math.max(1, Number(e.target.value) || 1),
+                        }))
+                      }
+                      className="h-7 w-16 rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 tabular-nums disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                    />
+                  </div>
                 </label>
               </div>
 
@@ -5460,6 +5923,9 @@ export function ExamsHierarchyView({
                     }
                     className="mt-1.5 h-7 w-full rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 tabular-nums disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
+                  <span className="mt-1 block text-[10px] text-zinc-400">
+                    Default: {examDefaults.durationMinutes}m
+                  </span>
                 </div>
 
                 <div className="rounded-md border border-zinc-200 p-2.5 dark:border-zinc-800">
@@ -5488,6 +5954,9 @@ export function ExamsHierarchyView({
                     }
                     className="mt-1.5 h-7 w-full rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 tabular-nums disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
+                  <span className="mt-1 block text-[10px] text-zinc-400">
+                    Default: {examDefaults.marksPerQuestion}
+                  </span>
                 </div>
 
                 <div className="rounded-md border border-zinc-200 p-2.5 dark:border-zinc-800">
@@ -5513,6 +5982,9 @@ export function ExamsHierarchyView({
                     }
                     className="mt-1.5 h-7 w-full rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 tabular-nums disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
+                  <span className="mt-1 block text-[10px] text-zinc-400">
+                    Default: {examDefaults.negativeMark}
+                  </span>
                 </div>
               </div>
 
@@ -5543,23 +6015,6 @@ export function ExamsHierarchyView({
                   </select>
                 </label>
               </div>
-
-              {(bulkDraft.applyRunningDate || bulkDraft.applyStatus) && (
-                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
-                  <input
-                    type="checkbox"
-                    checked={bulkDraft.adminScheduleOverride}
-                    onChange={(e) =>
-                      setBulkDraft((d) => ({
-                        ...d,
-                        adminScheduleOverride: e.target.checked,
-                      }))
-                    }
-                    className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 dark:border-zinc-700"
-                  />
-                  Keep Admin RunningDate &amp; Status on Excel Sync
-                </label>
-              )}
             </div>
 
             <div className="mt-5 flex items-center justify-end gap-2">
@@ -5576,6 +6031,115 @@ export function ExamsHierarchyView({
                 className="h-8 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
               >
                 {bulkSaving ? 'Updating...' : `Apply to ${selectedExamIds.size} Exam(s)`}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Exam Defaults Modal */}
+      {defaultsModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleSaveDefaults}
+            className="w-full max-w-md rounded-lg border border-zinc-200 bg-white p-5 shadow-xl dark:border-zinc-800 dark:bg-zinc-900"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  Default Exam Settings
+                </h3>
+                <p className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                  Stored at appConfig/examDefaults for new exams and app fallbacks.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDefaultsModalOpen(false)}
+                aria-label="Close defaults modal"
+                className="rounded p-1 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                  Duration (min)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  value={defaultsDraft.durationMinutes}
+                  onChange={(e) =>
+                    setDefaultsDraft((d) => ({
+                      ...d,
+                      durationMinutes: Math.max(1, Number(e.target.value) || 1),
+                    }))
+                  }
+                  className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                  Marks / Q
+                </label>
+                <input
+                  type="number"
+                  step="0.25"
+                  min={0}
+                  required
+                  value={defaultsDraft.marksPerQuestion}
+                  onChange={(e) =>
+                    setDefaultsDraft((d) => ({
+                      ...d,
+                      marksPerQuestion: Math.max(0, Number(e.target.value) || 0),
+                    }))
+                  }
+                  className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                  Negative Mark
+                </label>
+                <input
+                  type="number"
+                  step="0.25"
+                  min={0}
+                  required
+                  value={defaultsDraft.negativeMark}
+                  onChange={(e) =>
+                    setDefaultsDraft((d) => ({
+                      ...d,
+                      negativeMark: Math.max(0, Number(e.target.value) || 0),
+                    }))
+                  }
+                  className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                />
+              </div>
+            </div>
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDefaultsModalOpen(false)}
+                className="h-8 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingDefaults}
+                className="h-8 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
+              >
+                {savingDefaults ? 'Saving...' : 'Save Defaults'}
               </button>
             </div>
           </form>

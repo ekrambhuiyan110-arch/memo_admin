@@ -18,6 +18,7 @@ import {
 import { auth, db } from '../lib/firebase';
 import {
   DEFAULT_CONTENT_SOURCES,
+  DEFAULT_EXAM_DEFAULTS,
   DEFAULT_GLOBAL_CONFIG,
   DEFAULT_HEADING_COLORS,
   DEFAULT_PAYMENT_CONFIG,
@@ -41,6 +42,7 @@ import {
   type ExamControlItem,
   type ExamCourseCatalogItem,
   type ExamCourseSourceFile,
+  type ExamDefaultsConfig,
   type ExamEnrolledUserStat,
   type ExamEnrollment,
   type ExamLeaderboardEntry,
@@ -73,7 +75,14 @@ import {
   parseStoredCourseTheme,
   resolveCourseTheme,
 } from '../utils/courseTheme';
-import { normalizeIsoDate, resolveExamStatusByDate } from '../utils/examDate';
+import {
+  addDaysToDateString,
+  normalizeIsoDate,
+  normalizeRunningDates,
+  resolveExamStatusByDate,
+  resolveExamStatusByDates,
+  resolvePrimaryRunningDate,
+} from '../utils/examDate';
 import {
   formatFirestoreError,
   isAdminEmail,
@@ -2273,6 +2282,104 @@ export async function pruneMissingDriveExamData(
 }
 
 /* ============================================================
+ * Exam Default Settings (appConfig/examDefaults)
+ * ============================================================ */
+export async function fetchExamDefaults(): Promise<ExamDefaultsConfig> {
+  const firestore = requireDb();
+  const path = 'appConfig/examDefaults';
+  try {
+    const snap = await getDoc(doc(firestore, 'appConfig', 'examDefaults'));
+    if (!snap.exists()) {
+      return { ...DEFAULT_EXAM_DEFAULTS };
+    }
+    const data = snap.data();
+    return {
+      durationMinutes:
+        typeof data.durationMinutes === 'number' &&
+        Number.isFinite(data.durationMinutes) &&
+        data.durationMinutes >= 1
+          ? data.durationMinutes
+          : DEFAULT_EXAM_DEFAULTS.durationMinutes,
+      marksPerQuestion:
+        typeof data.marksPerQuestion === 'number' &&
+        Number.isFinite(data.marksPerQuestion) &&
+        data.marksPerQuestion >= 0
+          ? data.marksPerQuestion
+          : DEFAULT_EXAM_DEFAULTS.marksPerQuestion,
+      negativeMark:
+        typeof data.negativeMark === 'number' &&
+        Number.isFinite(data.negativeMark) &&
+        data.negativeMark >= 0
+          ? data.negativeMark
+          : typeof data.negativeMarkPerWrong === 'number' &&
+              Number.isFinite(data.negativeMarkPerWrong) &&
+              data.negativeMarkPerWrong >= 0
+            ? data.negativeMarkPerWrong
+            : DEFAULT_EXAM_DEFAULTS.negativeMark,
+    };
+  } catch (error) {
+    console.warn('Could not fetch exam defaults, using built-in defaults:', error);
+    return { ...DEFAULT_EXAM_DEFAULTS };
+  }
+}
+
+export async function saveExamDefaults(
+  defaults: ExamDefaultsConfig,
+  adminEmail: string,
+  adminUid: string
+): Promise<{ saved: ExamDefaultsConfig; nextVersion: number | null }> {
+  const firestore = requireDb();
+  const path = 'appConfig/examDefaults';
+  const saved: ExamDefaultsConfig = {
+    durationMinutes:
+      Number.isFinite(defaults.durationMinutes) && defaults.durationMinutes >= 1
+        ? Math.round(defaults.durationMinutes)
+        : DEFAULT_EXAM_DEFAULTS.durationMinutes,
+    marksPerQuestion:
+      Number.isFinite(defaults.marksPerQuestion) && defaults.marksPerQuestion >= 0
+        ? defaults.marksPerQuestion
+        : DEFAULT_EXAM_DEFAULTS.marksPerQuestion,
+    negativeMark:
+      Number.isFinite(defaults.negativeMark) && defaults.negativeMark >= 0
+        ? defaults.negativeMark
+        : DEFAULT_EXAM_DEFAULTS.negativeMark,
+  };
+  const payloadFields: Record<string, unknown> = {
+    durationMinutes: saved.durationMinutes,
+    marksPerQuestion: saved.marksPerQuestion,
+    negativeMark: saved.negativeMark,
+    negativeMarkPerWrong: saved.negativeMark,
+    updatedBy: adminEmail,
+  };
+  try {
+    await runResilientWrite(
+      'Save exam defaults',
+      () =>
+        setDoc(
+          doc(firestore, 'appConfig', 'examDefaults'),
+          {
+            ...payloadFields,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ),
+      [
+        {
+          docPath: path,
+          fields: payloadFields,
+          merge: true,
+          serverTimestampFields: ['updatedAt'],
+        },
+      ]
+    );
+    const nextVersion = await bumpCatalogVersion(adminUid);
+    return { saved, nextVersion };
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());
+  }
+}
+
+/* ============================================================
  * Exam Controls & Routine (examControls/{examId})
  * ============================================================ */
 export async function fetchExamControls(): Promise<ExamControlItem[]> {
@@ -2287,9 +2394,19 @@ export async function fetchExamControls(): Promise<ExamControlItem[]> {
         rawStatus === 'Running' || rawStatus === 'Archive' || rawStatus === 'Upcoming'
           ? rawStatus
           : 'Upcoming';
-      const runningDate = normalizeIsoDate(data.runningDate || data.examDate || '');
-      const examDate = normalizeIsoDate(data.examDate || runningDate);
-      const status = resolveExamStatusByDate(storedStatus, runningDate);
+      const fallbackSingleDate = normalizeIsoDate(data.runningDate || data.examDate || '');
+      const runningDates = normalizeRunningDates(data.runningDates, fallbackSingleDate);
+      const runningDate =
+        runningDates.length > 0 ? resolvePrimaryRunningDate(runningDates) : fallbackSingleDate;
+      const examDate = runningDate || normalizeIsoDate(data.examDate || '');
+      const questionCount =
+        typeof data.questionCount === 'number' ? data.questionCount : undefined;
+      const status = resolveExamStatusByDates(
+        storedStatus,
+        runningDates,
+        undefined,
+        questionCount
+      );
       const subject = String(data.subject ?? data.subgroup ?? '').trim() || 'General';
       const primaryCourseId = String(data.courseId ?? '').trim();
       const rawCourseIds = Array.isArray(data.courseIds)
@@ -2325,8 +2442,11 @@ export async function fetchExamControls(): Promise<ExamControlItem[]> {
         storedStatus,
         runningDate,
         examDate,
+        runningDates,
         hasExplicitDate:
-          typeof data.hasExplicitDate === 'boolean' ? data.hasExplicitDate : Boolean(runningDate),
+          typeof data.hasExplicitDate === 'boolean'
+            ? data.hasExplicitDate
+            : runningDates.length > 0 || Boolean(runningDate),
         ...(typeof data.excelRunningDate === 'string' && data.excelRunningDate.trim()
           ? { excelRunningDate: normalizeIsoDate(data.excelRunningDate) }
           : {}),
@@ -2347,7 +2467,7 @@ export async function fetchExamControls(): Promise<ExamControlItem[]> {
           typeof data.sheetName === 'string' && data.sheetName.trim()
             ? data.sheetName.trim()
             : undefined,
-        questionCount: typeof data.questionCount === 'number' ? data.questionCount : undefined,
+        questionCount,
         sourceUrl,
         driveFileId:
           typeof data.driveFileId === 'string' && data.driveFileId.trim()
@@ -2378,7 +2498,13 @@ export async function saveExamControl(
   adminEmail: string,
   adminUid: string,
   options?: { dateExplicitlyCleared?: boolean }
-): Promise<{ examId: string; status: ExamStatus; runningDate: string; nextVersion: number | null }> {
+): Promise<{
+  examId: string;
+  status: ExamStatus;
+  runningDate: string;
+  runningDates: string[];
+  nextVersion: number | null;
+}> {
   const firestore = requireDb();
   const docId = sanitizeDocId(input.examId);
   const sanitizedCourseId = sanitizeDocId(input.courseId);
@@ -2394,22 +2520,39 @@ export async function saveExamControl(
     throw new Error('Exam ID is required.');
   }
   const cleanSubject = input.subject.trim() || 'General';
-  const cleanRunningDate = normalizeIsoDate(input.runningDate || input.examDate);
-  const dateExplicitlyCleared = Boolean(
-    options?.dateExplicitlyCleared || (input.hasExplicitDate === true && !cleanRunningDate)
+  const normalizedDates = normalizeRunningDates(
+    input.runningDates,
+    input.runningDate || input.examDate
   );
-  const hasExplicitDate = Boolean(cleanRunningDate) || dateExplicitlyCleared;
-  const computedStatus = resolveExamStatusByDate(input.status, cleanRunningDate);
+  const primaryDate = resolvePrimaryRunningDate(normalizedDates);
+  const dateExplicitlyCleared = Boolean(
+    options?.dateExplicitlyCleared || (input.hasExplicitDate === true && normalizedDates.length === 0)
+  );
+  const hasExplicitDate = normalizedDates.length > 0 || dateExplicitlyCleared;
+  const computedStatus = resolveExamStatusByDates(
+    input.status,
+    normalizedDates,
+    undefined,
+    typeof input.questionCount === 'number' ? input.questionCount : undefined
+  );
   const adminScheduleOverride =
     input.adminScheduleOverride !== undefined
       ? Boolean(input.adminScheduleOverride)
-      : hasExplicitDate;
+      : true;
   const negativeMarkValue =
     typeof input.negativeMark === 'number' && Number.isFinite(input.negativeMark)
       ? input.negativeMark
       : typeof input.negativeMarkPerWrong === 'number' && Number.isFinite(input.negativeMarkPerWrong)
         ? input.negativeMarkPerWrong
-        : 0;
+        : DEFAULT_EXAM_DEFAULTS.negativeMark;
+  const durationValue =
+    typeof input.durationMinutes === 'number' && Number.isFinite(input.durationMinutes)
+      ? input.durationMinutes
+      : DEFAULT_EXAM_DEFAULTS.durationMinutes;
+  const marksValue =
+    typeof input.marksPerQuestion === 'number' && Number.isFinite(input.marksPerQuestion)
+      ? input.marksPerQuestion
+      : DEFAULT_EXAM_DEFAULTS.marksPerQuestion;
   const isActive = Boolean(input.isPublished);
   const path = `examControls/${docId}`;
   const payloadFields: Record<string, unknown> = {
@@ -2422,31 +2565,20 @@ export async function saveExamControl(
     subgroup: cleanSubject,
     serialNumber: Number.isFinite(input.serialNumber) ? input.serialNumber : 1,
     status: computedStatus,
-    ...(cleanRunningDate || dateExplicitlyCleared
+    ...(normalizedDates.length > 0 || dateExplicitlyCleared
       ? {
-          runningDate: cleanRunningDate,
-          examDate: cleanRunningDate,
+          runningDates: normalizedDates,
+          runningDate: primaryDate,
+          examDate: primaryDate,
         }
       : {}),
     hasExplicitDate,
     adminScheduleOverride,
-    ...(input.excelRunningDate?.trim()
-      ? { excelRunningDate: normalizeIsoDate(input.excelRunningDate) }
-      : {}),
     startTime: input.startTime.trim(),
     endTime: input.endTime.trim(),
-    durationMinutes:
-      typeof input.durationMinutes === 'number' && Number.isFinite(input.durationMinutes)
-        ? input.durationMinutes
-        : 30,
-    duration:
-      typeof input.durationMinutes === 'number' && Number.isFinite(input.durationMinutes)
-        ? input.durationMinutes
-        : 30,
-    marksPerQuestion:
-      typeof input.marksPerQuestion === 'number' && Number.isFinite(input.marksPerQuestion)
-        ? input.marksPerQuestion
-        : 1,
+    durationMinutes: durationValue,
+    duration: durationValue,
+    marksPerQuestion: marksValue,
     negativeMark: negativeMarkValue,
     negativeMarkPerWrong: negativeMarkValue,
     sheetName: input.sheetName?.trim() || null,
@@ -2485,7 +2617,13 @@ export async function saveExamControl(
       ]
     );
     const nextVersion = await bumpCatalogVersion(adminUid);
-    return { examId: docId, status: computedStatus, runningDate: cleanRunningDate, nextVersion };
+    return {
+      examId: docId,
+      status: computedStatus,
+      runningDate: primaryDate,
+      runningDates: normalizedDates,
+      nextVersion,
+    };
   } catch (error) {
     throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());
   }
@@ -2528,6 +2666,11 @@ export async function updateExamStatus(
 
 export interface BulkExamControlUpdates {
   runningDate?: string;
+  runningDateMode?: 'same' | 'step';
+  stepDays?: number;
+  appendRunningDate?: boolean;
+  clearRunningDates?: boolean;
+  autoSerialStart?: number;
   status?: ExamStatus;
   durationMinutes?: number;
   marksPerQuestion?: number;
@@ -2548,44 +2691,89 @@ export async function bulkUpdateExamControls(params: {
   const firestore = requireDb();
   const path = 'examControls';
 
-  const updatedExams: ExamControlItem[] = params.exams.map((ex) => {
-    const cleanRunningDate =
-      params.updates.runningDate !== undefined
-        ? normalizeIsoDate(params.updates.runningDate)
+  const dateUpdateRequested =
+    Boolean(params.updates.clearRunningDates) || params.updates.runningDate !== undefined;
+  const dateMode = params.updates.runningDateMode === 'step' ? 'step' : 'same';
+  const stepDays =
+    typeof params.updates.stepDays === 'number' && Number.isFinite(params.updates.stepDays)
+      ? Math.max(0, Math.floor(params.updates.stepDays))
+      : 1;
+  const appendRunningDate = Boolean(params.updates.appendRunningDate);
+  const autoSerialStart =
+    typeof params.updates.autoSerialStart === 'number' &&
+    Number.isFinite(params.updates.autoSerialStart)
+      ? Math.max(1, Math.floor(params.updates.autoSerialStart))
+      : undefined;
+
+  const updatedExams: ExamControlItem[] = params.exams.map((ex, index) => {
+    const existingDates = normalizeRunningDates(ex.runningDates, ex.runningDate || ex.examDate);
+    let nextDates = existingDates;
+    let nextPrimaryDate =
+      existingDates.length > 0
+        ? resolvePrimaryRunningDate(existingDates)
         : normalizeIsoDate(ex.runningDate || ex.examDate);
 
+    if (params.updates.clearRunningDates) {
+      nextDates = [];
+      nextPrimaryDate = '';
+    } else if (params.updates.runningDate !== undefined) {
+      const baseDate = normalizeIsoDate(params.updates.runningDate);
+      if (baseDate) {
+        const assignedDate =
+          dateMode === 'step' ? addDaysToDateString(baseDate, index * stepDays) : baseDate;
+        nextDates = appendRunningDate
+          ? normalizeRunningDates([...existingDates, assignedDate])
+          : normalizeRunningDates([assignedDate]);
+        nextPrimaryDate = resolvePrimaryRunningDate(nextDates);
+      } else {
+        nextDates = [];
+        nextPrimaryDate = '';
+      }
+    }
+
+    const nextSerialNumber =
+      autoSerialStart !== undefined ? autoSerialStart + index : ex.serialNumber;
+
     let nextStatus: ExamStatus = ex.status;
-    if (params.updates.status !== undefined) {
+    if (params.updates.clearRunningDates) {
+      nextStatus =
+        params.updates.status === 'Archive' ? 'Archive' : (params.updates.status ?? 'Upcoming');
+    } else if (params.updates.status !== undefined) {
       if (params.updates.status === 'Archive') {
         nextStatus = 'Archive';
-      } else if (params.updates.runningDate !== undefined) {
-        nextStatus = resolveExamStatusByDate(params.updates.status, cleanRunningDate);
+      } else if (dateUpdateRequested) {
+        nextStatus = resolveExamStatusByDates(
+          params.updates.status,
+          nextDates,
+          undefined,
+          ex.questionCount
+        );
       } else {
         nextStatus = params.updates.status;
       }
-    } else if (params.updates.runningDate !== undefined) {
+    } else if (dateUpdateRequested) {
       nextStatus =
         ex.status === 'Archive'
           ? 'Archive'
-          : resolveExamStatusByDate(ex.status, cleanRunningDate);
+          : resolveExamStatusByDates('Upcoming', nextDates, undefined, ex.questionCount);
     }
 
     const durationMinutes =
       params.updates.durationMinutes !== undefined &&
       Number.isFinite(params.updates.durationMinutes)
         ? Math.max(1, params.updates.durationMinutes)
-        : (ex.durationMinutes ?? 30);
+        : (ex.durationMinutes ?? DEFAULT_EXAM_DEFAULTS.durationMinutes);
 
     const marksPerQuestion =
       params.updates.marksPerQuestion !== undefined &&
       Number.isFinite(params.updates.marksPerQuestion)
         ? Math.max(0, params.updates.marksPerQuestion)
-        : (ex.marksPerQuestion ?? 1);
+        : (ex.marksPerQuestion ?? DEFAULT_EXAM_DEFAULTS.marksPerQuestion);
 
     const negativeMark =
       params.updates.negativeMark !== undefined && Number.isFinite(params.updates.negativeMark)
         ? Math.max(0, params.updates.negativeMark)
-        : (ex.negativeMark ?? 0);
+        : (ex.negativeMark ?? DEFAULT_EXAM_DEFAULTS.negativeMark);
 
     const isPublished =
       params.updates.isPublished !== undefined ? params.updates.isPublished : ex.isPublished;
@@ -2593,19 +2781,26 @@ export async function bulkUpdateExamControls(params: {
     const adminScheduleOverride =
       params.updates.adminScheduleOverride !== undefined
         ? params.updates.adminScheduleOverride
-        : params.updates.runningDate !== undefined || params.updates.status !== undefined
+        : dateUpdateRequested || params.updates.status !== undefined
           ? true
           : Boolean(ex.adminScheduleOverride);
 
     return {
       ...ex,
-      runningDate: cleanRunningDate,
-      examDate: cleanRunningDate,
+      serialNumber: nextSerialNumber,
+      runningDates: nextDates,
+      runningDate: nextPrimaryDate,
+      examDate: nextPrimaryDate,
+      hasExplicitDate: dateUpdateRequested
+        ? true
+        : Boolean(ex.hasExplicitDate || nextDates.length > 0),
       status: nextStatus,
       durationMinutes,
       marksPerQuestion,
       negativeMark,
+      negativeMarkPerWrong: negativeMark,
       isPublished,
+      isActive: isPublished,
       adminScheduleOverride,
       updatedBy: params.adminEmail,
     };
@@ -2613,22 +2808,27 @@ export async function bulkUpdateExamControls(params: {
 
   const writes = updatedExams.map((ex) => {
     const docId = sanitizeDocId(ex.examId);
-    const negVal = ex.negativeMark ?? 0;
+    const negVal = ex.negativeMark ?? DEFAULT_EXAM_DEFAULTS.negativeMark;
+    const durVal = ex.durationMinutes ?? DEFAULT_EXAM_DEFAULTS.durationMinutes;
+    const marksVal = ex.marksPerQuestion ?? DEFAULT_EXAM_DEFAULTS.marksPerQuestion;
     const isActive = Boolean(ex.isPublished);
-    const hasExplicitDate =
-      params.updates.runningDate !== undefined
-        ? true
-        : Boolean(ex.hasExplicitDate || ex.runningDate);
+    const normalizedDates = normalizeRunningDates(ex.runningDates, ex.runningDate || ex.examDate);
     const fields: Record<string, unknown> = {
       id: docId,
       examId: docId,
-      runningDate: ex.runningDate,
-      examDate: ex.examDate,
-      hasExplicitDate,
+      serialNumber: ex.serialNumber,
+      ...(dateUpdateRequested || normalizedDates.length > 0
+        ? {
+            runningDates: normalizedDates,
+            runningDate: ex.runningDate,
+            examDate: ex.examDate,
+          }
+        : {}),
+      hasExplicitDate: Boolean(ex.hasExplicitDate || normalizedDates.length > 0),
       status: ex.status,
-      durationMinutes: ex.durationMinutes ?? 30,
-      duration: ex.durationMinutes ?? 30,
-      marksPerQuestion: ex.marksPerQuestion ?? 1,
+      durationMinutes: durVal,
+      duration: durVal,
+      marksPerQuestion: marksVal,
       negativeMark: negVal,
       negativeMarkPerWrong: negVal,
       isPublished: isActive,
@@ -2684,14 +2884,23 @@ export async function syncDailyExamStatuses(
 
   const updates = stale.map((ex) => {
     const docId = sanitizeDocId(ex.examId);
-    const cleanRunningDate = normalizeIsoDate(ex.runningDate || ex.examDate);
+    const normalizedDates = normalizeRunningDates(ex.runningDates, ex.runningDate || ex.examDate);
+    const primaryDate =
+      normalizedDates.length > 0
+        ? resolvePrimaryRunningDate(normalizedDates)
+        : normalizeIsoDate(ex.runningDate || ex.examDate);
     return {
       docId,
       fields: {
         id: docId,
         status: ex.status,
-        runningDate: cleanRunningDate,
-        examDate: cleanRunningDate,
+        ...(normalizedDates.length > 0
+          ? {
+              runningDates: normalizedDates,
+              runningDate: primaryDate,
+              examDate: primaryDate,
+            }
+          : {}),
         updatedBy: adminEmail,
       },
     };
@@ -2995,19 +3204,32 @@ export async function importParsedExamWorkbook(
       );
       if (!eid) return;
       const cleanSubject = exam.subject.trim() || 'General';
-      const cleanRunningDate = normalizeIsoDate(exam.runningDate || exam.examDate);
-      const computedStatus = resolveExamStatusByDate(exam.status, cleanRunningDate);
+      const normalizedDates = normalizeRunningDates(
+        exam.runningDates,
+        exam.runningDate || exam.examDate
+      );
+      const primaryDate = resolvePrimaryRunningDate(normalizedDates);
+      const computedStatus = resolveExamStatusByDates(
+        exam.status,
+        normalizedDates,
+        undefined,
+        typeof exam.questionCount === 'number' ? exam.questionCount : undefined
+      );
+      const hasDuration =
+        typeof exam.durationMinutes === 'number' && Number.isFinite(exam.durationMinutes);
+      const hasMarks =
+        typeof exam.marksPerQuestion === 'number' && Number.isFinite(exam.marksPerQuestion);
       const negativeMarkValue =
         typeof exam.negativeMark === 'number' && Number.isFinite(exam.negativeMark)
           ? exam.negativeMark
           : typeof exam.negativeMarkPerWrong === 'number' && Number.isFinite(exam.negativeMarkPerWrong)
             ? exam.negativeMarkPerWrong
-            : 0;
+            : undefined;
       const isActive = Boolean(exam.isPublished);
       const hasExplicitDate =
         exam.hasExplicitDate !== undefined
           ? Boolean(exam.hasExplicitDate)
-          : Boolean(cleanRunningDate);
+          : normalizedDates.length > 0;
       writes.push({
         col: 'examControls',
         docId: eid,
@@ -3021,29 +3243,26 @@ export async function importParsedExamWorkbook(
           subgroup: cleanSubject,
           serialNumber: Number.isFinite(exam.serialNumber) ? exam.serialNumber : 1,
           status: computedStatus,
-          runningDate: cleanRunningDate,
-          examDate: cleanRunningDate,
+          runningDates: normalizedDates,
+          runningDate: primaryDate,
+          examDate: primaryDate,
           hasExplicitDate,
           adminScheduleOverride: Boolean(exam.adminScheduleOverride),
-          ...(exam.excelRunningDate?.trim()
-            ? { excelRunningDate: normalizeIsoDate(exam.excelRunningDate) }
-            : {}),
           startTime: exam.startTime.trim(),
           endTime: exam.endTime.trim(),
-          durationMinutes:
-            typeof exam.durationMinutes === 'number' && Number.isFinite(exam.durationMinutes)
-              ? exam.durationMinutes
-              : 30,
-          duration:
-            typeof exam.durationMinutes === 'number' && Number.isFinite(exam.durationMinutes)
-              ? exam.durationMinutes
-              : 30,
-          marksPerQuestion:
-            typeof exam.marksPerQuestion === 'number' && Number.isFinite(exam.marksPerQuestion)
-              ? exam.marksPerQuestion
-              : 1,
-          negativeMark: negativeMarkValue,
-          negativeMarkPerWrong: negativeMarkValue,
+          ...(hasDuration
+            ? {
+                durationMinutes: exam.durationMinutes,
+                duration: exam.durationMinutes,
+              }
+            : {}),
+          ...(hasMarks ? { marksPerQuestion: exam.marksPerQuestion } : {}),
+          ...(negativeMarkValue !== undefined
+            ? {
+                negativeMark: negativeMarkValue,
+                negativeMarkPerWrong: negativeMarkValue,
+              }
+            : {}),
           sheetName: exam.sheetName?.trim() || null,
           questionCount:
             typeof exam.questionCount === 'number' && Number.isFinite(exam.questionCount)

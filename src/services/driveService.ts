@@ -1362,30 +1362,14 @@ export function parseExamWorkbookBuffer(
 
         const subject =
           pickGroupStr('subject', 'subgroup', 'topic', 'section', 'category') || 'General';
-        const runningDate = normalizeIsoDate(
-          pickGroupRaw('runningdate', 'examdate', 'date')
-        );
-        const explicitStatus = normalizeExamStatus(pickGroupStr('status', 'state'));
-        const durationMinutes = pickGroupNum(30, 'duration', 'durationminutes', 'time', 'minutes');
-        const marksPerQuestion = pickGroupNum(1, 'marksperquestion', 'marks', 'mark', 'positive');
-        const negativeMark = pickGroupNum(
-          0,
-          'negmarks',
-          'negmark',
-          'negativemark',
-          'negativemarks',
-          'negative',
-          'neg',
-          'penalty'
-        );
+        // RunningDate, Duration, Marks, and NegMarks in Excel are ignored — controlled exclusively from Admin Panel.
+        const runningDate = '';
         const instruction = pickGroupStr('instruction', 'instructions', 'inst');
         const syllabus = pickGroupStr('syllabus', 'topics', 'description');
 
         const parsedValidation = parseAndValidateExamQuestionsFromRows(group.rows);
         const parsedQs = parsedValidation.questions;
-        const rawStatus = resolveExamStatusByDate(explicitStatus, runningDate);
-        const status: ExamStatus =
-          rawStatus === 'Running' && parsedQs.length === 0 ? 'Upcoming' : rawStatus;
+        const status: ExamStatus = 'Upcoming';
         questionsByExamId[examId] = parsedQs;
         questionCountsByExamId[examId] = parsedQs.length;
         recordValidationWarnings(examId, title, sheetTabName || targetExamSheet, parsedValidation);
@@ -1400,11 +1384,12 @@ export function parseExamWorkbookBuffer(
           status,
           runningDate,
           examDate: runningDate,
+          runningDates: [],
           startTime: pickGroupStr('starttime', 'start') || '10:00',
           endTime: pickGroupStr('endtime', 'end') || '11:00',
-          durationMinutes,
-          marksPerQuestion,
-          negativeMark,
+          durationMinutes: undefined,
+          marksPerQuestion: undefined,
+          negativeMark: undefined,
           sheetName: sheetTabName || undefined,
           questionCount: parsedQs.length,
           sourceUrl: fallbackSourceUrl || undefined,
@@ -1565,24 +1550,9 @@ export function parseExamWorkbookBuffer(
 
         const subject =
           pickStr(n, 'subject', 'subgroup', 'topic', 'section', 'category') || 'General';
-        const runningDate = normalizeIsoDate(
-          pickRaw(n, 'runningdate', 'examdate', 'date')
-        );
-        const explicitStatus = normalizeExamStatus(pickStr(n, 'status', 'state'));
-        const status = resolveExamStatusByDate(explicitStatus, runningDate);
-        const durationMinutes = pickNum(n, 30, 'duration', 'durationminutes', 'time', 'minutes');
-        const marksPerQuestion = pickNum(n, 1, 'marksperquestion', 'marks', 'mark', 'positive');
-        const negativeMark = pickNum(
-          n,
-          0,
-          'negmarks',
-          'negmark',
-          'negativemark',
-          'negativemarks',
-          'negative',
-          'neg',
-          'penalty'
-        );
+        // RunningDate, Duration, Marks, and NegMarks in Excel are ignored — controlled exclusively from Admin Panel.
+        const runningDate = '';
+        const status: ExamStatus = 'Upcoming';
         const instruction = pickStr(n, 'instruction', 'instructions', 'inst');
 
         exams.push({
@@ -1595,11 +1565,12 @@ export function parseExamWorkbookBuffer(
           status,
           runningDate,
           examDate: runningDate,
+          runningDates: [],
           startTime: pickStr(n, 'starttime', 'start') || '10:00',
           endTime: pickStr(n, 'endtime', 'end') || '11:00',
-          durationMinutes,
-          marksPerQuestion,
-          negativeMark,
+          durationMinutes: undefined,
+          marksPerQuestion: undefined,
+          negativeMark: undefined,
           sheetName: sheetTabName || undefined,
           sourceUrl: fallbackSourceUrl || undefined,
           driveFileId: resolvedDriveId || undefined,
@@ -1694,19 +1665,7 @@ export function parseExamWorkbookBuffer(
     });
   }
 
-  // Detect potential US-locale Google Sheets date inversion (e.g. 01/01/2027..12/01/2027 -> Jan 1, Feb 1, Mar 1...)
-  const dateFlip = detectInvertedMonthlyDates(exams.map((ex) => ex.runningDate));
-  if (dateFlip.suspicious) {
-    warningsByKey.set(`date_inversion::${fileName || resolvedDriveId || 'workbook'}`, {
-      kind: 'date_inversion',
-      examId: 'date_inversion',
-      examTitle: fileName || 'Workbook RunningDate',
-      ...(fileName ? { fileName } : {}),
-      count: dateFlip.sampleDates.length,
-      sampleQuestionIds: dateFlip.sampleDates,
-      message: `${fileName || 'Sheet'}: Possible US-locale date flip (${dateFlip.sampleDates.join(', ')}). In Google Sheets set File → Settings → Locale → United Kingdom, format RunningDate as Plain text, or use YYYY-MM-DD.`,
-    });
-  }
+  // RunningDate is now ignored in Excel workbooks, so no date-inversion warning is emitted on import.
 
   // Attach parsed questionCount back onto each ExamControlItem and keep 0-question Running exams as Upcoming
   exams.forEach((ex) => {

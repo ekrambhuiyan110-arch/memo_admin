@@ -176,3 +176,78 @@ export function resolveExamStatusByDate(
 
   return 'Upcoming';
 }
+
+/**
+ * Normalizes, deduplicates, and sorts valid YYYY-MM-DD running dates.
+ */
+export function normalizeRunningDates(
+  dates: unknown,
+  fallbackSingle?: string
+): string[] {
+  const result = new Set<string>();
+  if (Array.isArray(dates)) {
+    dates.forEach((raw) => {
+      const clean = normalizeIsoDate(raw);
+      if (isIsoDateString(clean)) result.add(clean);
+    });
+  } else if (typeof dates === 'string' && dates.trim()) {
+    dates
+      .split(/[,;\n]+/)
+      .map((part) => normalizeIsoDate(part))
+      .filter(isIsoDateString)
+      .forEach((d) => result.add(d));
+  }
+  if (fallbackSingle) {
+    const cleanFallback = normalizeIsoDate(fallbackSingle);
+    if (isIsoDateString(cleanFallback)) result.add(cleanFallback);
+  }
+  return Array.from(result).sort();
+}
+
+/**
+ * Picks the single effective/active RunningDate from a list of run dates:
+ * 1. If today is scheduled -> today (Running)
+ * 2. Else if any future date exists -> nearest upcoming date (Upcoming)
+ * 3. Else if past dates exist -> latest past date (Archive)
+ * 4. Otherwise -> '' (Upcoming / unscheduled)
+ */
+export function resolvePrimaryRunningDate(
+  runningDates: string[],
+  today: string = getTodayDateString()
+): string {
+  const sorted = normalizeRunningDates(runningDates);
+  if (sorted.length === 0) return '';
+  if (sorted.includes(today)) return today;
+  const future = sorted.find((d) => d > today);
+  if (future) return future;
+  return sorted[sorted.length - 1];
+}
+
+/**
+ * Resolves ExamStatus across one or multiple running dates (supports re-runs).
+ */
+export function resolveExamStatusByDates(
+  explicitStatus: ExamStatus | string | undefined,
+  runningDates: string[],
+  today: string = getTodayDateString(),
+  questionCount?: number
+): ExamStatus {
+  const normalizedExplicit = String(explicitStatus ?? '').trim().toLowerCase();
+  if (
+    normalizedExplicit === 'archive' ||
+    normalizedExplicit === 'archived' ||
+    normalizedExplicit === 'past' ||
+    normalizedExplicit === 'completed' ||
+    normalizedExplicit === 'ended' ||
+    normalizedExplicit === 'closed' ||
+    normalizedExplicit === 'finished'
+  ) {
+    return 'Archive';
+  }
+  const primary = resolvePrimaryRunningDate(runningDates, today);
+  const status = resolveExamStatusByDate(explicitStatus, primary, today);
+  if (status === 'Running' && typeof questionCount === 'number' && questionCount <= 0) {
+    return 'Upcoming';
+  }
+  return status;
+}

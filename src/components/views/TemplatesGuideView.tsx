@@ -564,7 +564,7 @@ export function TemplatesGuideView({
               <li>
                 • <span className="font-semibold">Sheet 1 (Exams):</span>{' '}
                 <code className="font-mono text-[11px]">
-                  ExamID | CourseID | Course | Serial | ExamTitle | Subject | RunningDate | Duration | MarksPerQuestion | NegativeMark | SheetName | Syllabus | instruction
+                  ExamID | CourseID | Course | Serial | ExamTitle | Subject | SheetName | Syllabus | instruction
                 </code>
                 {' '}— <span className="font-medium">Course</span> ও <span className="font-medium">Serial</span> ঐচ্ছিক; নতুন <code className="font-mono">CourseID</code>-তে <code className="font-mono">Course</code> না দিলে <code className="font-mono">CourseID</code>-টিই কোর্সের নাম হিসেবে ব্যবহৃত হবে। ওভারল্যাপ এড়াতে প্রতিটি পরীক্ষার <code className="font-mono">ExamID</code> ইউনিক রাখুন।
               </li>
@@ -578,9 +578,13 @@ export function TemplatesGuideView({
               <li>
                 • <span className="font-semibold">Single-Sheet CSV / Excel:</span>{' '}
                 <code className="font-mono text-[11px]">
-                  ExamID | Id | CourseID | Course | Serial | ExamTitle | Subject | RunningDate | Duration | Syllabus | Question | Opt1 | Opt2 | Opt3 | Opt4 | Opt5 | Answer | Explanation | Stem | Marks | NegMarks
+                  ExamID | Id | CourseID | Course | Serial | ExamTitle | Subject | Syllabus | Question | Opt1 | Opt2 | Opt3 | Opt4 | Opt5 | Answer | Explanation | Stem
                 </code>
-                {' '}— প্রতিটি প্রশ্নের সারিতে <span className="font-semibold">ExamID বাধ্যতামূলক</span> এবং এটিই প্রতিটি এক্সাম নির্ধারণ করে (<code className="font-mono">bcs_01</code> ও <code className="font-mono">exam_bcs_01</code> উভয়ই <code className="font-mono">exam_bcs_01</code> হিসেবে নরমালাইজ হয়)। <code className="font-mono">Serial</code> শুধু দেখানোর ক্রম/সর্টিংয়ের জন্য। <code className="font-mono">Id</code> ও <code className="font-mono">Opt5</code> ঐচ্ছিক। <code className="font-mono">instruction</code> বর্তমানে শুধু মাল্টি-শিট Sheet 1-এ সাপোর্টেড।
+                {' '}— প্রতিটি প্রশ্নের সারিতে <span className="font-semibold">ExamID বাধ্যতামূলক</span> এবং এটিই প্রতিটি এক্সাম নির্ধারণ করে (<code className="font-mono">bcs_01</code> ও <code className="font-mono">exam_bcs_01</code> উভয়ই <code className="font-mono">exam_bcs_01</code> হিসেবে নরমালাইজ হয়)। <code className="font-mono">Serial</code> শুধু দেখানোর ক্রম/সর্টিংয়ের জন্য (Admin Panel থেকেও পরিবর্তনযোগ্য)। <code className="font-mono">Id</code> ও <code className="font-mono">Opt5</code> ঐচ্ছিক। <code className="font-mono">instruction</code> বর্তমানে শুধু মাল্টি-শিট Sheet 1-এ সাপোর্টেড।
+              </li>
+              <li>
+                • <span className="font-semibold">Admin-Only Schedule &amp; Scoring:</span>{' '}
+                <code className="font-mono">RunningDate</code>, <code className="font-mono">Duration</code>, <code className="font-mono">Marks</code> / <code className="font-mono">MarksPerQuestion</code> ও <code className="font-mono">NegMarks</code> / <code className="font-mono">NegativeMark</code> এখন আর Excel/CSV থেকে পড়া হয় না (পুরনো ফাইলে থাকলে স্বয়ংক্রিয়ভাবে উপেক্ষিত হয়)। সবগুলো Admin Panel থেকে একক, বাল্ক, স্টেপ শিডিউল ও ডিফল্ট সেটিংস দিয়ে নিয়ন্ত্রিত হয় এবং রি-রানের জন্য একাধিক <code className="font-mono">runningDates</code> সেট করা যায়।
               </li>
               <li>
                 • <span className="font-semibold">CourseID Matching:</span>{' '}
@@ -621,7 +625,7 @@ export function TemplatesGuideView({
                   <tr className={EXCEL_THEAD_ROW}>
                     <th className={EXCEL_TH_INDEX}>#</th>
                     <th className={EXCEL_TH}>Status</th>
-                    <th className={EXCEL_TH}>RunningDate Rule (YYYY-MM-DD)</th>
+                    <th className={EXCEL_TH}>Admin RunningDates Rule (multi-date re-run supported)</th>
                   </tr>
                 </thead>
                 <tbody className={EXCEL_TBODY}>
@@ -633,7 +637,7 @@ export function TemplatesGuideView({
                       Upcoming
                     </td>
                     <td className={`${EXCEL_TD} text-zinc-700 dark:text-zinc-300`}>
-                      Today &lt; RunningDate
+                      কোনো তারিখ সেট করা নেই অথবা নিকটতম তারিখ আজকের পরে (Today &lt; next date)
                     </td>
                   </tr>
                   <tr className={EXCEL_TR}>
@@ -644,7 +648,7 @@ export function TemplatesGuideView({
                       Running
                     </td>
                     <td className={`${EXCEL_TD} text-zinc-700 dark:text-zinc-300`}>
-                      Today === RunningDate (with at least 1 question; 0 questions stays Upcoming)
+                      Today ∈ runningDates (কমপক্ষে ১টি প্রশ্ন থাকলে; ০ প্রশ্ন হলে Upcoming থাকে)
                     </td>
                   </tr>
                   <tr className={EXCEL_TR}>
@@ -655,7 +659,7 @@ export function TemplatesGuideView({
                       Archive
                     </td>
                     <td className={`${EXCEL_TD} text-zinc-700 dark:text-zinc-300`}>
-                      Today &gt; RunningDate or manual Archive
+                      সব runningDates অতীত হয়ে গেলে (Today &gt; latest date) অথবা ম্যানুয়াল Archive
                     </td>
                   </tr>
                 </tbody>
@@ -663,12 +667,12 @@ export function TemplatesGuideView({
             </div>
           </div>
 
-          <div className="rounded-xl border border-amber-200 bg-amber-50/80 p-3.5 text-xs leading-relaxed text-amber-950 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-100">
+          <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/70 p-3.5 text-xs leading-relaxed text-indigo-950 dark:border-indigo-900/50 dark:bg-indigo-950/30 dark:text-indigo-100">
             <p className="font-semibold">
-              Google Sheets-এ তারিখ উল্টে যাওয়া ঠেকান (dd/MM/yyyy বনাম MM/dd/yyyy):
+              পুরনো Excel ফাইলে তারিখ / Duration / Marks থাকলেও সমস্যা নেই:
             </p>
-            <p className="mt-1 text-amber-900/90 dark:text-amber-200/90">
-              US লোকেলের কারণে <code>01/01/2027</code>–<code>12/01/2027</code> তারিখগুলো <code>1 Feb</code>, <code>1 Mar</code> হয়ে যেতে পারে। Sheets-এ <strong>File → Settings → Locale → United Kingdom</strong> দিন অথবা <code>RunningDate</code> কলাম সিলেক্ট করে <strong>Format → Number → Plain text</strong> করে <code>dd/MM/yyyy</code> লিখুন—সবচেয়ে নিরাপদ হলো সরাসরি <strong>YYYY-MM-DD</strong> ফরম্যাট ব্যবহার করা।
+            <p className="mt-1 text-indigo-900/90 dark:text-indigo-200/90">
+              Excel বা Google Sheets-এর <code>RunningDate</code>, <code>Duration</code>, <code>Marks</code>, <code>NegMarks</code> কলামগুলো সিঙ্কের সময় উপেক্ষা করা হয়। নতুন এক্সামগুলোতে Admin Panel-এর <strong>Default Exam Settings</strong> থেকে ডিফল্ট সময় ও নম্বর বসে এবং পরবর্তীতে একক বা বাল্ক এডিট (Step schedule: +1/+2/+3/+4 দিন) দিয়ে তারিখ ও রি-রান নিয়ন্ত্রণ করা যায়।
             </p>
           </div>
 
