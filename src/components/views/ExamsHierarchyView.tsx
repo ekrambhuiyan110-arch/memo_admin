@@ -481,7 +481,9 @@ export function ExamsHierarchyView({
     applyStatus: false,
     status: 'Running' as ExamStatus,
     applyDuration: false,
+    durationMode: 'fixed' as 'fixed' | 'perQuestion',
     durationMinutes: DEFAULT_EXAM_DEFAULTS.durationMinutes,
+    minutesPerQuestion: 0.5,
     applyMarksPerQuestion: false,
     marksPerQuestion: DEFAULT_EXAM_DEFAULTS.marksPerQuestion,
     applyNegativeMark: false,
@@ -1784,7 +1786,9 @@ export function ExamsHierarchyView({
       applyStatus: false,
       status: 'Running',
       applyDuration: false,
+      durationMode: 'fixed',
       durationMinutes: examDefaults.durationMinutes,
+      minutesPerQuestion: 0.5,
       applyMarksPerQuestion: false,
       marksPerQuestion: examDefaults.marksPerQuestion,
       applyNegativeMark: false,
@@ -1818,10 +1822,21 @@ export function ExamsHierarchyView({
       updates.status = bulkDraft.status;
     }
     if (bulkDraft.applyDuration) {
-      updates.durationMinutes = Math.max(
-        1,
-        Number(bulkDraft.durationMinutes) || examDefaults.durationMinutes
-      );
+      if (bulkDraft.durationMode === 'perQuestion') {
+        const rawMpq = Number(bulkDraft.minutesPerQuestion);
+        if (!Number.isFinite(rawMpq) || rawMpq < 0.2 || rawMpq > 5) {
+          showToast('Min / question must be between 0.2 and 5', 'error');
+          return;
+        }
+        updates.durationMode = 'perQuestion';
+        updates.minutesPerQuestion = rawMpq;
+      } else {
+        updates.durationMode = 'fixed';
+        updates.durationMinutes = Math.max(
+          1,
+          Number(bulkDraft.durationMinutes) || examDefaults.durationMinutes
+        );
+      }
     }
     if (bulkDraft.applyMarksPerQuestion) {
       updates.marksPerQuestion = Math.max(
@@ -5927,34 +5942,155 @@ export function ExamsHierarchyView({
                 </label>
               </div>
 
-              {/* Duration & Marks */}
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                <div className="rounded-md border border-zinc-200 p-2.5 dark:border-zinc-800">
-                  <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
-                    <input
-                      type="checkbox"
-                      checked={bulkDraft.applyDuration}
-                      onChange={(e) =>
-                        setBulkDraft((d) => ({ ...d, applyDuration: e.target.checked }))
-                      }
-                      className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 dark:border-zinc-700"
-                    />
-                    Duration (min)
-                  </label>
+              {/* Duration */}
+              <div className="space-y-2 rounded-md border border-zinc-200 p-2.5 dark:border-zinc-800">
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-zinc-800 dark:text-zinc-200">
                   <input
-                    type="number"
-                    min={1}
-                    disabled={!bulkDraft.applyDuration}
-                    value={bulkDraft.durationMinutes}
+                    type="checkbox"
+                    checked={bulkDraft.applyDuration}
                     onChange={(e) =>
-                      setBulkDraft((d) => ({ ...d, durationMinutes: Number(e.target.value) }))
+                      setBulkDraft((d) => ({ ...d, applyDuration: e.target.checked }))
                     }
-                    className="mt-1.5 h-7 w-full rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 tabular-nums disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                    className="h-3.5 w-3.5 rounded border-zinc-300 text-indigo-600 dark:border-zinc-700"
                   />
-                  <span className="mt-1 block text-[10px] text-zinc-400">
-                    Default: {examDefaults.durationMinutes}m
-                  </span>
-                </div>
+                  Update Duration
+                </label>
+
+                {bulkDraft.applyDuration && (
+                  <div className="space-y-2 border-t border-zinc-100 pt-2 dark:border-zinc-800">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          { id: 'fixed' as const, label: 'Fixed (min)' },
+                          { id: 'perQuestion' as const, label: 'Min / Question' },
+                        ] as const
+                      ).map((modeOpt) => {
+                        const active = bulkDraft.durationMode === modeOpt.id;
+                        return (
+                          <button
+                            key={modeOpt.id}
+                            type="button"
+                            onClick={() =>
+                              setBulkDraft((d) => ({
+                                ...d,
+                                durationMode: modeOpt.id,
+                                ...(modeOpt.id === 'perQuestion' &&
+                                !Number.isFinite(d.minutesPerQuestion)
+                                  ? { minutesPerQuestion: 0.5 }
+                                  : {}),
+                              }))
+                            }
+                            className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+                              active
+                                ? 'border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-200'
+                                : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300'
+                            }`}
+                          >
+                            {modeOpt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {bulkDraft.durationMode === 'fixed' ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="text-[11px] text-zinc-600 dark:text-zinc-400">
+                          Minutes:
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={bulkDraft.durationMinutes}
+                          onChange={(e) =>
+                            setBulkDraft((d) => ({
+                              ...d,
+                              durationMinutes: Number(e.target.value),
+                            }))
+                          }
+                          className="h-7 w-24 rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 tabular-nums dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                        />
+                        <span className="text-[10px] text-zinc-400">
+                          Default: {examDefaults.durationMinutes}m
+                        </span>
+                      </div>
+                    ) : (
+                      (() => {
+                        const rawMpq = Number(bulkDraft.minutesPerQuestion);
+                        const isValidMpq = Number.isFinite(rawMpq) && rawMpq >= 0.2 && rawMpq <= 5;
+                        const previewTargets = examControls
+                          .filter((ex) => selectedExamIds.has(ex.examId))
+                          .sort(
+                            (a, b) =>
+                              a.courseId.localeCompare(b.courseId) ||
+                              a.serialNumber - b.serialNumber ||
+                              a.examId.localeCompare(b.examId)
+                          );
+                        const withQuestions = previewTargets.filter(
+                          (ex) => typeof ex.questionCount === 'number' && ex.questionCount > 0
+                        );
+                        const withoutQuestionsCount = previewTargets.length - withQuestions.length;
+                        return (
+                          <div className="space-y-1.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <label className="text-[11px] text-zinc-600 dark:text-zinc-400">
+                                Min / Q:
+                              </label>
+                              <input
+                                type="number"
+                                step="0.1"
+                                min={0.2}
+                                max={5}
+                                value={bulkDraft.minutesPerQuestion}
+                                onChange={(e) =>
+                                  setBulkDraft((d) => ({
+                                    ...d,
+                                    minutesPerQuestion: Number(e.target.value),
+                                  }))
+                                }
+                                className="h-7 w-24 rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 tabular-nums dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                              />
+                              <span className="text-[10px] text-zinc-400">
+                                0.2 – 5 (default: 0.5)
+                              </span>
+                            </div>
+                            {!isValidMpq ? (
+                              <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                                Enter a value between 0.2 and 5 minutes per question.
+                              </p>
+                            ) : (
+                              <div className="rounded bg-zinc-50 px-2 py-1 text-[10px] text-zinc-600 dark:bg-zinc-950/60 dark:text-zinc-400">
+                                {withQuestions.length > 0 ? (
+                                  <>
+                                    Preview:{' '}
+                                    {withQuestions
+                                      .slice(0, 4)
+                                      .map((ex) => {
+                                        const q = ex.questionCount ?? 0;
+                                        return `${q}Q → ${Math.max(1, Math.round(q * rawMpq))}m`;
+                                      })
+                                      .join(', ')}
+                                    {withQuestions.length > 4
+                                      ? ` (+${withQuestions.length - 4} more)`
+                                      : ''}
+                                    {withoutQuestionsCount > 0
+                                      ? ` · ${withoutQuestionsCount} with 0Q keep current duration`
+                                      : ''}
+                                  </>
+                                ) : (
+                                  'Selected exams have 0 questions — current durations will be kept.'
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Marks & Negative Mark */}
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
 
                 <div className="rounded-md border border-zinc-200 p-2.5 dark:border-zinc-800">
                   <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-zinc-700 dark:text-zinc-300">

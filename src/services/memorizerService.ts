@@ -2693,6 +2693,8 @@ export interface BulkExamControlUpdates {
   autoSerialStart?: number;
   status?: ExamStatus;
   durationMinutes?: number;
+  durationMode?: 'fixed' | 'perQuestion';
+  minutesPerQuestion?: number;
   marksPerQuestion?: number;
   negativeMark?: number;
   isPublished?: boolean;
@@ -2781,11 +2783,22 @@ export async function bulkUpdateExamControls(params: {
       nextStatus = resolveExamStatusByDates('Upcoming', nextDates, undefined, ex.questionCount);
     }
 
-    const durationMinutes =
+    let durationMinutes = ex.durationMinutes ?? DEFAULT_EXAM_DEFAULTS.durationMinutes;
+    if (params.updates.durationMode === 'perQuestion') {
+      const rawMpq = params.updates.minutesPerQuestion;
+      const mpq =
+        typeof rawMpq === 'number' && Number.isFinite(rawMpq)
+          ? Math.min(5, Math.max(0.2, rawMpq))
+          : 0.5;
+      if (typeof ex.questionCount === 'number' && ex.questionCount > 0) {
+        durationMinutes = Math.max(1, Math.round(ex.questionCount * mpq));
+      }
+    } else if (
       params.updates.durationMinutes !== undefined &&
       Number.isFinite(params.updates.durationMinutes)
-        ? Math.max(1, params.updates.durationMinutes)
-        : (ex.durationMinutes ?? DEFAULT_EXAM_DEFAULTS.durationMinutes);
+    ) {
+      durationMinutes = Math.max(1, params.updates.durationMinutes);
+    }
 
     const marksPerQuestion =
       params.updates.marksPerQuestion !== undefined &&
