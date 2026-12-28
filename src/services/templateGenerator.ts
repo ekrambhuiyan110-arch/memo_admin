@@ -209,6 +209,8 @@ export const EXAM_COURSES_HEADERS = [
 export const EXAM_ROUTINE_HEADERS = [
   'ExamID',
   'CourseID',
+  'Course',
+  'Serial',
   'ExamTitle',
   'Subject',
   'RunningDate',
@@ -235,6 +237,8 @@ export const EXAM_QUESTIONS_HEADERS = [
 ];
 
 export const EXAM_CSV_HEADERS = [
+  'ExamID',
+  'Id',
   'CourseID',
   'Course',
   'Serial',
@@ -248,6 +252,7 @@ export const EXAM_CSV_HEADERS = [
   'Opt2',
   'Opt3',
   'Opt4',
+  'Opt5',
   'Answer',
   'Explanation',
   'Stem',
@@ -263,6 +268,8 @@ export function downloadExamMultiSheetTemplate() {
     {
       ExamID: 'bcs47_eng_001',
       CourseID: 'bcs_47_preliminary',
+      Course: 'BCS 47 Preliminary',
+      Serial: 1,
       ExamTitle: 'BCS 47 English Grammar Test 01',
       Subject: 'English',
       RunningDate: today,
@@ -276,6 +283,8 @@ export function downloadExamMultiSheetTemplate() {
     {
       ExamID: 'bcs47_ban_001',
       CourseID: 'bcs_47_preliminary, bank_combined',
+      Course: 'BCS 47 Preliminary',
+      Serial: 2,
       ExamTitle: 'Common Bangla & Literature Model Test 01',
       Subject: 'Bangla',
       RunningDate: upcomingDate,
@@ -371,6 +380,8 @@ function buildSingleSheetSampleWorksheet() {
   const upcomingDate = addDaysToDateString(today, 2);
   const rows = [
     {
+      ExamID: 'bcs47_quick_01',
+      Id: 1,
       CourseID: 'bcs_47_preliminary',
       Course: 'BCS 47 Preliminary',
       Serial: 1,
@@ -384,6 +395,7 @@ function buildSingleSheetSampleWorksheet() {
       Opt2: 'in',
       Opt3: 'on',
       Opt4: 'for',
+      Opt5: '',
       Answer: 'B',
       Explanation: 'Use "proficient in" a subject or skill.',
       Stem: 'Passage1: Proficiency in English requires consistent reading and practice of grammar structures.',
@@ -391,6 +403,8 @@ function buildSingleSheetSampleWorksheet() {
       NegMarks: 0.25,
     },
     {
+      ExamID: 'bcs47_quick_01',
+      Id: 2,
       CourseID: 'bcs_47_preliminary',
       Course: 'BCS 47 Preliminary',
       Serial: 1,
@@ -404,6 +418,7 @@ function buildSingleSheetSampleWorksheet() {
       Opt2: 'Memorizing random dates',
       Opt3: 'Ignoring vocabulary',
       Opt4: 'Skipping comprehension',
+      Opt5: '',
       Answer: 'A',
       Explanation: 'The passage highlights consistent reading and grammar practice.',
       Stem: 'Passage1',
@@ -411,6 +426,8 @@ function buildSingleSheetSampleWorksheet() {
       NegMarks: 0.25,
     },
     {
+      ExamID: 'bcs47_ban_02',
+      Id: 1,
       CourseID: 'bcs_47_preliminary',
       Course: 'BCS 47 Preliminary',
       Serial: 2,
@@ -424,6 +441,7 @@ function buildSingleSheetSampleWorksheet() {
       Opt2: 'গাল',
       Opt3: 'চোখ',
       Opt4: 'নাক',
+      Opt5: '',
       Answer: 'B',
       Explanation: 'কপোল অর্থ গাল বা গণ্ডদেশ।',
       Stem: '',
@@ -484,6 +502,9 @@ export function downloadBookStarterTemplate(format: 'html' | 'md') {
 - Save text in **UTF-8 Unicode** (never legacy ANSI/Bijoy encoding).
 - File name becomes the Book Title in the Memorizer app (e.g. \`BCS Bangla Literature Guide.docx\`).
 - Use clear \`# Heading 1\` and \`## Heading 2\` styles in Google Docs / Word / Markdown.
+- Summary splitting:
+  - DOCX: Separate each poster/summary using either a standalone \`###SUMMARY###\` line (takes precedence and is hidden) OR top-level \`Heading 1\` (excluding document Title style). Do not split on Heading 2, Heading 3, or bold subheadings.
+  - PDF: Use standalone \`###SUMMARY###\` lines.
 
 ## Chapter 2: Sample Unicode Bangla Passage
 বাংলা ভাষার আদি নিদর্শন চর্যাপদ। ড. মুহম্মদ শহীদুল্লাহর মতে চর্যাপদের রচনাকাল ৬৫০ থেকে ১২০০ খ্রিস্টাব্দ।

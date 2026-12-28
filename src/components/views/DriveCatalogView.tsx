@@ -1731,6 +1731,9 @@ export function DriveCatalogView({
                   <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
                     Preserved automatically when re-syncing from Google Drive.
                   </p>
+                  <p className="mt-1 text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                    For <strong>summary</strong> files: in <strong>DOCX</strong>, separate summaries with standalone <code className="font-mono">###SUMMARY###</code> lines (takes priority and is hidden) or top-level <code className="font-mono">Heading 1</code> (excluding document Title; never H2/H3/bold). In <strong>PDF</strong>, use standalone <code className="font-mono">###SUMMARY###</code> lines.
+                  </p>
                 </div>
               )}
 

@@ -82,9 +82,11 @@ export const AI_PROMPT_SECTIONS: AiPromptSectionSpec[] = [
     shortLabel: 'Exam (Single-Sheet)',
     sheetRuleTitle: 'Single-Sheet (.csv বা .xlsx — শুধুমাত্র ১টি শিট)',
     sheetRuleDetail:
-      'শুধু ১টি শিট থাকবে (আলাদা Courses বা প্রশ্নের শিট থাকবে না)। একই Serial নম্বরের সব রো মিলে ১টি Exam তৈরি হবে। Status কলাম থাকবে না—RunningDate থেকেই অটো Status নির্ধারিত হবে।',
+      'প্রতিটি প্রশ্নের সারিতে ExamID বাধ্যতামূলক এবং ExamID অনুযায়ীই প্রতিটি Exam তৈরি হবে (Serial শুধু দেখানোর ক্রম/সর্টিংয়ের জন্য)। Id ও Opt5 ঐচ্ছিক। instruction শুধু মাল্টি-শিট Sheet 1-এ সাপোর্টেড। Status কলাম থাকবে না—RunningDate থেকেই অটো Status নির্ধারিত হবে।',
     fileFormats: '.csv / .xlsx (1 Sheet)',
     columns: [
+      'ExamID',
+      'Id',
       'CourseID',
       'Course',
       'Serial',
@@ -98,6 +100,7 @@ export const AI_PROMPT_SECTIONS: AiPromptSectionSpec[] = [
       'Opt2',
       'Opt3',
       'Opt4',
+      'Opt5',
       'Answer',
       'Explanation',
       'Stem',
@@ -115,10 +118,10 @@ export const AI_PROMPT_SECTIONS: AiPromptSectionSpec[] = [
     shortLabel: 'Exam (Multi-Sheet)',
     sheetRuleTitle: 'Multi-Sheet (.xlsx — একাধিক শিট: Exams + প্রতিটি পরীক্ষার আলাদা শিট)',
     sheetRuleDetail:
-      'Sheet 1-এর নাম হবে "Exams" (শুধু পরীক্ষার রুটিন, আলাদা Courses শিট লাগবে না)। Sheet 2, 3... হবে প্রতিটি পরীক্ষার আলাদা প্রশ্নের শিট, যার ট্যাব নাম Sheet 1-এর "SheetName" কলামের সাথে হুবহু মিলবে।',
+      'Sheet 1-এর নাম হবে "Exams" (Course ও Serial ঐচ্ছিক; নতুন CourseID-তে Course না দিলে CourseID-ই কোর্সের নাম হবে; প্রতিটি পরীক্ষার ExamID ইউনিক হতে হবে)। Sheet 2, 3... হবে প্রতিটি পরীক্ষার প্রশ্নের শিট, যার ট্যাব নাম Sheet 1-এর "SheetName" কলামের সাথে হুবহু মিলবে।',
     fileFormats: '.xlsx (Multi-Sheet)',
     columns: [
-      'Sheet 1 (Exams): ExamID, CourseID, ExamTitle, Subject, RunningDate, Duration, MarksPerQuestion, NegativeMark, SheetName, Syllabus, instruction',
+      'Sheet 1 (Exams): ExamID, CourseID, Course, Serial, ExamTitle, Subject, RunningDate, Duration, MarksPerQuestion, NegativeMark, SheetName, Syllabus, instruction',
       'Sheet 2+ (<SheetName>): Id, Question, Opt1, Opt2, Opt3, Opt4, Opt5, Ans, Explanation, Stem, Subject',
     ],
     showCourseInputs: true,
@@ -132,13 +135,13 @@ export const AI_PROMPT_SECTIONS: AiPromptSectionSpec[] = [
     shortLabel: 'Books / Summaries',
     sheetRuleTitle: 'PDF বা Word (.docx / .doc / .rtf / Google Docs) — bookKind: ebook | summary',
     sheetRuleDetail:
-      'Drive eBook ফোল্ডার থেকে সিঙ্ক করা প্রতিটি PDF ও Word (.docx/.doc/.rtf) ফাইলের পাশে Admin Panel থেকে bookKind ("ebook" ডিফল্ট অথবা "summary") সেট করা যায়। Re-sync করলেও আগের সেভ করা bookKind অক্ষুণ্ণ থাকে। হেডিংয়ের রঙ Settings → Heading colours (appConfig/readerSettings) থেকে গ্লোবালি নিয়ন্ত্রিত হয়।',
+      'Drive eBook ফোল্ডার থেকে সিঙ্ক করা প্রতিটি PDF ও Word (.docx/.doc/.rtf) ফাইলের পাশে Admin Panel থেকে bookKind ("ebook" ডিফল্ট অথবা "summary") সেট করা যায় (re-sync-এ মান অক্ষুণ্ণ থাকে)। Summary আলাদা করতে: DOCX-এ আলাদা লাইনে ###SUMMARY### অথবা Heading 1 (.word-doc-title বাদে; মার্কার থাকলে শুধু মার্কারেই ভাগ হবে, H2/H3/বোল্ডে ভাগ হবে না); PDF-এ আলাদা লাইনে ###SUMMARY###।',
     fileFormats: '.pdf / .docx / .doc / .rtf / .html / .md',
     columns: [
       'bookKind: "ebook" (default) | "summary"',
-      'Heading 1 (<h1> / #) — Default #1A4E8A',
-      'Heading 2 (<h2> / ##) — Default #1B6B45',
-      'Heading 3 (<h3> / ###) — Default #8A2D3B',
+      'DOCX Summary Split: ###SUMMARY### line OR top-level Heading 1',
+      'PDF Summary Split: standalone ###SUMMARY### line',
+      'Heading 1 (#1A4E8A) · Heading 2 (#1B6B45) · Heading 3 (#8A2D3B)',
       'UTF-8 Unicode Bangla',
     ],
     defaultCountHint: '৪টি অধ্যায়সহ বিস্তারিত নোট বা ১টি সংক্ষিপ্ত Summary',
@@ -285,22 +288,25 @@ ${unicodeAndExportRule}`;
     const schemaBlock = `Single-Sheet Exam (CSV / Excel) শিট ও কলাম স্ট্রাকচার (অবশ্যই হুবহু অনুসরণ করবে):
 1. শিটের সংখ্যা: শুধুমাত্র ১টি শিট (Single-Sheet .csv বা .xlsx)। আলাদা Courses শিট বা আলাদা প্রশ্নের শিট তৈরি করবে না।
 2. জরুরি নিয়ম:
-   - "Status" নামে কোনো কলাম থাকবে না! RunningDate থেকেই সিস্টেম স্বয়ংক্রিয়ভাবে Upcoming / Running / Archive নির্ধারণ করবে।
-   - "Serial" কলাম অনুযায়ী এক্সাম গণনা হবে: যতগুলো রো-তে একই Serial নম্বর থাকবে, সেগুলো মিলে একটি পূর্ণাঙ্গ Exam তৈরি হবে (যেমন Serial 1-এর ২৫টি রো = Exam 1; Serial 2-এর ২৫টি রো = Exam 2)। প্রতিটি প্রশ্নের রো-তে ওই এক্সামের CourseID, Course, Serial, ExamTitle, Subject, RunningDate, Duration, Syllabus, Marks, NegMarks পূরণ থাকবে।
-   - "CourseID" অন্য কোনো ফাইলের courseId-এর সাথে মিললে এক্সামগুলো সেই বিদ্যমান কোর্সে যুক্ত হবে; না মিললে "Course" কলামের নাম অনুযায়ী নতুন Exam Course তৈরি হবে।
-3. কলামের নাম (Row 1-এ হুবহু এই ১৮টি কলাম থাকবে; চাইলে Opt4-এর পর Opt5 যোগ করা যাবে):
-   CourseID | Course | Serial | ExamTitle | Subject | RunningDate | Duration | Syllabus | Question | Opt1 | Opt2 | Opt3 | Opt4 | Answer | Explanation | Stem | Marks | NegMarks
+   - "Status" নামে কোনো কলাম থাকবে না! RunningDate থেকেই সিস্টেম স্বয়ংক্রিয়ভাবে Upcoming / Running (কমপক্ষে ১টি প্রশ্ন থাকলে; ০ প্রশ্ন হলে Upcoming) / Archive নির্ধারণ করবে।
+   - প্রতিটি প্রশ্নের রো-তে "ExamID" বাধ্যতামূলক এবং ExamID অনুযায়ীই প্রতিটি Exam নির্ধারিত হবে (যেমন bcs_01 ও exam_bcs_01 উভয়ই exam_bcs_01 হিসেবে নরমালাইজ হয়)। "Serial" শুধু দেখানোর ক্রম/সর্টিংয়ের জন্য—ExamID ছাড়া কোনো রো গ্রহণযোগ্য নয়।
+   - "CourseID" অন্য কোনো ফাইলের courseId-এর সাথে মিললে এক্সামগুলো সেই বিদ্যমান কোর্সে যুক্ত হবে; না মিললে "Course" (বা না থাকলে "CourseID") অনুযায়ী নতুন Exam Course তৈরি হবে।
+   - "instruction" কলামটি বর্তমানে শুধুমাত্র Multi-Sheet Sheet 1-এ সাপোর্টেড।
+3. কলামের নাম (Row 1-এ হুবহু এই ২১টি কলাম থাকবে; Id ও Opt5 ঐচ্ছিক):
+   ExamID | Id | CourseID | Course | Serial | ExamTitle | Subject | RunningDate | Duration | Syllabus | Question | Opt1 | Opt2 | Opt3 | Opt4 | Opt5 | Answer | Explanation | Stem | Marks | NegMarks
 4. প্রতিটি কলামের নিয়ম:
+   - ExamID: বাধ্যতামূলক স্থায়ী ইউনিক আইডি (যেমন: bcs47_eng_01)
+   - Id (ঐচ্ছিক): প্রতিটি এক্সামের ভেতর প্রশ্নের ক্রমিক নম্বর (1, 2, 3...)
    - CourseID: ছোট হাতের ইংরেজি স্লাগ (যেমন: ${courseId})
-   - Course: কোর্সের শিরোনাম (যেমন: ${courseName})
-   - Serial: 1, 2, 3... (প্রতিটি আলাদা এক্সামের জন্য আলাদা Serial নম্বর)
+   - Course (ঐচ্ছিক): কোর্সের শিরোনাম (যেমন: ${courseName})
+   - Serial (ঐচ্ছিক): 1, 2, 3... (শুধু দেখানোর ক্রম/সর্টিংয়ের জন্য)
    - ExamTitle: পরীক্ষার নাম (যেমন: Model Test 01)
    - Subject: বিষয় (যেমন: English, Bangla, Full Syllabus)
-   - RunningDate: অবশ্যই YYYY-MM-DD ফরম্যাটে (যেমন: ${runningDate})
+   - RunningDate: অবশ্যই YYYY-MM-DD Text ফরম্যাটে (যেমন: ${runningDate})
    - Duration: পরীক্ষার মোট সময় মিনিটে শুধু সংখ্যা (যেমন: 30)
    - Syllabus: ওই পরীক্ষার সিলেবাস
-   - Question, Opt1, Opt2, Opt3, Opt4: প্রশ্ন ও ৪টি অপশন (৫টি অপশন লাগলে Opt5 কলাম যোগ করো, না লাগলে বাদ দাও বা ফাঁকা রাখো)
-   - Answer: অবশ্যই শুধু A, B, C, D (বা E) অথবা 1, 2, 3, 4 (বা 5) হতে হবে—সম্পূর্ণ উত্তর লেখা যাবে না
+   - Question, Opt1, Opt2, Opt3, Opt4, Opt5: প্রশ্ন ও ৪টি অপশন (Opt5 শুধু ৫-অপশনের প্রশ্নে, নাহলে ফাঁকা রাখো)
+   - Answer: অবশ্যই A/B/C/D/E, 1–5 অথবা অপশনের হুবহু টেক্সট (বাংলা ক/খ/গ/ঘ এড়িয়ে চলো)
    - Explanation: প্রতিটি প্রশ্নের সঠিক উত্তরের বিস্তারিত ব্যাখ্যা
    - Stem: প্যাসেজ/উদ্দীপক থাকলে ১ম প্রশ্নে "Passage1: <মূল প্যাসেজ>" এবং একই প্যাসেজের পরের প্রশ্নগুলোতে শুধু "Passage1"; নাহলে ফাঁকা
    - Marks: প্রতিটি প্রশ্নের পজিটিভ নম্বর (যেমন: 1)
@@ -347,10 +353,12 @@ ${unicodeAndExportRule}`;
 1. শিটের সংখ্যা: একাধিক শিট (Multi-Sheet .xlsx) — ন্যূনতম ২টি শিট (১টি রুটিন শিট + প্রতিটি পরীক্ষার জন্য ১টি করে প্রশ্নের শিট):
    - Sheet 1-এর নাম অবশ্যই "Exams" হবে (আলাদা "Courses" শিট তৈরির দরকার নেই)।
    - Sheet 2, 3, 4... হবে প্রতিটি পরীক্ষার আলাদা প্রশ্নের শিট। প্রতিটি প্রশ্নের শিটের ট্যাব নাম শুধুমাত্র ইংরেজি অক্ষর, সংখ্যা ও "_" (সর্বোচ্চ ৩১ ক্যারেক্টার, যেমন: "Eng_Test_01") হতে হবে এবং Sheet 1-এর "SheetName" কলামের সাথে হুবহু মিলতে হবে।
-2. Sheet 1 ("Exams") এর কলাম (Row 1-এ হুবহু এই ১১টি কলাম থাকবে; কোনো ঘর ফাঁকা রাখা যাবে না, Status কলাম লাগবে না):
-   ExamID | CourseID | ExamTitle | Subject | RunningDate | Duration | MarksPerQuestion | NegativeMark | SheetName | Syllabus | instruction
-   - ExamID: স্থায়ী ইউনিক আইডি (যেমন: bcs47_eng_001) — একাধিক ফাইলে বা কোর্সে আইডি ইউনিক হবে এবং শিরোনাম বদলালেও আইডি বদলাবে না
+2. Sheet 1 ("Exams") এর কলাম (Row 1-এ এই ১৩টি কলাম থাকবে; Course ও Serial ঐচ্ছিক; Status কলাম লাগবে না):
+   ExamID | CourseID | Course | Serial | ExamTitle | Subject | RunningDate | Duration | MarksPerQuestion | NegativeMark | SheetName | Syllabus | instruction
+   - ExamID: স্থায়ী ইউনিক আইডি (যেমন: bcs47_eng_001) — ওভারল্যাপ এড়াতে প্রতিটি পরীক্ষার আইডি ইউনিক হবে এবং শিরোনাম বদলালেও আইডি বদলাবে না
    - CourseID: ছোট হাতের ইংরেজি স্লাগ (যেমন: ${courseId}; একাধিক কোর্সে দেখাতে চাইলে কমা দিয়ে: id_1, id_2)
+   - Course (ঐচ্ছিক): কোর্সের নাম (নতুন CourseID হলে ও Course ফাঁকা থাকলে CourseID-টিই কোর্সের নাম হিসেবে ব্যবহৃত হবে)
+   - Serial (ঐচ্ছিক): দেখানোর ক্রম/সর্টিং নম্বর (1, 2, 3...)
    - ExamTitle: পরীক্ষার স্পষ্ট নাম
    - Subject: বিষয় (সব জায়গায় একই বানান রাখবে)
    - RunningDate: অবশ্যই YYYY-MM-DD Text ফরম্যাটে (যেমন: ${runningDate})
@@ -360,11 +368,11 @@ ${unicodeAndExportRule}`;
    - SheetName: সংশ্লিষ্ট প্রশ্নের শিটের হুবহু নাম (যেমন: Eng_Test_01)
    - Syllabus: পরীক্ষার বাস্তবসম্মত সিলেবাস
    - instruction: প্রশ্নসংখ্যা, সময় ও নেগেটিভ মার্ক উল্লেখসহ নির্দেশাবলি
-3. Sheet 2+ (প্রতিটি "<SheetName>" প্রশ্নের শিট) এর কলাম:
+3. Sheet 2+ (প্রতিটি "<SheetName>" প্রশ্নের শিট) এর কলাম (এখানে আলাদা ExamID লাগবে না):
    Id | Question | Opt1 | Opt2 | Opt3 | Opt4 | Opt5 | Ans | Explanation | Stem | Subject
    - Id: প্রতিটি শিটের ভেতর 1, 2, 3... (প্রকাশের পর বদলাবে না)
    - Question, Opt1..Opt4: প্রশ্ন ও ৪টি অপশন (Opt5 শুধু ৫-অপশনের প্রশ্নে, নাহলে ফাঁকা রাখো; একই প্রশ্ন দুবার নয় এবং "A ও B"-এর মতো অবস্থান-নির্ভর অপশন এড়িয়ে চলো)
-   - Ans: অবশ্যই শুধু "A" থেকে "E" (ফাঁকা অপশন উত্তর হতে পারবে না; সঠিক উত্তর বিভিন্ন অপশনে ছড়িয়ে রাখবে)
+   - Ans: অবশ্যই A/B/C/D/E, 1–5 অথবা অপশনের হুবহু টেক্সট (বাংলা ক/খ/গ/ঘ এড়িয়ে চলো; ফাঁকা অপশন উত্তর হতে পারবে না)
    - Explanation: প্রতিটি প্রশ্নের ব্যাখ্যা অবশ্যই থাকবে
    - Stem: প্যাসেজ/পাজল হলে ১ম প্রশ্নে "Passage1: <সম্পূর্ণ টেক্সট>" এবং পরবর্তী প্রশ্নগুলোতে শুধু "Passage1" (প্রশ্নগুলো পরপর থাকবে)
    - Subject (ঐচ্ছিক, তবে মাল্টি-সাবজেক্ট মডেল টেস্টে বাধ্যতামূলক): একটি পরীক্ষায় একাধিক বিষয় থাকলে প্রতি প্রশ্নের সারিতে ওই প্রশ্নের বিষয় লিখবে (যেমন: "English", "Bangla", "Math", "GK") — অ্যাপ মার্কশিটে এই কলাম অনুযায়ী বিষয়ভিত্তিক আলাদা রেজাল্ট দেখাবে`;
@@ -412,12 +420,15 @@ ${unicodeAndExportRule}`;
      • "ebook" (ডিফল্ট): পূর্ণাঙ্গ বই, অধ্যায়ভিত্তিক নোট বা বিস্তারিত গাইড।
      • "summary": সংক্ষিপ্ত সারসংক্ষেপ, সম্পাদকীয় সামারি বা রিভিশন শিট।
    - Re-sync করার সময় আগে সেভ করা bookKind কখনো ওভাররাইট হয় না।
-3. স্ট্রাকচার ও গ্লোবাল Heading রঙ (appConfig/readerSettings):
+3. Summary / Poster ভাগ করার নিয়ম (গুরুত্বপূর্ণ):
+   - DOCX: প্রতিটি সামারি আলাদা করতে আলাদা লাইনে "###SUMMARY###" অথবা "Heading 1" ব্যবহার করো। ডকুমেন্টে কোথাও "###SUMMARY###" থাকলে শুধু ওই মার্কারেই ভাগ হবে (মার্কার কখনো দেখাবে না)। না থাকলে টপ-লেভেল Heading 1 (.word-doc-title বাদে) দিয়ে ভাগ হবে ও শিরোনামটি দৃশ্যমান থাকবে। Heading 2, Heading 3 বা বোল্ড সাবহেডিংয়ে কখনো ভাগ হবে না।
+   - PDF: আলাদা লাইনে "###SUMMARY###" ব্যবহার করো।
+4. স্ট্রাকচার ও গ্লোবাল Heading রঙ (appConfig/readerSettings):
    - মূল শিরোনাম / অধ্যায়: "# Heading 1" (Word-এ Heading 1 / HTML-এ <h1>) — ডিফল্ট রঙ #1A4E8A।
    - উপ-বিষয় / সেকশন: "## Heading 2" (Word-এ Heading 2 / HTML-এ <h2>) — ডিফল্ট রঙ #1B6B45।
    - সাব-পয়েন্ট / হাইলাইট হেডিং: "### Heading 3" (Word-এ Heading 3 / HTML-এ <h3>) — ডিফল্ট রঙ #8A2D3B।
    - গুরুত্বপূর্ণ সংজ্ঞা, সূত্র, উদাহরণ ও পরীক্ষার টিপস বুলেট পয়েন্ট ও বোল্ড কীওয়ার্ড দিয়ে পরিষ্কারভাবে সাজাও—যেন অ্যাপের গ্লোবাল Heading colours সেটিং অনুযায়ী সব ডিভাইসে একরূপ দেখায়।
-4. এনকোডিং ও ভাষা:
+5. এনকোডিং ও ভাষা:
    - সব বাংলা লেখা অবশ্যই UTF-8 Unicode (Avro/Noto Sans Bengali স্ট্যান্ডার্ড) হবে—কোনো Bijoy/ANSI টেক্সট ব্যবহার করবে না।`;
 
   if (mode === 'with_resource') {

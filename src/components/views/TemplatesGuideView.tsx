@@ -560,23 +560,35 @@ export function TemplatesGuideView({
             <p className="font-semibold text-indigo-950 dark:text-indigo-200">
               Multi-Sheet &amp; Single-Sheet (CSV / Excel) Exam Structure
             </p>
-            <ul className="mt-1 space-y-1">
+            <ul className="mt-1.5 space-y-1.5">
               <li>
-                • <span className="font-semibold">Sheet 1 (Exams):</span> শুধু এই এক্সাম ফাইলের সব পরীক্ষার তালিকা, সময়সূচি, মার্কিং এবং{' '}
-                <span>instruction</span> থাকবে (আলাদা <span>Courses</span> শিট লাগবে না)।
+                • <span className="font-semibold">Sheet 1 (Exams):</span>{' '}
+                <code className="font-mono text-[11px]">
+                  ExamID | CourseID | Course | Serial | ExamTitle | Subject | RunningDate | Duration | MarksPerQuestion | NegativeMark | SheetName | Syllabus | instruction
+                </code>
+                {' '}— <span className="font-medium">Course</span> ও <span className="font-medium">Serial</span> ঐচ্ছিক; নতুন <code className="font-mono">CourseID</code>-তে <code className="font-mono">Course</code> না দিলে <code className="font-mono">CourseID</code>-টিই কোর্সের নাম হিসেবে ব্যবহৃত হবে। ওভারল্যাপ এড়াতে প্রতিটি পরীক্ষার <code className="font-mono">ExamID</code> ইউনিক রাখুন।
+              </li>
+              <li>
+                • <span className="font-semibold">Sheet 2+ (&lt;SheetName&gt;):</span>{' '}
+                <code className="font-mono text-[11px]">
+                  Id | Question | Opt1 | Opt2 | Opt3 | Opt4 | Opt5 | Ans | Explanation | Stem | Subject
+                </code>
+                {' '}— এখানে প্রতিটি সারিতে আলাদা <code className="font-mono">ExamID</code> দেওয়ার প্রয়োজন নেই; Sheet 1-এর <code className="font-mono">SheetName</code>-এর সাথে ট্যাব নাম হুবহু মিল থাকতে হবে।
+              </li>
+              <li>
+                • <span className="font-semibold">Single-Sheet CSV / Excel:</span>{' '}
+                <code className="font-mono text-[11px]">
+                  ExamID | Id | CourseID | Course | Serial | ExamTitle | Subject | RunningDate | Duration | Syllabus | Question | Opt1 | Opt2 | Opt3 | Opt4 | Opt5 | Answer | Explanation | Stem | Marks | NegMarks
+                </code>
+                {' '}— প্রতিটি প্রশ্নের সারিতে <span className="font-semibold">ExamID বাধ্যতামূলক</span> এবং এটিই প্রতিটি এক্সাম নির্ধারণ করে (<code className="font-mono">bcs_01</code> ও <code className="font-mono">exam_bcs_01</code> উভয়ই <code className="font-mono">exam_bcs_01</code> হিসেবে নরমালাইজ হয়)। <code className="font-mono">Serial</code> শুধু দেখানোর ক্রম/সর্টিংয়ের জন্য। <code className="font-mono">Id</code> ও <code className="font-mono">Opt5</code> ঐচ্ছিক। <code className="font-mono">instruction</code> বর্তমানে শুধু মাল্টি-শিট Sheet 1-এ সাপোর্টেড।
               </li>
               <li>
                 • <span className="font-semibold">CourseID Matching:</span>{' '}
-                <span>CourseID</span> কলামে অন্য কোনো ফাইলের <span>courseId</span> দিলে সেই এক্সামগুলো ওই বিদ্যমান কোর্সে যুক্ত হবে (আর কমা দিয়ে একাধিক দিলে সবগুলোতে দেখাবে); না মিললে <span>Course</span> নাম অনুযায়ী নতুন এক্সাম কোর্স তৈরি হবে।
+                <code className="font-mono">CourseID</code> অন্য কোনো ফাইলের <code className="font-mono">courseId</code>-এর সাথে মিললে এক্সামগুলো সেই বিদ্যমান কোর্সে যুক্ত হবে (কমা দিয়ে একাধিক দিলে সবগুলোতে দেখাবে)।
               </li>
               <li>
-                • <span className="font-semibold">Single-Sheet (CSV / Excel):</span>{' '}
-                <span>Serial</span> কলাম অনুযায়ী এক্সাম কাউন্ট হবে—যতগুলো রো-তে একই <span>Serial</span> নম্বর থাকবে, সবগুলো মিলে একটি এক্সাম তৈরি হবে (<span>Status</span> কলাম লাগবে না; <span>RunningDate</span> থেকেই স্বয়ংক্রিয়ভাবে নির্ধারিত হবে)।
-              </li>
-              <li>
-                • <span className="font-semibold">Sheet 2+ (&lt;SheetName&gt;):</span> মাল্টি-শিট ফাইলে প্রতিটি পরীক্ষার প্রশ্নের শিট — নামের সাথে প্রথম শিটের{' '}
-                <span>SheetName</span> কলাম মিল থাকতে হবে। একটি পরীক্ষায় একাধিক বিষয় থাকলে প্রতি প্রশ্নের সারিতে ঐচ্ছিক{' '}
-                <span>Subject</span> কলামে বিষয় লিখুন (যেমন: English, Bangla, Math)।
+                • <span className="font-semibold">Answers Format:</span>{' '}
+                অবশ্যই <code className="font-mono">A/B/C/D/E</code>, <code className="font-mono">1–5</code> অথবা অপশনের হুবহু টেক্সট ব্যবহার করুন (বাংলা <code className="font-mono">ক/খ/গ/ঘ</code> এড়িয়ে চলুন)।
               </li>
             </ul>
           </div>
@@ -632,7 +644,7 @@ export function TemplatesGuideView({
                       Running
                     </td>
                     <td className={`${EXCEL_TD} text-zinc-700 dark:text-zinc-300`}>
-                      Today === RunningDate
+                      Today === RunningDate (with at least 1 question; 0 questions stays Upcoming)
                     </td>
                   </tr>
                   <tr className={EXCEL_TR}>
@@ -769,6 +781,22 @@ export function TemplatesGuideView({
                     </td>
                     <td className={`${EXCEL_TD} text-zinc-700 dark:text-zinc-300`}>
                       Heading 1 chapters, Heading 2 sub-topics, Heading 3 notes, clean filename
+                    </td>
+                  </tr>
+                  <tr className={EXCEL_TR}>
+                    <td className={EXCEL_TD_INDEX}>6</td>
+                    <td
+                      className={`${EXCEL_TD} font-semibold text-zinc-900 whitespace-nowrap dark:text-zinc-100`}
+                    >
+                      Summary Split Rule
+                    </td>
+                    <td className={`${EXCEL_TD} space-y-1 text-zinc-700 dark:text-zinc-300`}>
+                      <div>
+                        <span className="font-semibold">DOCX:</span> আলাদা লাইনে <code className="font-mono">###SUMMARY###</code> অথবা <code className="font-mono">Heading 1</code> দিয়ে প্রতিটি Poster/Summary আলাদা করুন। ডকুমেন্টে কোথাও <code className="font-mono">###SUMMARY###</code> থাকলে <strong>শুধু</strong> ওই মার্কারেই ভাগ হবে (মার্কার লাইনটি কখনো দেখাবে না)। কোনো মার্কার না থাকলে শুধু টপ-লেভেল <code className="font-mono">Heading 1</code> (ডকুমেন্টের Title স্টাইল <code className="font-mono">.word-doc-title</code> বাদে) অনুযায়ী ভাগ হবে এবং শিরোনামটি দৃশ্যমান থাকবে। <code className="font-mono">Heading 2</code>, <code className="font-mono">Heading 3</code> বা বোল্ড সাবহেডিংয়ে কখনো ভাগ হবে না।
+                      </div>
+                      <div>
+                        <span className="font-semibold">PDF:</span> আগের মতোই আলাদা লাইনে <code className="font-mono">###SUMMARY###</code> ব্যবহার করুন।
+                      </div>
                     </td>
                   </tr>
                 </tbody>
@@ -1019,6 +1047,10 @@ export function TemplatesGuideView({
                 </h4>
                 <p className="mt-1 text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
                   Books ক্যাটালগে প্রতিটি PDF ও Word (.docx/.doc/.rtf) ফাইলের পাশে <code className="font-mono">bookKind</code> সিলেক্টর থেকে <code className="font-mono">ebook</code> (ডিফল্ট) বা <code className="font-mono">summary</code> সেট করুন—Drive re-sync করলে আগের মান অক্ষুণ্ণ থাকে। গ্লোবাল H1/H2/H3 রঙ Settings → Heading colours থেকে সেভ হয় (<code className="font-mono">appConfig/readerSettings</code>)।
+                </p>
+                <p className="mt-1.5 text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
+                  <span className="font-semibold">Poster / Summary ভাগ করার নিয়ম:</span>{' '}
+                  <strong>DOCX</strong> ফাইলে প্রতিটি সামারি আলাদা করতে আলাদা লাইনে <code className="font-mono">###SUMMARY###</code> অথবা <code className="font-mono">Heading 1</code> ব্যবহার করুন (কোনো <code className="font-mono">###SUMMARY###</code> থাকলে শুধু ওই মার্কারেই ভাগ হবে ও মার্কার লুকানো থাকবে; না থাকলে টপ-লেভেল <code className="font-mono">Heading 1</code>, <code className="font-mono">.word-doc-title</code> বাদে, দিয়ে ভাগ হবে এবং শিরোনাম দৃশ্যমান থাকবে; H2/H3/বোল্ডে ভাগ হবে না)। <strong>PDF</strong> ফাইলে আলাদা লাইনে <code className="font-mono">###SUMMARY###</code> ব্যবহার করুন।
                 </p>
               </div>
             </div>

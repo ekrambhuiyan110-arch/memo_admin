@@ -456,8 +456,8 @@ function toAndroidExamCourseId(rawIdOrTitle: string): string {
 function toAndroidExamId(rawIdOrTitle: string): string {
   const clean = rawIdOrTitle.trim();
   if (!clean) return 'exam_untitled';
-  if (clean.startsWith('exam_')) return sanitizeDocId(clean);
-  return sanitizeDocId(`exam_${androidSlugId(clean)}`);
+  const stripped = clean.replace(/^(?:exam_)+/i, '').trim();
+  return sanitizeDocId(`exam_${androidSlugId(stripped || clean)}`);
 }
 
 function normalizeRowKeys(row: Record<string, unknown>): Record<string, unknown> {
@@ -1119,19 +1119,27 @@ export function parseExamWorkbookBuffer(
 
     if (singleSheetMode) {
       // Single-Sheet CSV / Excel mode:
-      // Rows with the same Serial (within the same CourseID) combine into ONE exam.
+      // ExamID is MANDATORY on every question row and strictly defines each exam.
+      // Serial is used strictly for display order/sorting.
+      const hasExamIdCol = hasAnyHeader(targetExamSheet, ['examid', 'eid', 'testid']);
+      if (!hasExamIdCol) {
+        throw new Error(
+          `Single-sheet exam file "${fileName || targetExamSheet}" is missing the required ExamID column. Every question row must include ExamID (Serial is only for display order).`
+        );
+      }
+
       interface SingleSheetExamGroup {
         key: string;
+        examId: string;
         courseId: string;
         courseIds: string[];
-        serialKey: string;
         rows: Record<string, unknown>[];
         normalizedRows: Record<string, unknown>[];
       }
 
       const groups = new Map<string, SingleSheetExamGroup>();
+      const blankExamIdRows: string[] = [];
       let lastCourseRaw = '';
-      let lastSerialKey = '';
       const distinctSheet1Courses = new Set<string>();
       rawRows.forEach((raw) => {
         const n = normalizeRowKeys(raw);
@@ -1175,7 +1183,7 @@ export function parseExamWorkbookBuffer(
           'name',
           'exam'
         );
-        const explicitExamId = pickStr(n, 'examid', 'eid', 'code', 'testid');
+        const explicitExamId = pickStr(n, 'examid', 'eid', 'testid');
         const hasQuestion =
           pickStr(n, 'question', 'ques', 'prompt', 'questiontext') !== '';
 
@@ -1187,6 +1195,13 @@ export function parseExamWorkbookBuffer(
           !explicitExamId &&
           !hasQuestion
         ) {
+          return;
+        }
+
+        if (!explicitExamId) {
+          blankExamIdRows.push(
+            `Row ${idx + 2}${rowTitle ? ` (${rowTitle})` : ''}`
+          );
           return;
         }
 
@@ -1233,33 +1248,26 @@ export function parseExamWorkbookBuffer(
               courseTitlesById.set(cid, explicitCourseName);
             }
           });
+        } else if (explicitCourseId) {
+          courseIds.forEach((cid) => {
+            if (!courseTitlesById.has(cid)) {
+              courseTitlesById.set(cid, explicitCourseId.split(',')[0].trim());
+            }
+          });
         }
 
-        let serialKey = '';
-        if (rawSerial) {
-          serialKey = rawSerial;
-          lastSerialKey = rawSerial;
-        } else if (hasQuestion && lastSerialKey && !rowTitle && !explicitExamId) {
-          serialKey = lastSerialKey;
-        } else if (explicitExamId || rowTitle) {
-          serialKey = `ref_${toAndroidExamId(explicitExamId || rowTitle)}`;
-          lastSerialKey = serialKey;
-        } else {
-          serialKey = `row_${idx + 1}`;
-        }
-
-        const groupKey = `${courseId}::${serialKey}`;
-        let group = groups.get(groupKey);
+        const normalizedExamId = toAndroidExamId(explicitExamId);
+        let group = groups.get(normalizedExamId);
         if (!group) {
           group = {
-            key: groupKey,
+            key: normalizedExamId,
+            examId: normalizedExamId,
             courseId,
             courseIds,
-            serialKey,
             rows: [],
             normalizedRows: [],
           };
-          groups.set(groupKey, group);
+          groups.set(normalizedExamId, group);
         } else {
           courseIds.forEach((cid) => {
             if (!group!.courseIds.includes(cid)) group!.courseIds.push(cid);
@@ -1269,7 +1277,15 @@ export function parseExamWorkbookBuffer(
         group.normalizedRows.push(n);
       });
 
-      const seenExamIds = new Set<string>();
+      if (blankExamIdRows.length > 0) {
+        const sample = blankExamIdRows.slice(0, 8).join(', ');
+        const extra =
+          blankExamIdRows.length > 8 ? ` (+${blankExamIdRows.length - 8} more)` : '';
+        throw new Error(
+          `Single-sheet exam file "${fileName || targetExamSheet}" has ${blankExamIdRows.length} row(s) with a blank ExamID: ${sample}${extra}. ExamID is required on every question row (Serial is only for display order).`
+        );
+      }
+
       const serialCounterByCourse = new Map<string, number>();
 
       Array.from(groups.values()).forEach((group, groupIdx) => {
@@ -1313,7 +1329,7 @@ export function parseExamWorkbookBuffer(
           return '';
         };
 
-        const parsedSerial = Number(group.serialKey);
+        const parsedSerial = pickGroupNum(0, 'serial', 'serialnumber', 'sl', 'no', 'order');
         const nextCourseSerial = (serialCounterByCourse.get(group.courseId) ?? 0) + 1;
         const serialNumber =
           Number.isFinite(parsedSerial) && parsedSerial > 0 ? parsedSerial : nextCourseSerial;
@@ -1322,8 +1338,7 @@ export function parseExamWorkbookBuffer(
           Math.max(nextCourseSerial, serialNumber)
         );
 
-        const courseSlug = group.courseId.replace(/^exam_course_/, '');
-        const explicitExamId = pickGroupStr('examid', 'eid', 'code', 'testid');
+        const examId = group.examId;
         const courseFriendlyTitle = courseTitlesById.get(group.courseId) || '';
         const title =
           pickGroupStr(
@@ -1335,15 +1350,10 @@ export function parseExamWorkbookBuffer(
             'title',
             'name',
             'exam'
-          ) || (courseFriendlyTitle ? `${courseFriendlyTitle} · Exam ${serialNumber}` : `Exam ${serialNumber}`);
-
-        let examId = explicitExamId
-          ? toAndroidExamId(explicitExamId)
-          : toAndroidExamId(`${courseSlug}_s${serialNumber}_${title}`);
-        if (seenExamIds.has(examId)) {
-          examId = toAndroidExamId(`${courseSlug}_s${serialNumber}_${groupIdx + 1}`);
-        }
-        seenExamIds.add(examId);
+          ) ||
+          (courseFriendlyTitle
+            ? `${courseFriendlyTitle} · Exam ${serialNumber || groupIdx + 1}`
+            : `Exam ${serialNumber || groupIdx + 1}`);
 
         const sheetTabName = pickGroupStr('sheetname', 'sheet', 'tab', 'questionsheet');
         if (sheetTabName) {
@@ -1356,7 +1366,6 @@ export function parseExamWorkbookBuffer(
           pickGroupRaw('runningdate', 'examdate', 'date')
         );
         const explicitStatus = normalizeExamStatus(pickGroupStr('status', 'state'));
-        const status = resolveExamStatusByDate(explicitStatus, runningDate);
         const durationMinutes = pickGroupNum(30, 'duration', 'durationminutes', 'time', 'minutes');
         const marksPerQuestion = pickGroupNum(1, 'marksperquestion', 'marks', 'mark', 'positive');
         const negativeMark = pickGroupNum(
@@ -1374,6 +1383,9 @@ export function parseExamWorkbookBuffer(
 
         const parsedValidation = parseAndValidateExamQuestionsFromRows(group.rows);
         const parsedQs = parsedValidation.questions;
+        const rawStatus = resolveExamStatusByDate(explicitStatus, runningDate);
+        const status: ExamStatus =
+          rawStatus === 'Running' && parsedQs.length === 0 ? 'Upcoming' : rawStatus;
         questionsByExamId[examId] = parsedQs;
         questionCountsByExamId[examId] = parsedQs.length;
         recordValidationWarnings(examId, title, sheetTabName || targetExamSheet, parsedValidation);
@@ -1696,10 +1708,13 @@ export function parseExamWorkbookBuffer(
     });
   }
 
-  // Attach parsed questionCount back onto each ExamControlItem
+  // Attach parsed questionCount back onto each ExamControlItem and keep 0-question Running exams as Upcoming
   exams.forEach((ex) => {
     if (questionCountsByExamId[ex.examId] !== undefined) {
       ex.questionCount = questionCountsByExamId[ex.examId];
+    }
+    if (ex.status === 'Running' && (ex.questionCount ?? 0) === 0) {
+      ex.status = 'Upcoming';
     }
   });
 
