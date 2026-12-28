@@ -272,6 +272,7 @@ export interface ExamControlItem {
   serialNumber: number;
   status: ExamStatus;
   storedStatus?: ExamStatus;
+  manualArchive?: boolean; // True only when Admin explicitly archived the exam
   runningDate: string; // YYYY-MM-DD (active/effective date derived from runningDates)
   examDate: string; // YYYY-MM-DD (kept in sync with runningDate for compatibility)
   runningDates?: string[]; // Sorted unique YYYY-MM-DD dates supporting multiple/re-run schedules

@@ -2401,8 +2401,9 @@ export async function fetchExamControls(): Promise<ExamControlItem[]> {
       const examDate = runningDate || normalizeIsoDate(data.examDate || '');
       const questionCount =
         typeof data.questionCount === 'number' ? data.questionCount : undefined;
+      const manualArchive = Boolean(data.manualArchive);
       const status = resolveExamStatusByDates(
-        storedStatus,
+        manualArchive || runningDates.length === 0 ? storedStatus : 'Upcoming',
         runningDates,
         undefined,
         questionCount
@@ -2440,6 +2441,7 @@ export async function fetchExamControls(): Promise<ExamControlItem[]> {
         serialNumber: typeof data.serialNumber === 'number' ? data.serialNumber : 1,
         status,
         storedStatus,
+        manualArchive,
         runningDate,
         examDate,
         runningDates,
@@ -2529,8 +2531,18 @@ export async function saveExamControl(
     options?.dateExplicitlyCleared || (input.hasExplicitDate === true && normalizedDates.length === 0)
   );
   const hasExplicitDate = normalizedDates.length > 0 || dateExplicitlyCleared;
+  const manualArchive =
+    input.manualArchive !== undefined
+      ? Boolean(input.manualArchive)
+      : input.status === 'Archive' && normalizedDates.length === 0;
+  const effectiveExplicitStatus =
+    input.manualArchive === true
+      ? 'Archive'
+      : input.manualArchive === false && input.status === 'Archive'
+        ? 'Upcoming'
+        : input.status;
   const computedStatus = resolveExamStatusByDates(
-    input.status,
+    effectiveExplicitStatus,
     normalizedDates,
     undefined,
     typeof input.questionCount === 'number' ? input.questionCount : undefined
@@ -2565,6 +2577,7 @@ export async function saveExamControl(
     subgroup: cleanSubject,
     serialNumber: Number.isFinite(input.serialNumber) ? input.serialNumber : 1,
     status: computedStatus,
+    manualArchive,
     ...(normalizedDates.length > 0 || dateExplicitlyCleared
       ? {
           runningDates: normalizedDates,
@@ -2645,6 +2658,7 @@ export async function updateExamStatus(
         updateDoc(doc(firestore, 'examControls', docId), {
           id: docId,
           status,
+          manualArchive: status === 'Archive',
           adminScheduleOverride: true,
           updatedBy: adminEmail,
           updatedAt: serverTimestamp(),
@@ -2652,7 +2666,13 @@ export async function updateExamStatus(
       [
         {
           docPath: path,
-          fields: { id: docId, status, adminScheduleOverride: true, updatedBy: adminEmail },
+          fields: {
+            id: docId,
+            status,
+            manualArchive: status === 'Archive',
+            adminScheduleOverride: true,
+            updatedBy: adminEmail,
+          },
           merge: true,
           serverTimestampFields: ['updatedAt'],
         },
@@ -2735,13 +2755,17 @@ export async function bulkUpdateExamControls(params: {
       autoSerialStart !== undefined ? autoSerialStart + index : ex.serialNumber;
 
     let nextStatus: ExamStatus = ex.status;
+    let nextManualArchive = Boolean(ex.manualArchive);
     if (params.updates.clearRunningDates) {
+      nextManualArchive = params.updates.status === 'Archive';
       nextStatus =
         params.updates.status === 'Archive' ? 'Archive' : (params.updates.status ?? 'Upcoming');
     } else if (params.updates.status !== undefined) {
       if (params.updates.status === 'Archive') {
+        nextManualArchive = true;
         nextStatus = 'Archive';
       } else if (dateUpdateRequested) {
+        nextManualArchive = false;
         nextStatus = resolveExamStatusByDates(
           params.updates.status,
           nextDates,
@@ -2749,13 +2773,12 @@ export async function bulkUpdateExamControls(params: {
           ex.questionCount
         );
       } else {
+        nextManualArchive = false;
         nextStatus = params.updates.status;
       }
     } else if (dateUpdateRequested) {
-      nextStatus =
-        ex.status === 'Archive'
-          ? 'Archive'
-          : resolveExamStatusByDates('Upcoming', nextDates, undefined, ex.questionCount);
+      nextManualArchive = false;
+      nextStatus = resolveExamStatusByDates('Upcoming', nextDates, undefined, ex.questionCount);
     }
 
     const durationMinutes =
@@ -2795,6 +2818,8 @@ export async function bulkUpdateExamControls(params: {
         ? true
         : Boolean(ex.hasExplicitDate || nextDates.length > 0),
       status: nextStatus,
+      storedStatus: nextStatus,
+      manualArchive: nextManualArchive,
       durationMinutes,
       marksPerQuestion,
       negativeMark,
@@ -2826,6 +2851,7 @@ export async function bulkUpdateExamControls(params: {
         : {}),
       hasExplicitDate: Boolean(ex.hasExplicitDate || normalizedDates.length > 0),
       status: ex.status,
+      manualArchive: Boolean(ex.manualArchive),
       durationMinutes: durVal,
       duration: durVal,
       marksPerQuestion: marksVal,
@@ -3210,7 +3236,7 @@ export async function importParsedExamWorkbook(
       );
       const primaryDate = resolvePrimaryRunningDate(normalizedDates);
       const computedStatus = resolveExamStatusByDates(
-        exam.status,
+        exam.manualArchive || normalizedDates.length === 0 ? exam.status : 'Upcoming',
         normalizedDates,
         undefined,
         typeof exam.questionCount === 'number' ? exam.questionCount : undefined
@@ -3243,6 +3269,7 @@ export async function importParsedExamWorkbook(
           subgroup: cleanSubject,
           serialNumber: Number.isFinite(exam.serialNumber) ? exam.serialNumber : 1,
           status: computedStatus,
+          manualArchive: Boolean(exam.manualArchive),
           runningDates: normalizedDates,
           runningDate: primaryDate,
           examDate: primaryDate,

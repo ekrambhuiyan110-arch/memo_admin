@@ -6,6 +6,7 @@ import {
   CalendarClock,
   Check,
   Copy,
+  Database,
   Download,
   ExternalLink,
   FileCode2,
@@ -19,6 +20,7 @@ import {
 } from 'lucide-react';
 import { useToast } from '../../contexts/ToastContext';
 import { AiPromptStudio } from './AiPromptStudio';
+import { AppStructureReferenceSection } from './AppStructureReferenceSection';
 import {
   COURSE_TEMPLATE_HEADERS,
   downloadBookStarterTemplate,
@@ -53,7 +55,8 @@ export type TemplateGuideTab =
   | 'book'
   | 'prompts'
   | 'workflow'
-  | 'guidelines';
+  | 'guidelines'
+  | 'app_structure';
 
 interface TemplatesGuideViewProps {
   sources: ContentSourcesConfig;
@@ -124,6 +127,13 @@ const TABS: {
     icon: ShieldCheck,
     activeCls: 'bg-teal-600 text-white shadow-xs',
     chipCls: 'text-teal-600 dark:text-teal-400',
+  },
+  {
+    id: 'app_structure',
+    label: 'App Structure Reference',
+    icon: Database,
+    activeCls: 'bg-slate-700 text-white shadow-xs',
+    chipCls: 'text-slate-600 dark:text-slate-400',
   },
 ];
 
@@ -1061,6 +1071,9 @@ export function TemplatesGuideView({
           </div>
         </div>
       )}
+
+      {/* TAB 8: App Structure Reference */}
+      {activeTab === 'app_structure' && <AppStructureReferenceSection />}
     </div>
   );
 }

@@ -182,6 +182,7 @@ const EMPTY_CONTROL_FORM: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
   subject: 'General',
   serialNumber: 1,
   status: 'Upcoming',
+  manualArchive: false,
   runningDate: '',
   examDate: '',
   runningDates: [],
@@ -1244,6 +1245,7 @@ export function ExamsHierarchyView({
       subject: item.subject || 'General',
       serialNumber: item.serialNumber,
       status: item.status,
+      manualArchive: Boolean(item.manualArchive),
       runningDate: primaryDate,
       examDate: primaryDate,
       runningDates: dates,
@@ -1315,6 +1317,7 @@ export function ExamsHierarchyView({
           runningDate: primaryDate,
           examDate: primaryDate,
           hasExplicitDate,
+          manualArchive: Boolean(controlForm.manualArchive),
           adminScheduleOverride: true,
         },
         user.email,
@@ -1330,6 +1333,7 @@ export function ExamsHierarchyView({
         subject: controlForm.subject.trim() || 'General',
         status: savedStatus,
         storedStatus: savedStatus,
+        manualArchive: Boolean(controlForm.manualArchive),
         runningDate: savedDate,
         examDate: savedDate,
         runningDates: savedDates,
@@ -1370,14 +1374,20 @@ export function ExamsHierarchyView({
     const today = getTodayDateString();
 
     if (nextStatus === 'Archive') {
-      if (item.status === 'Archive' && item.storedStatus === 'Archive') return;
+      if (item.status === 'Archive' && item.storedStatus === 'Archive' && item.manualArchive) return;
       setBusyId(item.examId);
       try {
         const nextVersion = await updateExamStatus(item.examId, 'Archive', user.email, user.uid);
         onExamControlsChange(
           examControls.map((c) =>
             c.examId === item.examId
-              ? { ...c, status: 'Archive', storedStatus: 'Archive', adminScheduleOverride: true }
+              ? {
+                  ...c,
+                  status: 'Archive',
+                  storedStatus: 'Archive',
+                  manualArchive: true,
+                  adminScheduleOverride: true,
+                }
               : c
           )
         );
@@ -1407,6 +1417,7 @@ export function ExamsHierarchyView({
           subject: item.subject,
           serialNumber: item.serialNumber,
           status: 'Running',
+          manualArchive: false,
           runningDates: mergedDates,
           runningDate: today,
           examDate: today,
@@ -1434,6 +1445,7 @@ export function ExamsHierarchyView({
                   ...c,
                   status: 'Running',
                   storedStatus: 'Running',
+                  manualArchive: false,
                   runningDates: mergedDates,
                   runningDate: today,
                   examDate: today,
@@ -1485,6 +1497,7 @@ export function ExamsHierarchyView({
         subject: item.subject,
         serialNumber: item.serialNumber,
         status: 'Upcoming',
+        manualArchive: false,
         runningDates: existingDates,
         runningDate: futureDate,
         examDate: futureDate,
@@ -1512,6 +1525,7 @@ export function ExamsHierarchyView({
                 ...c,
                 status: 'Upcoming',
                 storedStatus: 'Upcoming',
+                manualArchive: false,
                 runningDate: futureDate,
                 examDate: futureDate,
                 runningDates: existingDates,
@@ -1604,7 +1618,7 @@ export function ExamsHierarchyView({
       sheetName: item.sheetName ?? '',
       syllabus: item.syllabus,
       instruction: item.instruction ?? '',
-      markArchive: item.status === 'Archive' && (!primaryDate || getTodayDateString() <= primaryDate),
+      markArchive: Boolean(item.manualArchive),
       adminScheduleOverride: true,
     });
   };
@@ -1637,6 +1651,7 @@ export function ExamsHierarchyView({
         courseIds: item.courseIds,
         title: item.title,
         status: nextStatus,
+        manualArchive: inlineDraft.markArchive,
         runningDates: nextDates,
         runningDate: primaryDate,
         examDate: primaryDate,
@@ -1686,6 +1701,7 @@ export function ExamsHierarchyView({
                   ...updatedInput,
                   status: savedStatus,
                   storedStatus: savedStatus,
+                  manualArchive: inlineDraft.markArchive,
                   runningDate: savedDate,
                   examDate: savedDate,
                   runningDates: savedDates,
@@ -2288,7 +2304,9 @@ export function ExamsHierarchyView({
           const preservedPrimaryDate = resolvePrimaryRunningDate(preservedDates);
           const preservedStatus = prevExam
             ? resolveExamStatusByDates(
-                prevExam.storedStatus || prevExam.status,
+                prevExam.manualArchive || preservedDates.length === 0
+                  ? prevExam.storedStatus || prevExam.status
+                  : 'Upcoming',
                 preservedDates,
                 undefined,
                 rawEx.questionCount ?? prevExam.questionCount
@@ -2308,6 +2326,7 @@ export function ExamsHierarchyView({
               : false,
             status: preservedStatus,
             storedStatus: prevExam?.storedStatus ?? preservedStatus,
+            manualArchive: Boolean(prevExam?.manualArchive),
             durationMinutes: prevExam?.durationMinutes ?? examDefaults.durationMinutes,
             marksPerQuestion: prevExam?.marksPerQuestion ?? examDefaults.marksPerQuestion,
             negativeMark: prevExam?.negativeMark ?? examDefaults.negativeMark,
@@ -2913,7 +2932,9 @@ export function ExamsHierarchyView({
         const preservedPrimaryDate = resolvePrimaryRunningDate(preservedDates);
         const preservedStatus = prevExam
           ? resolveExamStatusByDates(
-              prevExam.storedStatus || prevExam.status,
+              prevExam.manualArchive || preservedDates.length === 0
+                ? prevExam.storedStatus || prevExam.status
+                : 'Upcoming',
               preservedDates,
               undefined,
               rawEx.questionCount ?? prevExam.questionCount
@@ -2933,6 +2954,7 @@ export function ExamsHierarchyView({
             : false,
           status: preservedStatus,
           storedStatus: prevExam?.storedStatus ?? preservedStatus,
+          manualArchive: Boolean(prevExam?.manualArchive),
           durationMinutes: prevExam?.durationMinutes ?? examDefaults.durationMinutes,
           marksPerQuestion: prevExam?.marksPerQuestion ?? examDefaults.marksPerQuestion,
           negativeMark: prevExam?.negativeMark ?? examDefaults.negativeMark,
@@ -5300,7 +5322,7 @@ export function ExamsHierarchyView({
                     onChange={(e) => {
                       const chosen = e.target.value as ExamStatus;
                       if (chosen === 'Archive') {
-                        setControlForm({ ...controlForm, status: 'Archive' });
+                        setControlForm({ ...controlForm, status: 'Archive', manualArchive: true });
                       } else {
                         const autoFromDate = resolveExamStatusByDates(
                           chosen,
@@ -5308,7 +5330,11 @@ export function ExamsHierarchyView({
                           undefined,
                           controlForm.questionCount
                         );
-                        setControlForm({ ...controlForm, status: autoFromDate });
+                        setControlForm({
+                          ...controlForm,
+                          status: autoFromDate,
+                          manualArchive: false,
+                        });
                       }
                     }}
                     className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
@@ -5344,7 +5370,7 @@ export function ExamsHierarchyView({
                           ]);
                           const primaryDate = resolvePrimaryRunningDate(nextDates);
                           const nextStatus = resolveExamStatusByDates(
-                            prev.status === 'Archive' ? undefined : prev.status,
+                            'Upcoming',
                             nextDates,
                             undefined,
                             prev.questionCount
@@ -5355,6 +5381,7 @@ export function ExamsHierarchyView({
                             runningDate: primaryDate,
                             examDate: primaryDate,
                             status: nextStatus,
+                            manualArchive: false,
                           };
                         });
                         setControlDateInput('');
@@ -5391,7 +5418,7 @@ export function ExamsHierarchyView({
                                 const nextDates = (prev.runningDates ?? []).filter((d) => d !== dt);
                                 const primaryDate = resolvePrimaryRunningDate(nextDates);
                                 const nextStatus = resolveExamStatusByDates(
-                                  prev.status === 'Archive' ? undefined : 'Upcoming',
+                                  'Upcoming',
                                   nextDates,
                                   undefined,
                                   prev.questionCount
@@ -5402,6 +5429,7 @@ export function ExamsHierarchyView({
                                   runningDate: primaryDate,
                                   examDate: primaryDate,
                                   status: nextStatus,
+                                  manualArchive: false,
                                 };
                               })
                             }
