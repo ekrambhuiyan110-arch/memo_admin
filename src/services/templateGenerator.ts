@@ -198,7 +198,7 @@ export function downloadQbTemplate(format: 'xlsx' | 'csv') {
 }
 
 /* ============================================================
- * 3. Exam Workbook Templates (Multi-Sheet .xlsx & Single .csv)
+ * 3. Exam Workbook Template (Multi-Sheet .xlsx)
  * ============================================================ */
 export const EXAM_COURSES_HEADERS = [
   'CourseId',
@@ -212,7 +212,6 @@ export const EXAM_ROUTINE_HEADERS = [
   'Course',
   'Serial',
   'ExamTitle',
-  'Subject',
   'SheetName',
   'Syllabus',
   'instruction',
@@ -232,26 +231,6 @@ export const EXAM_QUESTIONS_HEADERS = [
   'Subject',
 ];
 
-export const EXAM_CSV_HEADERS = [
-  'ExamID',
-  'Id',
-  'CourseID',
-  'Course',
-  'Serial',
-  'ExamTitle',
-  'Subject',
-  'Syllabus',
-  'Question',
-  'Opt1',
-  'Opt2',
-  'Opt3',
-  'Opt4',
-  'Opt5',
-  'Answer',
-  'Explanation',
-  'Stem',
-];
-
 export function downloadExamMultiSheetTemplate() {
   const routineRows = [
     {
@@ -260,7 +239,6 @@ export function downloadExamMultiSheetTemplate() {
       Course: 'BCS 47 Preliminary',
       Serial: 1,
       ExamTitle: 'BCS 47 English Grammar Test 01',
-      Subject: 'English',
       SheetName: 'BCS_Eng_01',
       Syllabus: 'Parts of Speech, Clauses, Voice, Narration, Idioms',
       instruction: 'প্রতিটি সঠিক উত্তরে ১ নম্বর, ভুল উত্তরে ০.২৫ কাটা যাবে। তারিখ, সময় ও নম্বর Admin Panel থেকে নির্ধারিত হবে।',
@@ -271,7 +249,6 @@ export function downloadExamMultiSheetTemplate() {
       Course: 'BCS 47 Preliminary',
       Serial: 2,
       ExamTitle: 'Common Bangla & Literature Model Test 01',
-      Subject: 'Bangla',
       SheetName: 'BCS_Ban_01',
       Syllabus: 'সমাস, কারক, বাংলা বাগধারা ও বানান শুদ্ধি',
       instruction: 'Use comma-separated CourseIDs (e.g. bcs_47_preliminary, bank_combined) to show an exam in multiple courses.',
@@ -354,82 +331,6 @@ export function downloadExamMultiSheetTemplate() {
   );
 
   downloadWorkbook(wb, 'Memorizer_Exam_Course_Template.xlsx');
-}
-
-function buildSingleSheetSampleWorksheet() {
-  const rows = [
-    {
-      ExamID: 'bcs47_quick_01',
-      Id: 1,
-      CourseID: 'bcs_47_preliminary',
-      Course: 'BCS 47 Preliminary',
-      Serial: 1,
-      ExamTitle: 'BCS 47 Quick Practice 01',
-      Subject: 'English',
-      Syllabus: 'Prepositions & Reading Comprehension',
-      Question: 'He is proficient ___ English.',
-      Opt1: 'at',
-      Opt2: 'in',
-      Opt3: 'on',
-      Opt4: 'for',
-      Opt5: '',
-      Answer: 'B',
-      Explanation: 'Use "proficient in" a subject or skill.',
-      Stem: 'Passage1: Proficiency in English requires consistent reading and practice of grammar structures.',
-    },
-    {
-      ExamID: 'bcs47_quick_01',
-      Id: 2,
-      CourseID: 'bcs_47_preliminary',
-      Course: 'BCS 47 Preliminary',
-      Serial: 1,
-      ExamTitle: 'BCS 47 Quick Practice 01',
-      Subject: 'English',
-      Syllabus: 'Prepositions & Reading Comprehension',
-      Question: 'According to the passage, what builds proficiency in English?',
-      Opt1: 'Consistent reading and grammar practice',
-      Opt2: 'Memorizing random dates',
-      Opt3: 'Ignoring vocabulary',
-      Opt4: 'Skipping comprehension',
-      Opt5: '',
-      Answer: 'A',
-      Explanation: 'The passage highlights consistent reading and grammar practice.',
-      Stem: 'Passage1',
-    },
-    {
-      ExamID: 'bcs47_ban_02',
-      Id: 1,
-      CourseID: 'bcs_47_preliminary',
-      Course: 'BCS 47 Preliminary',
-      Serial: 2,
-      ExamTitle: 'BCS 47 Bangla Practice 02',
-      Subject: 'Bangla',
-      Syllabus: 'সমার্থক শব্দ ও বাগধারা',
-      Question: '"কপোল" শব্দের অর্থ কী?',
-      Opt1: 'কপাল',
-      Opt2: 'গাল',
-      Opt3: 'চোখ',
-      Opt4: 'নাক',
-      Opt5: '',
-      Answer: 'B',
-      Explanation: 'কপোল অর্থ গাল বা গণ্ডদেশ।',
-      Stem: '',
-    },
-  ];
-
-  return XLSX.utils.json_to_sheet(rows, { header: EXAM_CSV_HEADERS });
-}
-
-export function downloadExamSingleSheetCsvTemplate() {
-  const ws = buildSingleSheetSampleWorksheet();
-  downloadCsvFromSheet(ws, 'Memorizer_Exam_SingleSheet_Template.csv');
-}
-
-export function downloadExamSingleSheetExcelTemplate() {
-  const ws = buildSingleSheetSampleWorksheet();
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'Exams');
-  downloadWorkbook(wb, 'Memorizer_Exam_SingleSheet_Template.xlsx');
 }
 
 /* ============================================================

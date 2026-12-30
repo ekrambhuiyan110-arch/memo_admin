@@ -26,9 +26,7 @@ import {
   downloadBookStarterTemplate,
   downloadCourseTemplate,
   downloadExamMultiSheetTemplate,
-  downloadExamSingleSheetCsvTemplate,
   downloadQbTemplate,
-  EXAM_CSV_HEADERS,
   EXAM_QUESTIONS_HEADERS,
   EXAM_ROUTINE_HEADERS,
   QB_TEMPLATE_HEADERS,
@@ -554,29 +552,20 @@ export function TemplatesGuideView({
               >
                 <FileSpreadsheet className="h-4 w-4" />
               </button>
-              <button
-                type="button"
-                onClick={downloadExamSingleSheetCsvTemplate}
-                data-tip="Download .csv"
-                aria-label="Download .csv"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
-              >
-                <Download className="h-4 w-4" />
-              </button>
             </div>
           </div>
 
           <div className="rounded-lg border border-indigo-200/80 bg-indigo-50/40 p-3.5 text-xs leading-relaxed text-zinc-700 dark:border-indigo-900/50 dark:bg-indigo-950/25 dark:text-zinc-300">
             <p className="font-semibold text-indigo-950 dark:text-indigo-200">
-              Multi-Sheet &amp; Single-Sheet (CSV / Excel) Exam Structure
+              Multi-Sheet (.xlsx) Exam Structure
             </p>
             <ul className="mt-1.5 space-y-1.5">
               <li>
                 • <span className="font-semibold">Sheet 1 (Exams):</span>{' '}
                 <code className="font-mono text-[11px]">
-                  ExamID | CourseID | Course | Serial | ExamTitle | Subject | SheetName | Syllabus | instruction
+                  ExamID | CourseID | Course | Serial | ExamTitle | SheetName | Syllabus | instruction
                 </code>
-                {' '}— <span className="font-medium">Course</span> ও <span className="font-medium">Serial</span> ঐচ্ছিক; নতুন <code className="font-mono">CourseID</code>-তে <code className="font-mono">Course</code> না দিলে <code className="font-mono">CourseID</code>-টিই কোর্সের নাম হিসেবে ব্যবহৃত হবে। ওভারল্যাপ এড়াতে প্রতিটি পরীক্ষার <code className="font-mono">ExamID</code> ইউনিক রাখুন।
+                {' '}— <span className="font-medium">Course</span> ও <span className="font-medium">Serial</span> ঐচ্ছিক; নতুন <code className="font-mono">CourseID</code>-তে <code className="font-mono">Course</code> না দিলে <code className="font-mono">CourseID</code>-টিই কোর্সের নাম হিসেবে ব্যবহৃত হবে। ওভারল্যাপ এড়াতে প্রতিটি পরীক্ষার <code className="font-mono">ExamID</code> ইউনিক রাখুন। <code className="font-mono">Subject</code> এখন আর Sheet 1-এ নেই (প্রয়োজনে Sheet 2+-এ প্রতিটি প্রশ্নের পাশে দিন)।
               </li>
               <li>
                 • <span className="font-semibold">Sheet 2+ (&lt;SheetName&gt;):</span>{' '}
@@ -586,15 +575,8 @@ export function TemplatesGuideView({
                 {' '}— এখানে প্রতিটি সারিতে আলাদা <code className="font-mono">ExamID</code> দেওয়ার প্রয়োজন নেই; Sheet 1-এর <code className="font-mono">SheetName</code>-এর সাথে ট্যাব নাম হুবহু মিল থাকতে হবে।
               </li>
               <li>
-                • <span className="font-semibold">Single-Sheet CSV / Excel:</span>{' '}
-                <code className="font-mono text-[11px]">
-                  ExamID | Id | CourseID | Course | Serial | ExamTitle | Subject | Syllabus | Question | Opt1 | Opt2 | Opt3 | Opt4 | Opt5 | Answer | Explanation | Stem
-                </code>
-                {' '}— প্রতিটি প্রশ্নের সারিতে <span className="font-semibold">ExamID বাধ্যতামূলক</span> এবং এটিই প্রতিটি এক্সাম নির্ধারণ করে (<code className="font-mono">bcs_01</code> ও <code className="font-mono">exam_bcs_01</code> উভয়ই <code className="font-mono">exam_bcs_01</code> হিসেবে নরমালাইজ হয়)। <code className="font-mono">Serial</code> শুধু দেখানোর ক্রম/সর্টিংয়ের জন্য (Admin Panel থেকেও পরিবর্তনযোগ্য)। <code className="font-mono">Id</code> ও <code className="font-mono">Opt5</code> ঐচ্ছিক। <code className="font-mono">instruction</code> বর্তমানে শুধু মাল্টি-শিট Sheet 1-এ সাপোর্টেড।
-              </li>
-              <li>
                 • <span className="font-semibold">Admin-Only Schedule &amp; Scoring:</span>{' '}
-                <code className="font-mono">RunningDate</code>, <code className="font-mono">Duration</code>, <code className="font-mono">Marks</code> / <code className="font-mono">MarksPerQuestion</code> ও <code className="font-mono">NegMarks</code> / <code className="font-mono">NegativeMark</code> এখন আর Excel/CSV থেকে পড়া হয় না (পুরনো ফাইলে থাকলে স্বয়ংক্রিয়ভাবে উপেক্ষিত হয়)। সবগুলো Admin Panel থেকে একক, বাল্ক, স্টেপ শিডিউল ও ডিফল্ট সেটিংস দিয়ে নিয়ন্ত্রিত হয় এবং রি-রানের জন্য একাধিক <code className="font-mono">runningDates</code> সেট করা যায়।
+                <code className="font-mono">RunningDate</code>, <code className="font-mono">Duration</code>, <code className="font-mono">Marks</code> / <code className="font-mono">MarksPerQuestion</code> ও <code className="font-mono">NegMarks</code> / <code className="font-mono">NegativeMark</code> এখন আর Excel থেকে পড়া হয় না (পুরনো ফাইলে থাকলে স্বয়ংক্রিয়ভাবে উপেক্ষিত হয়)। সবগুলো Admin Panel থেকে একক, বাল্ক, স্টেপ শিডিউল ও ডিফল্ট সেটিংস দিয়ে নিয়ন্ত্রিত হয় এবং রি-রানের জন্য একাধিক <code className="font-mono">runningDates</code> সেট করা যায়।
               </li>
               <li>
                 • <span className="font-semibold">CourseID Matching:</span>{' '}
@@ -617,12 +599,6 @@ export function TemplatesGuideView({
             <HeaderCopyStrip
               label="Sheet 2+ — Questions (<SheetName>)"
               headers={EXAM_QUESTIONS_HEADERS}
-              copiedKey={copiedKey}
-              onCopy={handleCopyHeaders}
-            />
-            <HeaderCopyStrip
-              label="Single-Sheet CSV / Excel"
-              headers={EXAM_CSV_HEADERS}
               copiedKey={copiedKey}
               onCopy={handleCopyHeaders}
             />
@@ -687,10 +663,10 @@ export function TemplatesGuideView({
           </div>
 
           <AiPromptStudio
-            sectionIds={['exam_single', 'exam_multi']}
-            defaultSectionId="exam_single"
-            title="Exam Workbook AI Prompts (Single-Sheet & Multi-Sheet)"
-            subtitle="Single-Sheet (.csv/.xlsx) অথবা Multi-Sheet (.xlsx) সিলেক্ট করে ২ মোডের প্রম্পট কপি করুন।"
+            sectionIds={['exam_multi']}
+            defaultSectionId="exam_multi"
+            title="Exam Workbook AI Prompts (Multi-Sheet .xlsx)"
+            subtitle="Multi-Sheet (.xlsx) ওয়ার্কবুকের জন্য ২ মোডের প্রম্পট কপি করুন।"
           />
         </div>
       )}
@@ -829,10 +805,10 @@ export function TemplatesGuideView({
       {/* TAB: Dedicated All-in-One AI Prompts Studio */}
       {activeTab === 'prompts' && (
         <AiPromptStudio
-          sectionIds={['course', 'qb', 'exam_single', 'exam_multi', 'book']}
+          sectionIds={['course', 'qb', 'exam_multi', 'book']}
           defaultSectionId="course"
           title="All-in-One AI Prompt Library"
-          subtitle="Course, Question Bank, Exam (Single-Sheet / Multi-Sheet) এবং E-Book—প্রতিটি সেকশনের ২টি করে কপিযোগ্য প্রম্পট।"
+          subtitle="Course, Question Bank, Exam (Multi-Sheet) এবং E-Book—প্রতিটি সেকশনের ২টি করে কপিযোগ্য প্রম্পট।"
         />
       )}
 

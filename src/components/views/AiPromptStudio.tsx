@@ -58,7 +58,6 @@ const CUSTOM_CATEGORY_OPTIONS: { value: CustomAiPromptCategory; label: string }[
   { value: 'general', label: 'সাধারণ (General)' },
   { value: 'course', label: 'Course' },
   { value: 'qb', label: 'Question Bank' },
-  { value: 'exam_single', label: 'Exam (Single-Sheet)' },
   { value: 'exam_multi', label: 'Exam (Multi-Sheet)' },
   { value: 'book', label: 'Books / Summaries' },
 ];

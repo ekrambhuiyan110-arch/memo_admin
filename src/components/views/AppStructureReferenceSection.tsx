@@ -200,11 +200,11 @@ export function AppStructureReferenceSection() {
         </div>
       </CollapsibleCard>
 
-      {/* 2. Exam (Updated with latest Admin-only schedule/defaults & multi-date re-runs) */}
+      {/* 2. Exam (Multi-Sheet .xlsx only, Admin-only schedule/defaults & multi-date re-runs) */}
       <CollapsibleCard
         id="exam"
-        title="2. Exam (Multi-Sheet & Single-Sheet CSV / Excel)"
-        subtitle="Admin-controlled RunningDates (multi-date re-runs), Duration, Marks, NegMarks & Serial"
+        title="2. Exam (Multi-Sheet Excel .xlsx)"
+        subtitle="Multi-sheet only · Admin-controlled RunningDates (re-runs), Duration, Marks, NegMarks & Serial"
         badge="Updated"
         accentClass="border-emerald-200 dark:border-emerald-900/60"
         iconBgClass="bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
@@ -240,33 +240,23 @@ export function AppStructureReferenceSection() {
         {/* Multi-Sheet Structure */}
         <div className="space-y-1.5">
           <p className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
-            Multi-Sheet Structure (.xlsx)
+            Multi-Sheet Structure (.xlsx only — Single-Sheet removed)
           </p>
           <p>
-            • <span className="font-semibold">Sheet 1 (<code>Exams</code> / meta sheet)</span> — <code>Course</code> and <code>Serial</code> are optional; keep <code>ExamID</code> unique per exam; <code>Serial</code> is only for display order and can be edited in Admin Panel:
+            • <span className="font-semibold">Sheet 1 (<code>Exams</code> / meta sheet)</span> — <code>Course</code> and <code>Serial</code> are optional; keep <code>ExamID</code> unique per exam; <code>Serial</code> is only for display order and can be edited in Admin Panel. <code>Subject</code> is removed from Sheet 1:
           </p>
           <CodeBlock>
-            ExamID | CourseID | Course | Serial | ExamTitle | Subject | SheetName | Syllabus | instruction
+            ExamID | CourseID | Course | Serial | ExamTitle | SheetName | Syllabus | instruction
           </CodeBlock>
           <p>
-            • <span className="font-semibold">Sheet 2+ (<code>&lt;SheetName&gt;</code> matching Sheet 1)</span> — no per-row <code>ExamID</code> needed here:
+            • <span className="font-semibold">Sheet 2+ (<code>&lt;SheetName&gt;</code> matching Sheet 1)</span> — no per-row <code>ExamID</code> needed here; optional per-question <code>Subject</code> remains supported for multi-subject marksheets:
           </p>
           <CodeBlock>
             Id | Question | Opt1 | Opt2 | Opt3 | Opt4 | Opt5 | Ans | Explanation | Stem | Subject
           </CodeBlock>
-        </div>
-
-        {/* Single-Sheet Structure */}
-        <div className="space-y-1.5">
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
-            Single-Sheet Structure (CSV / Excel)
+          <p className="text-[11px] text-amber-700 dark:text-amber-300">
+            • Single-sheet CSV / Excel exam files are no longer supported and are rejected on upload.
           </p>
-          <p>
-            • <code>ExamID</code> is <strong>MANDATORY</strong> on every question row (do NOT group by <code>Serial</code> or <code>CourseID + Serial</code>; <code>Serial</code> is only for display order and editable in Admin Panel). Missing <code>ExamID</code> column or blank <code>ExamID</code> rows are rejected with row numbers. <code>Id</code> and <code>Opt5</code> are optional; <code>instruction</code> currently applies only in multi-sheet Sheet 1.
-          </p>
-          <CodeBlock>
-            ExamID | Id | CourseID | Course | Serial | ExamTitle | Subject | Syllabus | Question | Opt1 | Opt2 | Opt3 | Opt4 | Opt5 | Answer | Explanation | Stem
-          </CodeBlock>
         </div>
 
         {/* Admin-Only Schedule & Scoring */}

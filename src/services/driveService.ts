@@ -1118,502 +1118,179 @@ export function parseExamWorkbookBuffer(
       });
 
     if (singleSheetMode) {
-      // Single-Sheet CSV / Excel mode:
-      // ExamID is MANDATORY on every question row and strictly defines each exam.
-      // Serial is used strictly for display order/sorting.
-      const hasExamIdCol = hasAnyHeader(targetExamSheet, ['examid', 'eid', 'testid']);
-      if (!hasExamIdCol) {
-        throw new Error(
-          `Single-sheet exam file "${fileName || targetExamSheet}" is missing the required ExamID column. Every question row must include ExamID (Serial is only for display order).`
-        );
-      }
+      throw new Error(
+        `Single-sheet exam files are no longer supported ("${fileName || targetExamSheet}"). Please upload a Multi-Sheet .xlsx workbook with Sheet 1 ("Exams") and Sheet 2+ ("<SheetName>") for each exam's questions.`
+      );
+    }
 
-      interface SingleSheetExamGroup {
-        key: string;
-        examId: string;
-        courseId: string;
-        courseIds: string[];
-        rows: Record<string, unknown>[];
-        normalizedRows: Record<string, unknown>[];
-      }
+    const seenExamIds = new Set<string>();
+    const distinctExamsSheetCourses = new Set<string>();
+    rawRows.forEach((raw) => {
+      const n = normalizeRowKeys(raw);
+      const cidRaw = pickStr(
+        n,
+        'courseid',
+        'cid',
+        'coursecode',
+        'examcourseid',
+        'course',
+        'group',
+        'coursetitle',
+        'coursename'
+      );
+      if (!cidRaw) return;
+      cidRaw
+        .split(',')
+        .map((tok) => tok.trim())
+        .filter(Boolean)
+        .forEach((tok) => {
+          const resolved = resolveSheet1CourseId(tok) || toAndroidExamCourseId(tok);
+          if (resolved) distinctExamsSheetCourses.add(resolved);
+        });
+    });
+    const isMultiCourseExamsSheet = courses.length > 1 || distinctExamsSheetCourses.size > 1;
+    const blankCourseExamSamples: string[] = [];
+    let blankCourseExamCount = 0;
 
-      const groups = new Map<string, SingleSheetExamGroup>();
-      const blankExamIdRows: string[] = [];
-      let lastCourseRaw = '';
-      const distinctSheet1Courses = new Set<string>();
-      rawRows.forEach((raw) => {
-        const n = normalizeRowKeys(raw);
-        const cidRaw =
-          pickStr(n, 'courseid', 'cid', 'coursecode', 'examcourseid') ||
-          pickStr(n, 'course', 'coursetitle', 'coursename', 'coursetittle', 'group');
-        if (!cidRaw) return;
-        cidRaw
-          .split(',')
-          .map((tok) => tok.trim())
-          .filter(Boolean)
-          .forEach((tok) => {
-            const resolved = resolveSheet1CourseId(tok) || toAndroidExamCourseId(tok);
-            if (resolved) distinctSheet1Courses.add(resolved);
-          });
-      });
-      const isMultiCourseSheet1 = courses.length > 1 || distinctSheet1Courses.size > 1;
-      const blankCourseSheet1Samples: string[] = [];
-      let blankCourseSheet1Count = 0;
+    rawRows.forEach((raw, idx) => {
+      const n = normalizeRowKeys(raw);
+      const sheetTabName = pickStr(n, 'sheetname', 'sheet', 'tab', 'questionsheet');
+      const title = pickStr(
+        n,
+        'examtitle',
+        'examname',
+        'examtittle',
+        'testtitle',
+        'testname',
+        'title',
+        'name',
+        'exam'
+      );
+      const explicitExamId = pickStr(n, 'examid', 'eid', 'code', 'testid');
+      const explicitCourseName = pickStr(
+        n,
+        'course',
+        'coursetitle',
+        'coursename',
+        'coursetittle',
+        'group'
+      );
+      const rawCourseId = pickStr(
+        n,
+        'courseid',
+        'cid',
+        'coursecode',
+        'examcourseid',
+        'course',
+        'group',
+        'coursetitle',
+        'coursename'
+      );
 
-      rawRows.forEach((raw, idx) => {
-        const n = normalizeRowKeys(raw);
-        const explicitCourseId = pickStr(n, 'courseid', 'cid', 'coursecode', 'examcourseid');
-        const explicitCourseName = pickStr(
-          n,
-          'course',
-          'coursetitle',
-          'coursename',
-          'coursetittle',
-          'group'
-        );
-        const rawSerial = pickStr(n, 'serial', 'serialnumber', 'sl', 'no', 'order');
-        const rowTitle = pickStr(
-          n,
-          'examtitle',
-          'examname',
-          'examtittle',
-          'testtitle',
-          'testname',
-          'title',
-          'name',
-          'exam'
-        );
-        const explicitExamId = pickStr(n, 'examid', 'eid', 'testid');
-        const hasQuestion =
-          pickStr(n, 'question', 'ques', 'prompt', 'questiontext') !== '';
-
-        if (
-          !explicitCourseId &&
-          !explicitCourseName &&
-          !rawSerial &&
-          !rowTitle &&
-          !explicitExamId &&
-          !hasQuestion
-        ) {
-          return;
-        }
-
-        if (!explicitExamId) {
-          blankExamIdRows.push(
-            `Row ${idx + 2}${rowTitle ? ` (${rowTitle})` : ''}`
+      const rawCourseTokens = rawCourseId
+        ? rawCourseId
+            .split(',')
+            .map((tok) => tok.trim())
+            .filter(Boolean)
+        : [];
+      const resolvedCourseIdsList = Array.from(
+        new Set(
+          rawCourseTokens
+            .map((tok) => resolveSheet1CourseId(tok) || toAndroidExamCourseId(tok))
+            .filter(Boolean)
+        )
+      );
+      if (isMultiCourseExamsSheet && rawCourseTokens.length === 0 && (title || explicitExamId || sheetTabName)) {
+        blankCourseExamCount += 1;
+        if (blankCourseExamSamples.length < 8) {
+          blankCourseExamSamples.push(
+            `Row ${idx + 2}: ${title || sheetTabName || explicitExamId}`
           );
-          return;
         }
+      }
+      const courseId =
+        resolvedCourseIdsList[0] ||
+        courses[0]?.courseId ||
+        'exam_course_general_exams';
+      const courseIds =
+        resolvedCourseIdsList.length > 0 ? resolvedCourseIdsList : [courseId];
 
-        const missingCourseOnRow =
-          !explicitCourseId && !explicitCourseName && !lastCourseRaw;
-        const effectiveCourseRaw =
-          explicitCourseId ||
-          explicitCourseName ||
-          lastCourseRaw ||
-          (fileName ? stripFileExtension(fileName) : '');
-        if (explicitCourseId || explicitCourseName) {
-          lastCourseRaw = explicitCourseId || explicitCourseName;
-        }
-
-        const rawCourseTokens = effectiveCourseRaw
-          ? effectiveCourseRaw
-              .split(',')
-              .map((tok) => tok.trim())
-              .filter(Boolean)
-          : [];
-        const resolvedCourseIdsList = Array.from(
-          new Set(
-            rawCourseTokens
-              .map((tok) => resolveSheet1CourseId(tok) || toAndroidExamCourseId(tok))
-              .filter(Boolean)
-          )
-        );
-        const courseId =
-          resolvedCourseIdsList[0] ||
-          courses[0]?.courseId ||
-          'exam_course_general_exams';
-        if (missingCourseOnRow && isMultiCourseSheet1 && (rowTitle || explicitExamId)) {
-          blankCourseSheet1Count += 1;
-          if (blankCourseSheet1Samples.length < 8) {
-            blankCourseSheet1Samples.push(`Row ${idx + 2}: ${rowTitle || explicitExamId}`);
+      if (explicitCourseName) {
+        courseIds.forEach((cid) => {
+          if (!courseTitlesById.has(cid)) {
+            courseTitlesById.set(cid, explicitCourseName);
           }
-        }
-        const courseIds =
-          resolvedCourseIdsList.length > 0 ? resolvedCourseIdsList : [courseId];
-
-        if (explicitCourseName) {
-          courseIds.forEach((cid) => {
-            if (!courseTitlesById.has(cid)) {
-              courseTitlesById.set(cid, explicitCourseName);
-            }
-          });
-        } else if (explicitCourseId) {
-          courseIds.forEach((cid) => {
-            if (!courseTitlesById.has(cid)) {
-              courseTitlesById.set(cid, explicitCourseId.split(',')[0].trim());
-            }
-          });
-        }
-
-        const normalizedExamId = toAndroidExamId(explicitExamId);
-        let group = groups.get(normalizedExamId);
-        if (!group) {
-          group = {
-            key: normalizedExamId,
-            examId: normalizedExamId,
-            courseId,
-            courseIds,
-            rows: [],
-            normalizedRows: [],
-          };
-          groups.set(normalizedExamId, group);
-        } else {
-          courseIds.forEach((cid) => {
-            if (!group!.courseIds.includes(cid)) group!.courseIds.push(cid);
-          });
-        }
-        group.rows.push(raw);
-        group.normalizedRows.push(n);
-      });
-
-      if (blankExamIdRows.length > 0) {
-        const sample = blankExamIdRows.slice(0, 8).join(', ');
-        const extra =
-          blankExamIdRows.length > 8 ? ` (+${blankExamIdRows.length - 8} more)` : '';
-        throw new Error(
-          `Single-sheet exam file "${fileName || targetExamSheet}" has ${blankExamIdRows.length} row(s) with a blank ExamID: ${sample}${extra}. ExamID is required on every question row (Serial is only for display order).`
-        );
+        });
       }
 
-      const serialCounterByCourse = new Map<string, number>();
+      const rawExamRef = explicitExamId || sheetTabName || title || `${idx + 1}`;
+      if (!title && !explicitExamId && !sheetTabName) return;
 
-      Array.from(groups.values()).forEach((group, groupIdx) => {
-        const pickGroupStr = (...keys: string[]): string => {
-          for (const nr of group.normalizedRows) {
-            const val = pickStr(nr, ...keys);
-            if (val) return val;
-          }
-          return '';
-        };
-        const pickGroupNum = (defaultVal: number, ...keys: string[]): number => {
-          for (const nr of group.normalizedRows) {
-            for (const k of keys) {
-              const rawVal = nr[k];
-              if (rawVal !== undefined && rawVal !== null && String(rawVal).trim() !== '') {
-                const parsedNum = Number(rawVal);
-                if (Number.isFinite(parsedNum)) return parsedNum;
-              }
-            }
-          }
-          return defaultVal;
-        };
-        const pickGroupBool = (defaultVal: boolean, ...keys: string[]): boolean => {
-          for (const nr of group.normalizedRows) {
-            for (const k of keys) {
-              const rawVal = nr[k];
-              if (rawVal !== undefined && rawVal !== null && rawVal !== '') {
-                return pickBool(nr, defaultVal, k);
-              }
-            }
-          }
-          return defaultVal;
-        };
-        const pickGroupRaw = (...keys: string[]): unknown => {
-          for (const nr of group.normalizedRows) {
-            const val = pickRaw(nr, ...keys);
-            if (val !== undefined && val !== null && String(val).trim() !== '') {
-              return val;
-            }
-          }
-          return '';
-        };
+      let examId = toAndroidExamId(rawExamRef);
 
-        const parsedSerial = pickGroupNum(0, 'serial', 'serialnumber', 'sl', 'no', 'order');
-        const nextCourseSerial = (serialCounterByCourse.get(group.courseId) ?? 0) + 1;
-        const serialNumber =
-          Number.isFinite(parsedSerial) && parsedSerial > 0 ? parsedSerial : nextCourseSerial;
-        serialCounterByCourse.set(
-          group.courseId,
-          Math.max(nextCourseSerial, serialNumber)
-        );
-
-        const examId = group.examId;
-        const courseFriendlyTitle = courseTitlesById.get(group.courseId) || '';
-        const title =
-          pickGroupStr(
-            'examtitle',
-            'examname',
-            'examtittle',
-            'testtitle',
-            'testname',
-            'title',
-            'name',
-            'exam'
-          ) ||
-          (courseFriendlyTitle
-            ? `${courseFriendlyTitle} · Exam ${serialNumber || groupIdx + 1}`
-            : `Exam ${serialNumber || groupIdx + 1}`);
-
-        const sheetTabName = pickGroupStr('sheetname', 'sheet', 'tab', 'questionsheet');
-        if (sheetTabName) {
-          sheetToExamId.set(sheetTabName.trim().toLowerCase(), examId);
-        }
-
-        const subject =
-          pickGroupStr('subject', 'subgroup', 'topic', 'section', 'category') || 'General';
-        // RunningDate, Duration, Marks, and NegMarks in Excel are ignored — controlled exclusively from Admin Panel.
-        const runningDate = '';
-        const instruction = pickGroupStr('instruction', 'instructions', 'inst');
-        const syllabus = pickGroupStr('syllabus', 'topics', 'description');
-
-        const parsedValidation = parseAndValidateExamQuestionsFromRows(group.rows);
-        const parsedQs = parsedValidation.questions;
-        const status: ExamStatus = 'Upcoming';
-        questionsByExamId[examId] = parsedQs;
-        questionCountsByExamId[examId] = parsedQs.length;
-        recordValidationWarnings(examId, title, sheetTabName || targetExamSheet, parsedValidation);
-
-        exams.push({
-          examId,
-          courseId: group.courseId,
-          courseIds: group.courseIds,
-          title,
-          subject,
-          serialNumber,
-          status,
-          runningDate,
-          examDate: runningDate,
-          runningDates: [],
-          startTime: pickGroupStr('starttime', 'start') || '10:00',
-          endTime: pickGroupStr('endtime', 'end') || '11:00',
-          durationMinutes: undefined,
-          marksPerQuestion: undefined,
-          negativeMark: undefined,
-          sheetName: sheetTabName || undefined,
-          questionCount: parsedQs.length,
-          sourceUrl: fallbackSourceUrl || undefined,
-          driveFileId: resolvedDriveId || undefined,
-          fileName: fileName || undefined,
-          syllabus,
-          instruction: instruction || undefined,
-          isPublished: pickGroupBool(true, 'ispublished', 'published', 'active', 'isactive'),
-        });
-      });
-
-      if (blankCourseSheet1Count > 0) {
-        const fallbackLabel =
-          courses[0]?.title || courses[0]?.courseId || stripFileExtension(fileName || '') || 'first course';
-        warningsByKey.set(`missing_course_id::${fileName || resolvedDriveId || targetExamSheet}`, {
-          kind: 'missing_course_id',
-          examId: 'missing_course_id',
-          examTitle: targetExamSheet || 'Exams Sheet',
-          sheetName: targetExamSheet,
-          ...(fileName ? { fileName } : {}),
-          count: blankCourseSheet1Count,
-          sampleQuestionIds: blankCourseSheet1Samples,
-          message: `${fileName || 'Workbook'} (${targetExamSheet}): ${blankCourseSheet1Count} exam row(s) had a blank CourseID in a multi-course workbook and fell back to "${fallbackLabel}" (${blankCourseSheet1Samples.join(', ')}). Fill CourseID on each row to avoid importing into the wrong course.`,
-        });
+      if (seenExamIds.has(examId)) {
+        const courseSlug = courseId.replace(/^exam_course_/, '');
+        const scopedId = toAndroidExamId(`${courseSlug}_${rawExamRef}`);
+        examId = seenExamIds.has(scopedId)
+          ? toAndroidExamId(`${courseSlug}_${rawExamRef}_${idx + 1}`)
+          : scopedId;
       }
-    } else {
-      const seenExamIds = new Set<string>();
-      const singleSheetQuestionsByExam = new Map<string, Record<string, unknown>[]>();
-      const distinctExamsSheetCourses = new Set<string>();
-      rawRows.forEach((raw) => {
-        const n = normalizeRowKeys(raw);
-        const cidRaw = pickStr(
-          n,
-          'courseid',
-          'cid',
-          'coursecode',
-          'examcourseid',
-          'course',
-          'group',
-          'coursetitle',
-          'coursename'
-        );
-        if (!cidRaw) return;
-        cidRaw
-          .split(',')
-          .map((tok) => tok.trim())
-          .filter(Boolean)
-          .forEach((tok) => {
-            const resolved = resolveSheet1CourseId(tok) || toAndroidExamCourseId(tok);
-            if (resolved) distinctExamsSheetCourses.add(resolved);
-          });
-      });
-      const isMultiCourseExamsSheet = courses.length > 1 || distinctExamsSheetCourses.size > 1;
-      const blankCourseExamSamples: string[] = [];
-      let blankCourseExamCount = 0;
+      seenExamIds.add(examId);
 
-      rawRows.forEach((raw, idx) => {
-        const n = normalizeRowKeys(raw);
-        const sheetTabName = pickStr(n, 'sheetname', 'sheet', 'tab', 'questionsheet');
-        const title = pickStr(
-          n,
-          'examtitle',
-          'examname',
-          'examtittle',
-          'testtitle',
-          'testname',
-          'title',
-          'name',
-          'exam'
-        );
-        const explicitExamId = pickStr(n, 'examid', 'eid', 'code', 'testid');
-        const hasQuestionCol = pickStr(n, 'question', 'ques', 'prompt', 'questiontext') !== '';
-        const explicitCourseName = pickStr(
-          n,
-          'course',
-          'coursetitle',
-          'coursename',
-          'coursetittle',
-          'group'
-        );
-        const rawCourseId = pickStr(
-          n,
-          'courseid',
-          'cid',
-          'coursecode',
-          'examcourseid',
-          'course',
-          'group',
-          'coursetitle',
-          'coursename'
-        );
-
-        const rawCourseTokens = rawCourseId
-          ? rawCourseId
-              .split(',')
-              .map((tok) => tok.trim())
-              .filter(Boolean)
-          : [];
-        const resolvedCourseIdsList = Array.from(
-          new Set(
-            rawCourseTokens
-              .map((tok) => resolveSheet1CourseId(tok) || toAndroidExamCourseId(tok))
-              .filter(Boolean)
-          )
-        );
-        if (isMultiCourseExamsSheet && rawCourseTokens.length === 0 && (title || explicitExamId || sheetTabName)) {
-          blankCourseExamCount += 1;
-          if (blankCourseExamSamples.length < 8) {
-            blankCourseExamSamples.push(
-              `Row ${idx + 2}: ${title || sheetTabName || explicitExamId}`
-            );
-          }
-        }
-        const courseId =
-          resolvedCourseIdsList[0] ||
-          courses[0]?.courseId ||
-          'exam_course_general_exams';
-        const courseIds =
-          resolvedCourseIdsList.length > 0 ? resolvedCourseIdsList : [courseId];
-
-        if (explicitCourseName) {
-          courseIds.forEach((cid) => {
-            if (!courseTitlesById.has(cid)) {
-              courseTitlesById.set(cid, explicitCourseName);
-            }
-          });
-        }
-
-        const rawExamRef = explicitExamId || sheetTabName || title || `${idx + 1}`;
-        if (!title && !explicitExamId && !sheetTabName) return;
-
-        let examId = toAndroidExamId(rawExamRef);
-
-        if (seenExamIds.has(examId)) {
-          if (hasQuestionCol) {
-            const list = singleSheetQuestionsByExam.get(examId) ?? [];
-            list.push(raw);
-            singleSheetQuestionsByExam.set(examId, list);
-            return;
-          }
-          const courseSlug = courseId.replace(/^exam_course_/, '');
-          const scopedId = toAndroidExamId(`${courseSlug}_${rawExamRef}`);
-          examId = seenExamIds.has(scopedId)
-            ? toAndroidExamId(`${courseSlug}_${rawExamRef}_${idx + 1}`)
-            : scopedId;
-        }
-        seenExamIds.add(examId);
-
-        if (sheetTabName) {
-          sheetToExamId.set(sheetTabName.trim().toLowerCase(), examId);
-        }
-
-        if (hasQuestionCol) {
-          const list = singleSheetQuestionsByExam.get(examId) ?? [];
-          list.push(raw);
-          singleSheetQuestionsByExam.set(examId, list);
-        }
-
-        const subject =
-          pickStr(n, 'subject', 'subgroup', 'topic', 'section', 'category') || 'General';
-        // RunningDate, Duration, Marks, and NegMarks in Excel are ignored — controlled exclusively from Admin Panel.
-        const runningDate = '';
-        const status: ExamStatus = 'Upcoming';
-        const instruction = pickStr(n, 'instruction', 'instructions', 'inst');
-
-        exams.push({
-          examId,
-          courseId,
-          courseIds,
-          title: title || sheetTabName || examId,
-          subject,
-          serialNumber: pickNum(n, idx + 1, 'serialnumber', 'serial', 'sl', 'no', 'order'),
-          status,
-          runningDate,
-          examDate: runningDate,
-          runningDates: [],
-          startTime: pickStr(n, 'starttime', 'start') || '10:00',
-          endTime: pickStr(n, 'endtime', 'end') || '11:00',
-          durationMinutes: undefined,
-          marksPerQuestion: undefined,
-          negativeMark: undefined,
-          sheetName: sheetTabName || undefined,
-          sourceUrl: fallbackSourceUrl || undefined,
-          driveFileId: resolvedDriveId || undefined,
-          fileName: fileName || undefined,
-          syllabus: pickStr(n, 'syllabus', 'topics', 'description'),
-          instruction: instruction || undefined,
-          isPublished: pickBool(n, true, 'ispublished', 'published', 'active', 'isactive'),
-        });
-      });
-
-      const examMetaById = new Map(exams.map((e) => [e.examId, e]));
-      singleSheetQuestionsByExam.forEach((rows, eid) => {
-        const parsedValidation = parseAndValidateExamQuestionsFromRows(rows);
-        const parsedQs = parsedValidation.questions;
-        questionsByExamId[eid] = parsedQs;
-        questionCountsByExamId[eid] = parsedQs.length;
-        const meta = examMetaById.get(eid);
-        recordValidationWarnings(
-          eid,
-          meta?.title || eid,
-          meta?.sheetName || targetExamSheet,
-          parsedValidation
-        );
-      });
-
-      if (blankCourseExamCount > 0) {
-        const fallbackLabel =
-          courses[0]?.title || courses[0]?.courseId || 'exam_course_general_exams';
-        warningsByKey.set(`missing_course_id::${fileName || resolvedDriveId || targetExamSheet}`, {
-          kind: 'missing_course_id',
-          examId: 'missing_course_id',
-          examTitle: targetExamSheet || 'Exams Sheet',
-          sheetName: targetExamSheet,
-          ...(fileName ? { fileName } : {}),
-          count: blankCourseExamCount,
-          sampleQuestionIds: blankCourseExamSamples,
-          message: `${fileName || 'Workbook'} (${targetExamSheet}): ${blankCourseExamCount} exam row(s) had a blank CourseID in a multi-course workbook and fell back to "${fallbackLabel}" (${blankCourseExamSamples.join(', ')}). Fill CourseID on each row to avoid importing into the wrong course.`,
-        });
+      if (sheetTabName) {
+        sheetToExamId.set(sheetTabName.trim().toLowerCase(), examId);
       }
+
+      // Subject is no longer read from Sheet 1 (Exams).
+      // Derived below if Sheet 2+ questions share a single distinct Subject; otherwise defaults to 'General'.
+      // RunningDate, Duration, Marks, and NegMarks in Excel are ignored — controlled exclusively from Admin Panel.
+      const runningDate = '';
+      const status: ExamStatus = 'Upcoming';
+      const instruction = pickStr(n, 'instruction', 'instructions', 'inst');
+
+      exams.push({
+        examId,
+        courseId,
+        courseIds,
+        title: title || sheetTabName || examId,
+        subject: 'General',
+        serialNumber: pickNum(n, idx + 1, 'serialnumber', 'serial', 'sl', 'no', 'order'),
+        status,
+        runningDate,
+        examDate: runningDate,
+        runningDates: [],
+        startTime: pickStr(n, 'starttime', 'start') || '10:00',
+        endTime: pickStr(n, 'endtime', 'end') || '11:00',
+        durationMinutes: undefined,
+        marksPerQuestion: undefined,
+        negativeMark: undefined,
+        sheetName: sheetTabName || undefined,
+        sourceUrl: fallbackSourceUrl || undefined,
+        driveFileId: resolvedDriveId || undefined,
+        fileName: fileName || undefined,
+        syllabus: pickStr(n, 'syllabus', 'topics', 'description'),
+        instruction: instruction || undefined,
+        isPublished: pickBool(n, true, 'ispublished', 'published', 'active', 'isactive'),
+      });
+    });
+
+    if (blankCourseExamCount > 0) {
+      const fallbackLabel =
+        courses[0]?.title || courses[0]?.courseId || 'exam_course_general_exams';
+      warningsByKey.set(`missing_course_id::${fileName || resolvedDriveId || targetExamSheet}`, {
+        kind: 'missing_course_id',
+        examId: 'missing_course_id',
+        examTitle: targetExamSheet || 'Exams Sheet',
+        sheetName: targetExamSheet,
+        ...(fileName ? { fileName } : {}),
+        count: blankCourseExamCount,
+        sampleQuestionIds: blankCourseExamSamples,
+        message: `${fileName || 'Workbook'} (${targetExamSheet}): ${blankCourseExamCount} exam row(s) had a blank CourseID in a multi-course workbook and fell back to "${fallbackLabel}" (${blankCourseExamSamples.join(', ')}). Fill CourseID on each row to avoid importing into the wrong course.`,
+      });
     }
   }
 
-  // Parse questions from SheetName-matched question tabs (Sheet 3+)
+  // Parse questions from SheetName-matched question tabs (Sheet 2+)
   const examMetaById = new Map(exams.map((e) => [e.examId, e]));
   sheetNames.forEach((tabName) => {
     const mappedExamId = sheetToExamId.get(tabName.trim().toLowerCase());
@@ -1667,10 +1344,19 @@ export function parseExamWorkbookBuffer(
 
   // RunningDate is now ignored in Excel workbooks, so no date-inversion warning is emitted on import.
 
-  // Attach parsed questionCount back onto each ExamControlItem and keep 0-question Running exams as Upcoming
+  // Attach parsed questionCount back onto each ExamControlItem, derive subject from Sheet 2+ if uniform, and keep 0-question Running exams as Upcoming
   exams.forEach((ex) => {
     if (questionCountsByExamId[ex.examId] !== undefined) {
       ex.questionCount = questionCountsByExamId[ex.examId];
+    }
+    const qs = questionsByExamId[ex.examId];
+    if (qs && qs.length > 0) {
+      const uniqueSubjects = Array.from(
+        new Set(qs.map((q) => q.subject?.trim()).filter((s): s is string => Boolean(s)))
+      );
+      if (uniqueSubjects.length === 1) {
+        ex.subject = uniqueSubjects[0];
+      }
     }
     if (ex.status === 'Running' && (ex.questionCount ?? 0) === 0) {
       ex.status = 'Upcoming';

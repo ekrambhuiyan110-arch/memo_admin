@@ -69,7 +69,6 @@ import {
 } from '../../services/memorizerService';
 import {
   downloadExamMultiSheetTemplate,
-  downloadExamSingleSheetCsvTemplate,
 } from '../../services/templateGenerator';
 import {
   DEFAULT_EXAM_DEFAULTS,
@@ -2683,6 +2682,10 @@ export function ExamsHierarchyView({
             examId: resolvedEid,
             courseId: resolvedCid,
             courseIds: resolvedCourseIds,
+            subject:
+              prevExam?.subject && prevExam.subject.trim() && prevExam.subject !== 'General' && rawEx.subject === 'General'
+                ? prevExam.subject
+                : rawEx.subject,
             serialNumber: prevExam ? prevExam.serialNumber : rawEx.serialNumber,
             runningDates: preservedDates,
             runningDate: preservedPrimaryDate,
@@ -3335,6 +3338,10 @@ export function ExamsHierarchyView({
           examId: resolvedEid,
           courseId: resolvedCid,
           courseIds: resolvedCourseIds,
+          subject:
+            prevExam?.subject && prevExam.subject.trim() && prevExam.subject !== 'General' && rawEx.subject === 'General'
+              ? prevExam.subject
+              : rawEx.subject,
           serialNumber: prevExam ? prevExam.serialNumber : rawEx.serialNumber,
           runningDates: preservedDates,
           runningDate: preservedPrimaryDate,
@@ -4184,18 +4191,6 @@ export function ExamsHierarchyView({
               className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               <FileSpreadsheet className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                downloadExamSingleSheetCsvTemplate();
-                showToast('Exam CSV template downloaded', 'success');
-              }}
-              data-tip="Download .csv Template"
-              aria-label="Download .csv Template"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              <Download className="h-3.5 w-3.5" />
             </button>
             {onOpenTemplatesGuide && (
               <button
@@ -5145,14 +5140,14 @@ export function ExamsHierarchyView({
             {/* Option B: Local Excel / CSV Upload */}
             <div className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60">
               <label className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
-                2. Or Upload Local .xlsx / .xls / .csv File (Multi-Sheet or Single-Sheet)
+                2. Or Upload Local Multi-Sheet .xlsx / .xls File
               </label>
               <label className="mt-2 inline-flex h-8 cursor-pointer items-center gap-2 rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800">
                 <Upload className="h-3.5 w-3.5" />
                 Choose Workbook File
                 <input
                   type="file"
-                  accept=".xlsx,.xls,.csv,.tsv"
+                  accept=".xlsx,.xls"
                   onChange={handleLocalExcelUpload}
                   className="sr-only"
                 />
