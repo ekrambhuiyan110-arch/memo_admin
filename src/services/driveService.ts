@@ -1107,6 +1107,7 @@ export function parseExamWorkbookBuffer(
 
   const sheetToExamId = new Map<string, string>();
   const courseTitlesById = new Map<string, string>();
+  const rawExcelCourseIdById = new Map<string, string>();
 
   if (targetExamSheet) {
     const rawRows = parsedSheets.get(targetExamSheet)?.rows ?? [];
@@ -1214,6 +1215,14 @@ export function parseExamWorkbookBuffer(
         'exam_course_general_exams';
       const courseIds =
         resolvedCourseIdsList.length > 0 ? resolvedCourseIdsList : [courseId];
+
+      const explicitExcelCourseToken = pickStr(n, 'courseid', 'cid', 'coursecode', 'examcourseid');
+      if (explicitExcelCourseToken) {
+        const firstRawToken = explicitExcelCourseToken.split(',')[0]?.trim();
+        if (firstRawToken && courseIds.length === 1 && !rawExcelCourseIdById.has(courseIds[0])) {
+          rawExcelCourseIdById.set(courseIds[0], firstRawToken);
+        }
+      }
 
       if (explicitCourseName) {
         courseIds.forEach((cid) => {
@@ -1386,8 +1395,10 @@ export function parseExamWorkbookBuffer(
       const matchingExamCount = exams.filter((e) =>
         (e.courseIds && e.courseIds.length > 0 ? e.courseIds : [e.courseId]).includes(cid)
       ).length;
+      const excelCourseId = rawExcelCourseIdById.get(cid);
       courses.push({
         courseId: cid,
+        ...(excelCourseId ? { excelCourseId } : {}),
         title: fallbackTitle,
         subtitle: `${matchingExamCount} exam${matchingExamCount === 1 ? '' : 's'} imported`,
         description: '',

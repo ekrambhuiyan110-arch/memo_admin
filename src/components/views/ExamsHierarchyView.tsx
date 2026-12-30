@@ -949,6 +949,20 @@ export function ExamsHierarchyView({
     return Array.from(fileMap.values()).filter((entry) => entry.courses.length >= 2);
   }, [courses]);
 
+  const duplicateCourseTitles = useMemo(() => {
+    const counts = new Map<string, number>();
+    courses.forEach((c) => {
+      const key = c.title.trim().toLowerCase();
+      if (!key) return;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    });
+    const dupes = new Set<string>();
+    counts.forEach((n, key) => {
+      if (n >= 2) dupes.add(key);
+    });
+    return dupes;
+  }, [courses]);
+
   // Excel RunningDate is ignored; dates are strictly managed in the Admin Panel.
 
   useEffect(() => {
@@ -4392,18 +4406,28 @@ export function ExamsHierarchyView({
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {entry.courses.map((c) => (
-                    <button
-                      key={`${entry.fileId}_${c.courseId}`}
-                      type="button"
-                      disabled={busyId === c.courseId}
-                      onClick={() => handleRemoveDriveFileFromCourse(c, entry.fileId)}
-                      className="inline-flex items-center gap-1 rounded border border-rose-300 bg-white px-2 py-0.5 text-[11px] font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:border-rose-800 dark:bg-zinc-950 dark:text-rose-300 dark:hover:bg-rose-950/60"
-                    >
-                      <X className="h-3 w-3" />
-                      Remove from {c.title}
-                    </button>
-                  ))}
+                  {entry.courses.map((c) => {
+                    const cExamCount = examControls.filter((e) =>
+                      examBelongsToCourse(e, c.courseId)
+                    ).length;
+                    const isDupTitle = duplicateCourseTitles.has(c.title.trim().toLowerCase());
+                    return (
+                      <button
+                        key={`${entry.fileId}_${c.courseId}`}
+                        type="button"
+                        disabled={busyId === c.courseId}
+                        data-tip={`CourseID: ${c.courseId}${c.excelCourseId ? ` · excelCourseId: ${c.excelCourseId}` : ''} · ${cExamCount} exam(s)`}
+                        onClick={() => handleRemoveDriveFileFromCourse(c, entry.fileId)}
+                        className="inline-flex items-center gap-1 rounded border border-rose-300 bg-white px-2 py-0.5 text-[11px] font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:border-rose-800 dark:bg-zinc-950 dark:text-rose-300 dark:hover:bg-rose-950/60"
+                      >
+                        <X className="h-3 w-3 shrink-0" />
+                        <span>
+                          Remove from {c.title} ({cExamCount} exam{cExamCount === 1 ? '' : 's'}
+                          {isDupTitle ? ` · ${c.courseId}` : ''})
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             ))}
@@ -4595,6 +4619,12 @@ export function ExamsHierarchyView({
                         >
                           {course.title}
                         </p>
+                        {duplicateCourseTitles.has(course.title.trim().toLowerCase()) && (
+                          <p className="truncate font-mono text-[10px] text-amber-700 dark:text-amber-400">
+                            {course.courseId}
+                            {course.excelCourseId ? ` (${course.excelCourseId})` : ''}
+                          </p>
+                        )}
                         <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-zinc-500 dark:text-zinc-400">
                           <span
                             className={
@@ -4772,6 +4802,14 @@ export function ExamsHierarchyView({
                                 className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-700 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300"
                               >
                                 {course.excelCourseId}
+                              </span>
+                            )}
+                            {duplicateCourseTitles.has(course.title.trim().toLowerCase()) && (
+                              <span
+                                data-tip="Duplicate course title — unique Firestore courseId"
+                                className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300"
+                              >
+                                {course.courseId}
                               </span>
                             )}
                             <span className="text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
