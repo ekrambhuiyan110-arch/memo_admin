@@ -198,6 +198,17 @@ export interface ExamCourseSourceFile {
   contentHash?: string;
 }
 
+export interface ExamCourseDefaultSettings {
+  runningDateMode?: 'same' | 'step';
+  startDate?: string; // YYYY-MM-DD (base/start date)
+  stepDays?: number; // >= 0 (days between consecutive exams in step mode)
+  durationMode?: 'fixed' | 'perQuestion';
+  durationMinutes?: number; // fixed minutes per exam
+  minutesPerQuestion?: number; // 0.2..5 (default 0.5)
+  marksPerQuestion?: number;
+  negativeMark?: number;
+}
+
 export interface ExamCourseCatalogItem {
   courseId: string;
   excelCourseId?: string;
@@ -214,6 +225,7 @@ export interface ExamCourseCatalogItem {
   examCount?: number;
   linkedBookIds?: string[];
   linkedBookTitles?: string[];
+  examSettings?: ExamCourseDefaultSettings;
   theme?: CourseTheme;
   themeAccentHex?: string;
   revision?: number;
@@ -264,6 +276,7 @@ export const DEFAULT_EXAM_DEFAULTS: ExamDefaultsConfig = {
 };
 
 export interface ExamControlItem {
+  docId?: string; // Real Firestore document ID (runtime only, used for safe delete/update)
   examId: string;
   courseId: string;
   courseIds?: string[];

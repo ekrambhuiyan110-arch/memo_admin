@@ -41,6 +41,7 @@ import {
   type ExamAttempt,
   type ExamControlItem,
   type ExamCourseCatalogItem,
+  type ExamCourseDefaultSettings,
   type ExamCourseSourceFile,
   type ExamDefaultsConfig,
   type ExamEnrolledUserStat,
@@ -1823,6 +1824,40 @@ async function getNextExamCourseRevision(docId: string, hintRevision?: number): 
   return 1;
 }
 
+function sanitizeCourseExamSettings(raw: unknown): ExamCourseDefaultSettings | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const out: ExamCourseDefaultSettings = {};
+  if (obj.runningDateMode === 'same' || obj.runningDateMode === 'step') {
+    out.runningDateMode = obj.runningDateMode;
+  }
+  if (typeof obj.startDate === 'string' && obj.startDate.trim()) {
+    const cleanDate = normalizeIsoDate(obj.startDate);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+      out.startDate = cleanDate;
+    }
+  }
+  if (typeof obj.stepDays === 'number' && Number.isFinite(obj.stepDays)) {
+    out.stepDays = Math.max(0, Math.floor(obj.stepDays));
+  }
+  if (obj.durationMode === 'fixed' || obj.durationMode === 'perQuestion') {
+    out.durationMode = obj.durationMode;
+  }
+  if (typeof obj.durationMinutes === 'number' && Number.isFinite(obj.durationMinutes)) {
+    out.durationMinutes = Math.max(1, Math.round(obj.durationMinutes));
+  }
+  if (typeof obj.minutesPerQuestion === 'number' && Number.isFinite(obj.minutesPerQuestion)) {
+    out.minutesPerQuestion = Math.min(5, Math.max(0.2, obj.minutesPerQuestion));
+  }
+  if (typeof obj.marksPerQuestion === 'number' && Number.isFinite(obj.marksPerQuestion)) {
+    out.marksPerQuestion = Math.max(0, obj.marksPerQuestion);
+  }
+  if (typeof obj.negativeMark === 'number' && Number.isFinite(obj.negativeMark)) {
+    out.negativeMark = Math.max(0, obj.negativeMark);
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export async function fetchExamCourseCatalog(): Promise<ExamCourseCatalogItem[]> {
   const firestore = requireDb();
   const path = 'examCourseCatalog';
@@ -1915,6 +1950,9 @@ export async function fetchExamCourseCatalog(): Promise<ExamCourseCatalogItem[]>
             )
           : undefined,
         theme: resolvedTheme,
+        ...(sanitizeCourseExamSettings(data.examSettings)
+          ? { examSettings: sanitizeCourseExamSettings(data.examSettings) }
+          : {}),
         ...(themeAccentHex ? { themeAccentHex } : {}),
         ...(revision !== undefined ? { revision } : {}),
         ...(contentHash ? { contentHash } : {}),
@@ -1994,6 +2032,9 @@ export async function saveExamCourse(
       tint: resolvedTheme.tint,
     },
     themeAccentHex: resolvedTheme.accent,
+    ...(input.examSettings !== undefined
+      ? { examSettings: sanitizeCourseExamSettings(input.examSettings) ?? null }
+      : {}),
     revision: nextRevision,
     ...(derivedHash ? { contentHash: derivedHash } : {}),
     sortOrder: Number.isFinite(input.sortOrder) ? input.sortOrder : 0,
@@ -2246,14 +2287,22 @@ export async function deleteExamCourse(
 export async function pruneMissingDriveExamData(
   courseIds: string[],
   examIds: string[],
-  adminUid: string
+  adminUid: string,
+  rawExamDocIds?: string[]
 ): Promise<number | null> {
   const firestore = requireDb();
   const cleanCourseIds = Array.from(new Set(courseIds.map((id) => sanitizeDocId(id)).filter(Boolean)));
-  const cleanExamIds = Array.from(new Set(examIds.map((id) => sanitizeDocId(id)).filter(Boolean)));
+  const cleanExamDocIds = Array.from(
+    new Set(
+      [
+        ...examIds.map((id) => sanitizeDocId(id)),
+        ...(rawExamDocIds ?? []).map((id) => String(id ?? '').trim()),
+      ].filter(Boolean)
+    )
+  );
   const targets: Array<{ collectionName: 'examCourseCatalog' | 'examControls'; docId: string }> = [
     ...cleanCourseIds.map((cid) => ({ collectionName: 'examCourseCatalog' as const, docId: cid })),
-    ...cleanExamIds.map((eid) => ({ collectionName: 'examControls' as const, docId: eid })),
+    ...cleanExamDocIds.map((eid) => ({ collectionName: 'examControls' as const, docId: eid })),
   ];
   if (targets.length === 0) return null;
 
@@ -2433,6 +2482,7 @@ export async function fetchExamControls(): Promise<ExamControlItem[]> {
             ? data.isActive
             : true;
       return {
+        docId: d.id,
         examId: String(data.examId ?? data.id ?? d.id),
         courseId: primaryCourseId || courseIds[0] || '',
         courseIds: courseIds.length > 0 ? courseIds : undefined,
@@ -2845,7 +2895,7 @@ export async function bulkUpdateExamControls(params: {
   });
 
   const writes = updatedExams.map((ex) => {
-    const docId = sanitizeDocId(ex.examId);
+    const docId = ex.docId?.trim() || sanitizeDocId(ex.examId);
     const negVal = ex.negativeMark ?? DEFAULT_EXAM_DEFAULTS.negativeMark;
     const durVal = ex.durationMinutes ?? DEFAULT_EXAM_DEFAULTS.durationMinutes;
     const marksVal = ex.marksPerQuestion ?? DEFAULT_EXAM_DEFAULTS.marksPerQuestion;
@@ -2922,7 +2972,7 @@ export async function syncDailyExamStatuses(
   }
 
   const updates = stale.map((ex) => {
-    const docId = sanitizeDocId(ex.examId);
+    const docId = ex.docId?.trim() || sanitizeDocId(ex.examId);
     const normalizedDates = normalizeRunningDates(ex.runningDates, ex.runningDate || ex.examDate);
     const primaryDate =
       normalizedDates.length > 0
@@ -2951,10 +3001,14 @@ export async function syncDailyExamStatuses(
       async () => {
         const batch = writeBatch(firestore);
         updates.forEach((u) => {
-          batch.update(doc(firestore, 'examControls', u.docId), {
-            ...u.fields,
-            updatedAt: serverTimestamp(),
-          });
+          batch.set(
+            doc(firestore, 'examControls', u.docId),
+            {
+              ...u.fields,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
         });
         await batch.commit();
       },
@@ -3222,6 +3276,9 @@ export async function importParsedExamWorkbook(
               }
             : {}),
           ...(themeAccentHex ? { themeAccentHex } : {}),
+          ...(course.examSettings !== undefined
+            ? { examSettings: sanitizeCourseExamSettings(course.examSettings) ?? null }
+            : {}),
           revision: nextRevision,
           ...(contentHash ? { contentHash } : {}),
           sortOrder: Number.isFinite(course.sortOrder) ? course.sortOrder : 1,
